@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -528,6 +529,46 @@ void ascii_input()
     expect_error([&] { reader.GeneratePrimaryVertex(&exhausted); },
                  "Cannot read requested HepMC event");
 }
+void vertex_finiteness(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto momentum_unit : {HepMC::Units::MEV, HepMC::Units::GEV}) {
+        for (auto length_unit : {HepMC::Units::MM, HepMC::Units::CM}) {
+            for (int coordinate = 0; coordinate < 4; ++coordinate) {
+                for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+                                       std::numeric_limits<double>::infinity(),
+                                       -std::numeric_limits<double>::infinity()}) {
+                    graph.clear();
+                    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+                    double coordinates[] = {12., 24., -36., 60.};
+                    coordinates[coordinate] = invalid;
+                    auto* production = vertex(input, 0.);
+                    production->set_position(HepMC::FourVector(
+                        coordinates[0], coordinates[1], coordinates[2], coordinates[3]));
+                    production->add_particle_out(particle(22, 1));
+                    input.use_units(momentum_unit, length_unit);
+                    G4Event output;
+                    expect_error([&] { converter.HepMC2G4(&input, &output); },
+                                 "Nonfinite HepMC vertex position/time");
+                    require(output.GetNumberOfPrimaryVertex() == 0 &&
+                            graph.m_final_state_particles.empty(),
+                            "invalid vertex must be rejected before primary creation");
+                }
+            }
+        }
+    }
+    graph.clear();
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* ancestor_origin = vertex(input, 0., std::numeric_limits<double>::quiet_NaN());
+    auto* ancestor = particle(310, 2);
+    ancestor_origin->add_particle_out(ancestor);
+    auto* decay = vertex(input, 2000.);
+    decay->add_particle_in(ancestor);
+    decay->add_particle_out(particle(211, 1));
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&input, &output); },
+                 "Nonfinite HepMC vertex position/time");
+    require(output.GetNumberOfPrimaryVertex() == 0, "ancestor origin must also be checked");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -562,6 +603,7 @@ int main(int argc, char** argv)
         else if (name == "overlapping_family") overlapping_family(converter, graph);
         else if (name == "generated_mass") generated_mass(converter, graph);
         else if (name == "ascii_input") ascii_input();
+        else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

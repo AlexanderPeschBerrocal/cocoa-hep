@@ -34,6 +34,8 @@
 // #include "OutputRunAction.hh"
 #include "HepMC/GenEvent.h"
 #include "Randomize.hh"
+#include <memory>
+#include <stdexcept>
 // #include "Pythia8/Pythia.h"
 
 using namespace Pythia8;
@@ -109,7 +111,8 @@ HepMCG4Pythia8Interface::~HepMCG4Pythia8Interface()
 
 void HepMCG4Pythia8Interface::CallPythiaReadString(G4String par)
 {
-	pythia.readString(par);
+	if (!pythia.readString(par))
+		throw std::runtime_error("Invalid Pythia setting: " + std::string(par));
 }
 
 void HepMCG4Pythia8Interface::CallPythiaInit() //
@@ -119,7 +122,8 @@ void HepMCG4Pythia8Interface::CallPythiaInit() //
 // 	pythia.setUserHooksPtr(myUserHooks);
 	//MyUserHooks myUserHooks = MyUserHooks();
 	//pythia.setUserHooksPtr(myUserHooks);
-	pythia.init();
+	if (!pythia.init())
+		throw std::runtime_error("Pythia initialization failed");
 }
 
 void HepMCG4Pythia8Interface::CallPythiaStat()
@@ -134,10 +138,10 @@ Pythia8::Event HepMCG4Pythia8Interface::GetPythiaObject()
 
 void HepMCG4Pythia8Interface::SetRandomSeed(G4int iseed)
 {
-	pythia.readString("Random:setSeed = on");
+	CallPythiaReadString("Random:setSeed = on");
 	ostringstream Seed;
 	Seed << "Random:seed = " << iseed;
-	pythia.readString(Seed.str());
+	CallPythiaReadString(Seed.str());
 }
 
 void HepMCG4Pythia8Interface::PrintRandomStatus(std::ostream &ostr) const //
@@ -188,14 +192,16 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 	// return hepmcevt;
 	//*  Pile-up end
 	int id = messenger->GQparticle;
-	HepMC::GenEvent *hepmcevt = new HepMC::GenEvent(HepMC::Units::MEV, HepMC::Units::MM);
+	std::unique_ptr<HepMC::GenEvent> hepmcevt(
+		new HepMC::GenEvent(HepMC::Units::MEV, HepMC::Units::MM));
 	if (id == 22122212) //* pp colision
 	{
 		//pythia.init();
 		if (!pythia.next())
-			cout << " Event generation aborted prematurely, owing to error!\n";
+			throw std::runtime_error("Pythia pp event generation failed; no HepMC conversion attempted");
 
-		ToHepMC.fill_next_event(pythia, hepmcevt);
+		if (!ToHepMC.fill_next_event(pythia, hepmcevt.get()))
+			throw std::runtime_error("Pythia-to-HepMC conversion failed");
 
 		if (verbose > 1)
 			hepmcevt->print();
@@ -206,15 +212,16 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 	{
 		Pythia8::Event &event = pythia.event;
 		int count = 0;
+		bool generated = false;
 		do
 		{
-			pythia.readString("ProcessLevel:all = off");
-			pythia.readString("HardQCD:all = on");
-			pythia.readString("Next:numberShowInfo = 0");
-			pythia.readString("Next:numberShowProcess = 0");
-			pythia.readString("Next:numberShowEvent = 0");
+			CallPythiaReadString("ProcessLevel:all = off");
+			CallPythiaReadString("HardQCD:all = on");
+			CallPythiaReadString("Next:numberShowInfo = 0");
+			CallPythiaReadString("Next:numberShowProcess = 0");
+			CallPythiaReadString("Next:numberShowEvent = 0");
 			SetRandomSeed(CLHEP::RandFlat::shootInt(900000000));
-			pythia.init();
+			CallPythiaInit();
 
 			double minenergy = messenger->MinEnergy;
 			double maxenergy = messenger->MaxEnergy;
@@ -271,14 +278,16 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 				}
 			}
 			count += 1;
-		} while (!(pythia.next() || count == 5));
-		if (count == 5)
+			generated = pythia.next();
+		} while (!generated && count < 5);
+		if (!generated)
 		{
-			cout << " 2Event generation aborted prematurely, owing to error!\n";
+			throw std::runtime_error("Pythia single-particle event generation failed after 5 attempts");
 		}
 		else
 		{
-			ToHepMC.fill_next_event(pythia, hepmcevt, -1, false);
+			if (!ToHepMC.fill_next_event(pythia, hepmcevt.get(), -1, false))
+				throw std::runtime_error("Pythia-to-HepMC conversion failed");
 			sum_events = event;
 			if (verbose > 1)
 			{
@@ -286,7 +295,7 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 			}
 		}
 	}
-	return hepmcevt;
+	return hepmcevt.release();
 }
 
 void HepMCG4Pythia8Interface::fillParticle(int pdgid, double ee, double eta_init, double phi_init, int status, Pythia8::Event &event, Pythia8::ParticleData &pdt, bool atRest)

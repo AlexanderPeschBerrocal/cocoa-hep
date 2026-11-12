@@ -108,6 +108,16 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 	// TruthRecordGraph see the same units as the Geant4 primaries. HepMC also
 	// converts the vertex's fourth coordinate (ct), which becomes time below.
 	hepmcevt->use_units(HepMC::Units::MEV, HepMC::Units::MM);
+	// Validate the complete record before cuts or ancestry traversal. A bad
+	// time must not enter Geant4, and invalid coordinates must not be silently
+	// discarded by world/production-radius checks (including ancestor vertices).
+	for (auto it = hepmcevt->vertices_begin(); it != hepmcevt->vertices_end(); ++it) {
+		const auto& position = (*it)->position();
+		if (!std::isfinite(position.x()) || !std::isfinite(position.y()) ||
+		    !std::isfinite(position.z()) || !std::isfinite(position.t()))
+			throw std::runtime_error("Nonfinite HepMC vertex position/time for vertex " +
+			                         std::to_string((*it)->barcode()));
+	}
 
 	double eta_primary = 0.;
 	double phi_primary = 0.;

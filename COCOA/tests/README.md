@@ -6,7 +6,8 @@ From the repository root, with COCOA's dependencies available:
 source setup_cvmfs.sh
 cmake -S COCOA -B /tmp/cocoa-hepmc-tests \
   -DWITH_GEANT4_UIVIS=OFF -DCOCOA_BUILD_HEPMC_TESTS=ON
-cmake --build /tmp/cocoa-hepmc-tests --target test_hepmc_conversion --parallel 4
+cmake --build /tmp/cocoa-hepmc-tests \
+  --target test_hepmc_conversion test_hepmc_pythia --parallel 4
 ctest --test-dir /tmp/cocoa-hepmc-tests -R '^hepmc_' --output-on-failure
 ```
 
@@ -22,6 +23,9 @@ vertices. Missing origins are rejected rather than interpreted as zero.
 Additional cases cover vertex-order-independent angular cuts, overlapping
 ancestor/descendant selections, dynamical generator masses in MeV/GeV, and
 ASCII input failures, event offsets and exhaustion.
+Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
+Pythia-specific cases exercise invalid settings, failed initialization,
+failed pp generation and exhausted single-particle retries.
 
 ## Conversion policies
 
@@ -37,6 +41,12 @@ ASCII input failures, event offsets and exhaustion.
   Nonfinite, negative-mass/energy or inconsistent states fail rather than being
   silently replaced with the nominal PDG mass. Generator masses are already
   converted to MeV with the rest of the event.
+- Every HepMC vertex must have finite spatial coordinates and ct before cuts,
+  ancestry selection or primary construction. Invalid values fail explicitly.
+- Failed Pythia settings, initialization, generation or HepMC conversion stop
+  the job with a diagnostic. A failed pp generation is never passed to the
+  HepMC adapter. Single-particle generation retains its five-attempt limit;
+  success on attempt five is accepted and exhaustion fails explicitly.
 - ASCII input must provide every requested event, including any `first_event`
   offset. Missing/unreadable files, malformed events and premature exhaustion
   raise explicit errors. EOF does not write a successful empty event. Choose
@@ -58,3 +68,6 @@ It uses reduced calorimeter segmentation, at most two simultaneous jobs and
 directory. These checks are separate from the fast CTest converter suite and
 require the full simulation runtime/physics data. The committed fixture has
 one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
+The same script also runs a two-event minimum-bias smoke test and checks that
+invalid Pythia settings, invalid initialization and generation without
+initialization produce diagnosed failures rather than segmentation faults.

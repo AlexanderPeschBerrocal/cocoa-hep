@@ -39,15 +39,28 @@ def main():
         local["Output_file_path"] = str(folder / "events.root")
         (folder / "config.json").write_text(json.dumps(local))
         source = fixture
-        if name != "valid" and name != "exhausted":
+        if name not in ("valid", "exhausted") and not name.startswith("pythia_"):
             source = folder / "input.hmc"
             if contents is not None:
                 source.write_text(contents)
         macro = folder / "case.mac"
-        macro.write_text(
+        commands = (
             f"/generator/select hepmcAscii\n"
             f"/generator/hepmcAscii/open {source}\n/run/beamOn {events}\n"
         )
+        if name.startswith("pythia_"):
+            commands = (cocoa / "macro/Pythia8/minimum_bias.in").read_text()
+            commands = commands.replace("/run/beamOn 1000", f"/run/beamOn {events}")
+            if name == "pythia_bad_init":
+                commands = commands.replace("Beams:eCM = 14000.", "Beams:eCM = 1.0")
+            elif name == "pythia_bad_setting":
+                commands = "/generator/pythia8/read COCOA:unknownSetting = on\n" + commands
+            elif name == "pythia_next_failure":
+                commands = (
+                    "/generator/select pythia8\n"
+                    "/generator/pythia8/QuarkGluon 22122212\n/run/beamOn 1\n"
+                )
+        macro.write_text(commands)
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(
                 [str(executable), "--config", str(folder / "config.json"),
@@ -60,6 +73,7 @@ def main():
             assert (folder / "events.root").stat().st_size > 0, name
         else:
             assert result.returncode != 0, f"{name}: incorrectly reported success"
+            assert result.returncode not in (-11, 139), f"{name}: segmentation fault"
             assert diagnostic in text, f"{name}: missing diagnostic; {folder}"
         record = {"case": name, "exit_code": result.returncode, "passed": True}
         (folder / "result.json").write_text(json.dumps(record, indent=2))
@@ -72,6 +86,10 @@ def main():
         ("empty", "", 1, "Cannot read requested HepMC event"),
         ("malformed", "not a HepMC event\n", 1, "Cannot read requested HepMC event"),
         ("exhausted", None, 2, "Cannot read requested HepMC event"),
+        ("pythia_valid", None, 2, None),
+        ("pythia_bad_setting", None, 1, "Invalid Pythia setting"),
+        ("pythia_bad_init", None, 1, "Pythia initialization failed"),
+        ("pythia_next_failure", None, 1, "Pythia pp event generation failed"),
     ]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(run, cases))

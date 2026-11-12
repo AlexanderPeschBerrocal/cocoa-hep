@@ -224,8 +224,21 @@ if(COCOA_BUILD_HEPMC_TESTS)
     ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${ROOT_LIBRARIES})
   foreach(_case units ancestor shared_ancestor world_boundary grouping
                 ancestor_boundary ancestor_multiple_parents ancestor_without_origin
-                angular_order overlapping_family generated_mass ascii_input)
+                angular_order overlapping_family generated_mass ascii_input vertex_finiteness)
     add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
     set_tests_properties(hepmc_${_case} PROPERTIES TIMEOUT 30)
+  endforeach()
+  add_executable(test_hepmc_pythia
+    tests/test_hepmc_pythia.cc
+    src/HepMCG4Pythia8Interface.cc
+    src/HepMCG4Pythia8Messenger.cc
+    src/HepMCG4Interface.cc
+    src/TruthRecordGraph.cc
+    src/Config_reader_var.cc)
+  target_link_libraries(test_hepmc_pythia
+    ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${PYTHIA8_LIBRARIES} ${ROOT_LIBRARIES})
+  foreach(_case bad_setting bad_init next_failure single_failure)
+    add_test(NAME hepmc_pythia_${_case} COMMAND test_hepmc_pythia ${_case})
+    set_tests_properties(hepmc_pythia_${_case} PROPERTIES TIMEOUT 30)
   endforeach()
 endif()

@@ -208,3 +208,19 @@ endforeach()
 # Install the executable to 'bin' directory under CMAKE_INSTALL_PREFIX
 #
 install(TARGETS COCOA DESTINATION bin)
+
+# Focused primary-conversion regressions; no shower transport is required.
+option(COCOA_BUILD_HEPMC_TESTS "Build HepMC primary-conversion tests" OFF)
+if(COCOA_BUILD_HEPMC_TESTS)
+  enable_testing()
+  add_executable(test_hepmc_conversion
+    tests/test_hepmc_conversion.cc
+    src/HepMCG4Interface.cc
+    src/TruthRecordGraph.cc
+    src/Config_reader_var.cc)
+  target_link_libraries(test_hepmc_conversion
+    ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${ROOT_LIBRARIES})
+  foreach(_case units ancestor shared_ancestor world_boundary grouping)
+    add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
+  endforeach()
+endif()

@@ -220,7 +220,8 @@ if(COCOA_BUILD_HEPMC_TESTS)
     src/Config_reader_var.cc)
   target_link_libraries(test_hepmc_conversion
     ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${ROOT_LIBRARIES})
-  foreach(_case units ancestor shared_ancestor world_boundary grouping)
+  foreach(_case units ancestor shared_ancestor world_boundary grouping
+                ancestor_boundary ancestor_multiple_parents ancestor_without_origin)
     add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
   endforeach()
 endif()

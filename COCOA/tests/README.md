@@ -15,3 +15,6 @@ HepMC events and a small world, without transporting showers. Checks cover
 equivalent MeV/GeV and mm/cm inputs, momentum cuts, position/time conversion,
 ROOT truth-graph units, displaced ancestor placement, event-wide ancestor
 deduplication, world checks and primary/truth ordering after vertex grouping.
+Ancestor-search regressions also cover the inclusive radius boundary, a dead
+end in the first parent branch, and incoming particles without production
+vertices. Missing origins are rejected rather than interpreted as zero.

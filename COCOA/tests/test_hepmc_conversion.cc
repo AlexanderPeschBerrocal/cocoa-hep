@@ -255,6 +255,92 @@ void grouping(Converter& converter, TruthRecordGraph& graph)
     require(index == 3 && index == graph.m_final_state_particles.size(),
             "all selected particles must be emitted exactly once");
 }
+void ancestor_boundary(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(input, graph.m_max_radius);
+    auto* parent = particle(310, 2);
+    origin->add_particle_out(parent);
+    auto* decay = vertex(input, 2000.);
+    decay->add_particle_in(parent);
+    auto* daughter = particle(211, 1);
+    decay->add_particle_out(daughter);
+    require(graph.check_prod_location(parent) == parent,
+            "particle exactly on the radius is directly accepted");
+    require(graph.check_prod_location(daughter) == parent,
+            "ancestor exactly on the radius must use the same acceptance");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "boundary ancestor must produce one primary vertex");
+    close(output.GetPrimaryVertex()->GetX0(), graph.m_max_radius,
+          "boundary ancestor production position");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 310,
+            "boundary ancestor must be emitted once");
+}
+
+void ancestor_multiple_parents(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* outside = vertex(input, 1800.);
+    auto* first_parent = particle(310, 2);
+    outside->add_particle_out(first_parent);
+    auto* inside = vertex(input, 25.);
+    auto* second_parent = particle(130, 2);
+    inside->add_particle_out(second_parent);
+    auto* interaction = vertex(input, 2000.);
+    interaction->add_particle_in(first_parent);
+    interaction->add_particle_in(second_parent);
+    auto* daughter = particle(211, 1);
+    interaction->add_particle_out(daughter);
+    require(graph.check_prod_location(daughter) == second_parent,
+            "ancestor search must try other parents after a dead end");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "second-parent ancestor must produce one vertex");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "second-parent origin");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 130,
+            "converter must emit the eligible ancestor from the second branch");
+}
+
+void ancestor_without_origin(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* production = vertex(input, 2000.);
+    auto* beam = particle(2212, 4); // A beam may have no production vertex.
+    production->add_particle_in(beam);
+    auto* daughter = particle(211, 1);
+    production->add_particle_out(daughter);
+    require(graph.check_prod_location(daughter) == nullptr,
+            "missing ancestor origins must return failure without crashing");
+    require(graph.check_prod_location(beam) == nullptr &&
+            graph.find_next_level_parent(beam) == nullptr &&
+            std::isinf(graph.prod_radius(beam)),
+            "missing production positions must not be interpreted as the origin");
+    require(graph.check_prod_location(nullptr) == nullptr &&
+            graph.find_next_level_parent(nullptr) == nullptr &&
+            std::isinf(graph.prod_radius(nullptr)),
+            "null particles must not be dereferenced");
+
+    // A missing origin on the first parent must not hide another valid branch.
+    auto* origin = vertex(input, 25.);
+    auto* valid_parent = particle(130, 2);
+    origin->add_particle_out(valid_parent);
+    production->add_particle_in(valid_parent);
+    require(graph.check_prod_location(daughter) == valid_parent,
+            "search must continue past a parent without an origin");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "valid branch after a missing origin must produce one vertex");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "valid branch origin");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 130,
+            "converter must emit the valid ancestor after skipping a missing origin");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -282,6 +368,9 @@ int main(int argc, char** argv)
         else if (name == "shared_ancestor") shared_ancestor(converter, graph);
         else if (name == "world_boundary") world_boundary(converter, graph);
         else if (name == "grouping") grouping(converter, graph);
+        else if (name == "ancestor_boundary") ancestor_boundary(converter, graph);
+        else if (name == "ancestor_multiple_parents") ancestor_multiple_parents(converter, graph);
+        else if (name == "ancestor_without_origin") ancestor_without_origin(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

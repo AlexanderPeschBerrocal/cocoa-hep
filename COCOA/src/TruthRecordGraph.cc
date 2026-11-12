@@ -80,28 +80,38 @@ bool TruthRecordGraph::is_parent_same(HepMC::GenParticle *particle)
 
 HepMC::GenParticle *TruthRecordGraph::find_next_level_parent(HepMC::GenParticle *particle)
 {
+	if (!particle || !particle->production_vertex())
+		return nullptr;
 
 	for (HepMC::GenVertex::particle_iterator
 			 parent = particle->production_vertex()->particles_begin(HepMC::parents);
 		 parent != particle->production_vertex()->particles_end(HepMC::parents); ++parent)
 	{
+		// Incoming beam particles may legitimately have no production vertex.
+		// They cannot supply a Geant4 origin; keep searching other parents.
+		if (!(*parent)->production_vertex())
+			continue;
 
 		float r = prod_radius(*parent);
 
-		if (r < m_max_radius)
+		// Use the same inclusive boundary as check_prod_location().
+		if (r <= m_max_radius)
 		{
 			return (*parent);
 		}
-		else
-		{
-			return find_next_level_parent(*parent);
-		}
+		HepMC::GenParticle *ancestor = find_next_level_parent(*parent);
+		if (ancestor)
+			return ancestor;
+		// A dead end in one ancestry branch must not discard other parents.
 	}
 	return nullptr;
 }
 
 float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
 {
+	// An unknown production point must never be treated as the origin.
+	if (!particle || !particle->production_vertex())
+		return std::numeric_limits<float>::infinity();
 	HepMC::FourVector pos_start = (particle)->production_vertex()->position();
 	//HepMC::FourVector pos_end = (particle)->end_vertex()->position();
 
@@ -111,6 +121,8 @@ float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
 
 HepMC::GenParticle *TruthRecordGraph::check_prod_location(HepMC::GenParticle *particle)
 {
+	if (!particle || !particle->production_vertex())
+		return nullptr;
 	float r = prod_radius(particle);
 
 	if (r > m_max_radius)

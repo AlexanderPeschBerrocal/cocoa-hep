@@ -43,9 +43,34 @@
 #include "G4Exception.hh"
 
 #include <map>
+#include <memory>
+#include <algorithm>
+#include <cmath>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <vector>
+
+namespace {
+bool HasSelectedAncestor(HepMC::GenParticle* particle,
+                         const std::set<HepMC::GenParticle*>& selected)
+{
+	std::vector<HepMC::GenParticle*> pending{particle};
+	std::set<HepMC::GenParticle*> visited{particle};
+	while (!pending.empty()) {
+		auto* current = pending.back();
+		pending.pop_back();
+		if (!current->production_vertex()) continue;
+		for (auto it = current->production_vertex()->particles_begin(HepMC::parents);
+		     it != current->production_vertex()->particles_end(HepMC::parents); ++it) {
+			if (!visited.insert(*it).second) continue;
+			if (selected.count(*it)) return true;
+			pending.push_back(*it);
+		}
+	}
+	return false;
+}
+}
 
 
 HepMCG4Interface::HepMCG4Interface()
@@ -84,8 +109,28 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 	// converts the vertex's fourth coordinate (ct), which becomes time below.
 	hepmcevt->use_units(HepMC::Units::MEV, HepMC::Units::MM);
 
-	float eta_primary=-100;
-	float phi_primary=-100;
+	double eta_primary = 0.;
+	double phi_primary = 0.;
+	if (config_json_var.fiducial_cuts.dR_cut > 0) {
+		// Choose the leading-pT hard-process particle independently of vertex
+		// traversal. A particle-barcode tie break also makes equal-pT choices
+		// independent of vertex ordering. Keep the existing status 21--29 family.
+		const HepMC::GenParticle* reference = nullptr;
+		for (auto it = hepmcevt->particles_begin(); it != hepmcevt->particles_end(); ++it) {
+			const auto* candidate = *it;
+			const auto& momentum = candidate->momentum();
+			if (candidate->status() <= 20 || candidate->status() >= 30 ||
+			    !std::isfinite(momentum.perp()) || !std::isfinite(momentum.eta()) ||
+			    !std::isfinite(momentum.phi())) continue;
+			if (!reference || momentum.perp() > reference->momentum().perp() ||
+			    (momentum.perp() == reference->momentum().perp() &&
+			     candidate->barcode() < reference->barcode())) reference = candidate;
+		}
+		if (!reference)
+			throw std::runtime_error("HepMC angular cut requires a finite status-21--29 reference particle");
+		eta_primary = reference->momentum().eta();
+		phi_primary = reference->momentum().phi();
+	}
 	std::set<HepMC::GenParticle*> selected_particles;
 	std::map<const HepMC::GenVertex*, size_t> vertex_indices;
 	std::vector<std::pair<const HepMC::GenVertex*,
@@ -110,16 +155,6 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 		}
 		if (!qvtx)
 		{
-			for (HepMC::GenVertex::particle_iterator
-				vpitr= (*vitr)->particles_begin(HepMC::children);
-				vpitr != (*vitr)->particles_end(HepMC::children); ++vpitr)
-			{ 
-				if((*vpitr)->status()  > 20 && (*vpitr)->status() < 30)
-				{
-					eta_primary =  ( (*vpitr)->momentum().eta() );
-					phi_primary =  ( (*vpitr)->momentum().phi() );
-				}
-			}
             continue;
         }
 
@@ -192,22 +227,40 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 
 	for (const auto& selection : selected_vertices)
 	{
+		std::vector<HepMC::GenParticle*> retained;
+		for (auto* particle : selection.second)
+			if (!HasSelectedAncestor(particle, selected_particles)) retained.push_back(particle);
+		// Geant4 will transport/decay the selected ancestor. Emitting its
+		// generator descendants too would simulate that branch twice.
+		if (retained.empty()) continue;
 		const HepMC::FourVector& pos = selection.first->position();
-		auto* g4vtx = new G4PrimaryVertex(pos.x() * mm, pos.y() * mm,
-		                                  pos.z() * mm, pos.t() * mm / c_light);
-		for (HepMC::GenParticle* pptr : selection.second)
+		std::unique_ptr<G4PrimaryVertex> g4vtx(new G4PrimaryVertex(
+			pos.x() * mm, pos.y() * mm, pos.z() * mm, pos.t() * mm / c_light));
+		for (HepMC::GenParticle* pptr : retained)
 		{
 			HepMC::FourVector mom = pptr->momentum();
 			int pdgcode = pptr->pdg_id();
-			G4LorentzVector p(mom.px(), mom.py(), mom.pz(), mom.e());
-			G4PrimaryParticle *g4prim = new G4PrimaryParticle(pdgcode, p.x() * MeV, p.y() * MeV, p.z() * MeV);
+			const double mass = pptr->generated_mass();
+			const double momentum = std::hypot(std::hypot(mom.px(), mom.py()), mom.pz());
+			const double expected_energy = std::hypot(momentum, mass);
+			const double tolerance = 1.e-9 * std::max(1., expected_energy);
+			if (!std::isfinite(momentum) || !std::isfinite(mass) || mass < 0. ||
+			    !std::isfinite(expected_energy) || !std::isfinite(mom.e()) ||
+			    mom.e() < 0. || std::abs(mom.e() - expected_energy) > tolerance)
+				throw std::runtime_error("Inconsistent HepMC energy/momentum/generated mass for particle " +
+				                         std::to_string(pptr->barcode()));
+			// Set the dynamical mass before momentum; the momentum setter then
+			// calculates kinetic energy using the generator mass, not the PDG mass.
+			G4PrimaryParticle *g4prim = new G4PrimaryParticle(pdgcode);
+			g4prim->SetMass(mass * MeV);
+			g4prim->SetMomentum(mom.px() * MeV, mom.py() * MeV, mom.pz() * MeV);
 			g4vtx->SetPrimary(g4prim);
 			// Keep truth indices in the same order as the emitted vertices and
 			// their primary lists, including ancestors grouped from several decays.
 			m_truthrecordgraph.m_final_state_particles.push_back(pptr);
 		}
 
-		g4event->AddPrimaryVertex(g4vtx);
+		g4event->AddPrimaryVertex(g4vtx.release());
 	}
 	m_truthrecordgraph.fill_truth_graph();
 }
@@ -222,6 +275,7 @@ void HepMCG4Interface::GeneratePrimaryVertex(G4Event *anEvent)
 {
 	// delete previous event object
 	delete hepmcEvent;
+	hepmcEvent = nullptr;
 
 	// generate next event
 	hepmcEvent = GenerateHepMCEvent();

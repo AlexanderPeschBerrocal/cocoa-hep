@@ -1,4 +1,5 @@
 #include "HepMCG4Interface.hh"
+#include "HepMCG4AsciiReader.hh"
 
 #include "G4Box.hh"
 #include "G4Event.hh"
@@ -13,8 +14,13 @@
 #include "G4PrimaryVertex.hh"
 #include "G4TransportationManager.hh"
 
+#include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,6 +29,11 @@ namespace {
 class Converter : public HepMCG4Interface {
 public:
     using HepMCG4Interface::HepMC2G4;
+};
+
+class AsciiReader : public HepMCG4AsciiReader {
+public:
+    using HepMCG4AsciiReader::GenerateHepMCEvent;
 };
 
 void require(bool condition, const std::string& message)
@@ -39,8 +50,22 @@ void close(double actual, double expected, const std::string& message)
 
 HepMC::GenParticle* particle(int pdg, int status, double px = 10000.)
 {
-    return new HepMC::GenParticle(HepMC::FourVector(px, 0., 0., std::abs(px)),
+    const auto* definition = G4ParticleTable::GetParticleTable()->FindParticle(pdg);
+    const double mass = definition ? definition->GetPDGMass() : 0.;
+    return new HepMC::GenParticle(HepMC::FourVector(px, 0., 0., std::hypot(px, mass)),
                                    pdg, status);
+}
+
+template <typename Action>
+void expect_error(Action action, const std::string& message)
+{
+    try { action(); }
+    catch (const std::runtime_error& error) {
+        require(std::string(error.what()).find(message) != std::string::npos,
+                "unexpected diagnostic: " + std::string(error.what()));
+        return;
+    }
+    throw std::runtime_error("expected error: " + message);
 }
 
 HepMC::GenVertex* vertex(HepMC::GenEvent& event, double x, double ct = 0.)
@@ -341,6 +366,168 @@ void ancestor_without_origin(Converter& converter, TruthRecordGraph& graph)
             output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 130,
             "converter must emit the valid ancestor after skipping a missing origin");
 }
+void angular_order(Converter& converter, TruthRecordGraph& graph)
+{
+    Config_reader_var::GetInstance().fiducial_cuts.dR_cut = 0.4;
+    for (bool same_vertex : {false, true}) {
+        for (int barcode : {-100, -1}) {
+            graph.clear();
+            HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+            auto* hard = vertex(input, 0.);
+            auto* reference = particle(22, 23);
+            hard->add_particle_out(reference);
+            // A second, softer reference must not override the leading one.
+            hard->add_particle_out(particle(21, 23, -5000.));
+            auto* final = same_vertex ? hard : vertex(input, 1.);
+            if (!same_vertex) final->add_particle_in(reference);
+            auto* photon = particle(22, 1);
+            final->add_particle_out(photon);
+            final->add_particle_out(particle(22, 1, -10000.));
+            require(hard->suggest_barcode(barcode), "reference barcode");
+            G4Event output;
+            converter.HepMC2G4(&input, &output);
+            require(output.GetNumberOfPrimaryVertex() == 1 &&
+                    output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+                    "angular acceptance must not depend on vertex order/grouping");
+            close(output.GetPrimaryVertex()->GetPrimary()->GetPx(), 10000.,
+                  "angular reference must be the leading-pT hard particle");
+            require(graph.m_final_state_particles.size() == 1 &&
+                    graph.m_final_state_particles.front() == photon,
+                    "angular cut must select the collinear photon only");
+        }
+    }
+    graph.clear();
+    HepMC::GenEvent no_reference(HepMC::Units::MEV, HepMC::Units::MM);
+    vertex(no_reference, 0.)->add_particle_out(particle(22, 1));
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&no_reference, &output); },
+                 "angular cut requires");
+}
+
+void overlapping_family(Converter& converter, TruthRecordGraph& graph)
+{
+    for (int barcode : {-100, -2}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* origin = vertex(input, 25.);
+        auto* parent = particle(310, 2);
+        origin->add_particle_out(parent);
+        auto* outside = vertex(input, 2000.);
+        outside->add_particle_in(parent);
+        outside->add_particle_out(particle(211, 1));
+        auto* returning = particle(130, 2, -2000.);
+        outside->add_particle_out(returning);
+        auto* inside = vertex(input, 100.);
+        inside->add_particle_in(returning);
+        auto* photon = particle(22, 1, -1000.);
+        inside->add_particle_out(photon);
+        auto* independent = particle(22, 1, 5000.);
+        origin->add_particle_out(independent);
+        require(outside->suggest_barcode(barcode), "late-decay barcode");
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(graph.is_parent_of(parent, photon), "fixture ancestry");
+        require(graph.m_final_state_particles.size() == 2,
+                "emit the ancestor and independent photon, not its descendant");
+        require(std::find(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), parent)
+                    != graph.m_final_state_particles.end(), "selected ancestor must remain");
+        require(std::find(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), independent)
+                    != graph.m_final_state_particles.end(), "independent particle must remain");
+        require(output.GetNumberOfPrimaryVertex() == 1 &&
+                output.GetPrimaryVertex()->GetNumberOfParticle() == 2,
+                "removed descendants must leave no empty Geant4 vertices");
+    }
+}
+
+void generated_mass(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto unit : {HepMC::Units::MEV, HepMC::Units::GEV}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* source = particle(310, 1);
+        const double energy = std::sqrt(1.e8 + 4.e6 + 9.e6 + 600.*600.);
+        source->set_momentum(HepMC::FourVector(10000., 2000., 3000., energy));
+        source->set_generated_mass(600.);
+        vertex(input, 0.)->add_particle_out(source);
+        input.use_units(unit, HepMC::Units::MM);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        auto* primary = output.GetPrimaryVertex()->GetPrimary();
+        close(primary->GetMass(), 600., "generated mass");
+        close(primary->GetTotalEnergy(), energy, "generated energy");
+        close(primary->GetPx(), 10000., "generated px");
+        close(primary->GetPy(), 2000., "generated py");
+        close(primary->GetPz(), 3000., "generated pz");
+    }
+    graph.clear();
+    HepMC::GenEvent inconsistent(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* bad = particle(310, 1);
+    bad->set_generated_mass(600.); // Deliberately incompatible with its energy.
+    vertex(inconsistent, 0.)->add_particle_out(bad);
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&inconsistent, &output); },
+                 "Inconsistent HepMC energy");
+}
+
+void ascii_input()
+{
+    struct Scratch {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("cocoa-hepmc-input-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Scratch() { std::filesystem::create_directory(path); }
+        ~Scratch() { std::filesystem::remove_all(path); }
+    } scratch;
+    AsciiReader reader;
+    reader.SetFileName((scratch.path / "missing.hmc").string());
+    expect_error([&] { reader.Initialize(); }, "Cannot open HepMC input file");
+    const auto valid = scratch.path / "valid.hmc";
+    {
+        HepMC::IO_GenEvent writer(valid.string(), std::ios::out);
+        for (int i = 0; i < 2; ++i) {
+            HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+            input.set_event_number(i);
+            vertex(input, 0.)->add_particle_out(particle(22, 1));
+            writer.write_event(&input);
+        }
+    }
+    reader.SetFileName(valid.string());
+    reader.Initialize();
+    for (int i = 0; i < 2; ++i) {
+        std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+        require(event->event_number() == i, "ASCII event order");
+    }
+    expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                 "Cannot read requested HepMC event");
+    reader.SetFirstEventIndex(1);
+    reader.Initialize();
+    {
+        std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+        require(event->event_number() == 1, "ASCII first_event offset");
+    }
+    reader.SetFirstEventIndex(3);
+    expect_error([&] { reader.Initialize(); }, "Cannot read requested HepMC event");
+    reader.SetFirstEventIndex(-1);
+    expect_error([&] { reader.Initialize(); }, "first_event must be non-negative");
+    reader.SetFirstEventIndex(0);
+    for (const auto& content : {std::string(), std::string("not a HepMC event\n")}) {
+        const auto malformed = scratch.path / "malformed.hmc";
+        { std::ofstream file(malformed); file << content; }
+        reader.SetFileName(malformed.string());
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "Cannot read requested HepMC event");
+    }
+    // Failure after a successful GeneratePrimaryVertex must not double-delete
+    // the previously owned HepMC event during reader destruction.
+    reader.SetFileName(valid.string());
+    reader.SetFirstEventIndex(1);
+    reader.Initialize();
+    G4Event first, exhausted;
+    reader.GeneratePrimaryVertex(&first);
+    require(first.GetNumberOfPrimaryVertex() == 1, "ASCII primary conversion");
+    expect_error([&] { reader.GeneratePrimaryVertex(&exhausted); },
+                 "Cannot read requested HepMC event");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -371,6 +558,10 @@ int main(int argc, char** argv)
         else if (name == "ancestor_boundary") ancestor_boundary(converter, graph);
         else if (name == "ancestor_multiple_parents") ancestor_multiple_parents(converter, graph);
         else if (name == "ancestor_without_origin") ancestor_without_origin(converter, graph);
+        else if (name == "angular_order") angular_order(converter, graph);
+        else if (name == "overlapping_family") overlapping_family(converter, graph);
+        else if (name == "generated_mass") generated_mass(converter, graph);
+        else if (name == "ascii_input") ascii_input();
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

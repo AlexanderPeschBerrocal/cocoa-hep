@@ -216,12 +216,16 @@ if(COCOA_BUILD_HEPMC_TESTS)
   add_executable(test_hepmc_conversion
     tests/test_hepmc_conversion.cc
     src/HepMCG4Interface.cc
+    src/HepMCG4AsciiReader.cc
+    src/HepMCG4AsciiReaderMessenger.cc
     src/TruthRecordGraph.cc
     src/Config_reader_var.cc)
   target_link_libraries(test_hepmc_conversion
     ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${ROOT_LIBRARIES})
   foreach(_case units ancestor shared_ancestor world_boundary grouping
-                ancestor_boundary ancestor_multiple_parents ancestor_without_origin)
+                ancestor_boundary ancestor_multiple_parents ancestor_without_origin
+                angular_order overlapping_family generated_mass ascii_input)
     add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
+    set_tests_properties(hepmc_${_case} PROPERTIES TIMEOUT 30)
   endforeach()
 endif()

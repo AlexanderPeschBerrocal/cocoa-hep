@@ -33,13 +33,13 @@
 
 #include <iostream>
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 HepMCG4AsciiReader::HepMCG4AsciiReader()
-  :  filename("xxx.dat"), verbose(0), i_first_event(0)
+  :  filename("xxx.dat"), asciiInput(nullptr), verbose(0), i_first_event(0)
 {
-  asciiInput= new HepMC::IO_GenEvent(filename.c_str(), std::ios::in);
-
   messenger= new HepMCG4AsciiReaderMessenger(this);
   
 }
@@ -54,21 +54,33 @@ HepMCG4AsciiReader::~HepMCG4AsciiReader()
 void HepMCG4AsciiReader::Initialize()
 {
   delete asciiInput;
-  
-  asciiInput= new HepMC::IO_GenEvent(filename.c_str(), std::ios::in);
+  asciiInput = nullptr;
+  if (i_first_event < 0)
+    throw std::runtime_error("HepMC first_event must be non-negative");
+  // Let each reader own a fresh file stream. HepMC stores parsing state on
+  // streams, so reopening a reused stream after EOF can retain stale state.
+  asciiInput = new HepMC::IO_GenEvent(filename, std::ios::in);
+  if (asciiInput->rdstate() & (std::ios::failbit | std::ios::badbit))
+    throw std::runtime_error("Cannot open HepMC input file: " + filename);
 
-  for ( int i_event = 0; i_event < i_first_event; ++i_event )
-    asciiInput->read_next_event();
+  for (int i_event = 0; i_event < i_first_event; ++i_event) {
+    // Skipped events are owned here, not by HepMC's reader.
+    std::unique_ptr<HepMC::GenEvent> skipped(GenerateHepMCEvent());
+  }
   
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 HepMC::GenEvent* HepMCG4AsciiReader::GenerateHepMCEvent()
 {
-  HepMC::GenEvent* evt= asciiInput-> read_next_event();
-  if(!evt) return 0; // no more event
+  if (!asciiInput) Initialize();
+  std::unique_ptr<HepMC::GenEvent> evt(new HepMC::GenEvent());
+  if (!asciiInput->fill_next_event(evt.get()) ||
+      asciiInput->error_type() != HepMC::IO_Exception::OK)
+    throw std::runtime_error("Cannot read requested HepMC event from " + filename +
+                             ": " + asciiInput->error_message());
 
   if(verbose>0) evt-> print();
 
-  return evt;
+  return evt.release();
 }

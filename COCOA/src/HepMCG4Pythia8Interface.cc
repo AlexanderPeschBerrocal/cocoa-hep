@@ -36,6 +36,8 @@
 #include "Randomize.hh"
 #include <memory>
 #include <stdexcept>
+#include <cmath>
+#include <iomanip>
 // #include "Pythia8/Pythia.h"
 
 using namespace Pythia8;
@@ -131,6 +133,19 @@ void HepMCG4Pythia8Interface::CallPythiaStat()
 	pythia.stat();
 }
 
+void HepMCG4Pythia8Interface::CallPythiaInit(int beam, int target, double ecm_gev)
+{
+	if (beam == 0 || target == 0 || !std::isfinite(ecm_gev) || ecm_gev <= 0.)
+		throw std::runtime_error("Invalid Pythia init arguments: require nonzero beam PDGs and finite positive eCM");
+	CallPythiaReadString("Beams:frameType = 1");
+	CallPythiaReadString("Beams:idA = " + std::to_string(beam));
+	CallPythiaReadString("Beams:idB = " + std::to_string(target));
+	std::ostringstream energy;
+	energy << "Beams:eCM = " << std::setprecision(17) << ecm_gev;
+	CallPythiaReadString(energy.str());
+	CallPythiaInit();
+}
+
 Pythia8::Event HepMCG4Pythia8Interface::GetPythiaObject()
 {
 	return sum_events;
@@ -192,6 +207,14 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 	// return hepmcevt;
 	//*  Pile-up end
 	int id = messenger->GQparticle;
+	if (id == 0)
+		throw std::runtime_error("Pythia generation mode is not configured; set /generator/pythia8/QuarkGluon");
+	if (id != 22122212 &&
+	    (!std::isfinite(messenger->MinEnergy) || !std::isfinite(messenger->MaxEnergy) ||
+	     !std::isfinite(messenger->MinEta) || !std::isfinite(messenger->MaxEta) ||
+	     messenger->MinEnergy <= 0. || messenger->MaxEnergy < messenger->MinEnergy ||
+	     messenger->MaxEta < messenger->MinEta))
+		throw std::runtime_error("Invalid or incomplete Pythia single-particle ranges: require finite positive minEnergy <= maxEnergy and minEta <= maxEta");
 	std::unique_ptr<HepMC::GenEvent> hepmcevt(
 		new HepMC::GenEvent(HepMC::Units::MEV, HepMC::Units::MM));
 	if (id == 22122212) //* pp colision

@@ -569,6 +569,77 @@ void vertex_finiteness(Converter& converter, TruthRecordGraph& graph)
                  "Nonfinite HepMC vertex position/time");
     require(output.GetNumberOfPrimaryVertex() == 0, "ancestor origin must also be checked");
 }
+void ancestry_graph(Converter& converter, TruthRecordGraph& graph)
+{
+    for (double radius : {0., 2000.}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* first_vertex = vertex(input, radius);
+        auto* second_vertex = vertex(input, radius + 1.);
+        auto* first = particle(310, 2);
+        auto* second = particle(130, 2);
+        first_vertex->add_particle_out(first);
+        second_vertex->add_particle_in(first);
+        second_vertex->add_particle_out(second);
+        first_vertex->add_particle_in(second);
+        first_vertex->add_particle_out(particle(22, 1));
+        auto* unrelated = particle(22, 1);
+        vertex(input, 25.)->add_particle_out(unrelated);
+        G4Event output;
+        expect_error([&] { converter.HepMC2G4(&input, &output); }, "Cyclic HepMC ancestry");
+        require(output.GetNumberOfPrimaryVertex() == 0, "reject cycles before emitting primaries");
+        std::vector<HepMC::GenParticle*> parents, interesting;
+        std::vector<int> daughters;
+        expect_error([&] { graph.add_all_moving_parents(first, parents); }, "Cyclic HepMC ancestry");
+        expect_error([&] { graph.is_parent_of(first, unrelated); }, "Cyclic HepMC ancestry");
+        expect_error([&] { graph.find_daughters(first, interesting, daughters); }, "Cyclic HepMC ancestry");
+        if (radius > graph.m_max_radius)
+            expect_error([&] { graph.find_next_level_parent(first); }, "Cyclic HepMC ancestry");
+    }
+    graph.clear();
+    // A diamond is a valid DAG, not a cycle: both paths share an ancestor.
+    HepMC::GenEvent diamond(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* root = particle(310, 2);
+    vertex(diamond, 0.)->add_particle_out(root);
+    auto* fork = vertex(diamond, 1.);
+    fork->add_particle_in(root);
+    auto* left = particle(111, 2);
+    auto* right = particle(130, 2);
+    fork->add_particle_out(left);
+    fork->add_particle_out(right);
+    auto* merge = vertex(diamond, 2.);
+    merge->add_particle_in(left);
+    merge->add_particle_in(right);
+    merge->add_particle_out(particle(22, 1));
+    G4Event output;
+    converter.HepMC2G4(&diamond, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1 &&
+            output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+            "shared ancestors must remain valid after a cycle exception");
+    graph.clear();
+
+    HepMC::GenEvent deep(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(deep, 2000.);
+    auto* head = particle(22, 2);
+    origin->add_particle_out(head);
+    auto* unrelated = particle(22, 1);
+    origin->add_particle_out(unrelated);
+    auto* tail = head;
+    for (int i = 1; i < 300; ++i) {
+        auto* next_vertex = vertex(deep, 2000. + i);
+        next_vertex->add_particle_in(tail);
+        tail = particle(22, i == 299 ? 1 : 2);
+        next_vertex->add_particle_out(tail);
+    }
+    G4Event rejected;
+    expect_error([&] { converter.HepMC2G4(&deep, &rejected); }, "exceeds maximum depth");
+    std::vector<HepMC::GenParticle*> parents, interesting;
+    std::vector<int> daughters;
+    expect_error([&] { graph.find_next_level_parent(tail); }, "exceeds maximum depth");
+    expect_error([&] { graph.add_all_moving_parents(tail, parents); }, "exceeds maximum depth");
+    expect_error([&] { graph.is_parent_of(head, unrelated); }, "exceeds maximum depth");
+    expect_error([&] { graph.find_daughters(head, interesting, daughters); }, "exceeds maximum depth");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -604,6 +675,7 @@ int main(int argc, char** argv)
         else if (name == "generated_mass") generated_mass(converter, graph);
         else if (name == "ascii_input") ascii_input();
         else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);
+        else if (name == "ancestry_graph") ancestry_graph(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

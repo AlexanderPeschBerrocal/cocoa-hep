@@ -108,6 +108,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 	// TruthRecordGraph see the same units as the Geant4 primaries. HepMC also
 	// converts the vertex's fourth coordinate (ct), which becomes time below.
 	hepmcevt->use_units(HepMC::Units::MEV, HepMC::Units::MM);
+	TruthRecordGraph::validate_event(*hepmcevt);
 	// Validate the complete record before cuts or ancestry traversal. A bad
 	// time must not enter Geant4, and invalid coordinates must not be silently
 	// discarded by world/production-radius checks (including ancestor vertices).

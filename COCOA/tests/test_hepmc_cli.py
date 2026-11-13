@@ -53,6 +53,7 @@ def main():
             commands = commands.replace("/run/beamOn 1000", f"/run/beamOn {events}")
             if name == "pythia_bad_init":
                 commands = commands.replace("Beams:eCM = 14000.", "Beams:eCM = 1.0")
+                commands = commands.replace("/init 2212 2212 14000.", "/init 2212 2212 1.0")
             elif name == "pythia_bad_setting":
                 commands = "/generator/pythia8/read COCOA:unknownSetting = on\n" + commands
             elif name == "pythia_next_failure":
@@ -60,6 +61,10 @@ def main():
                     "/generator/select pythia8\n"
                     "/generator/pythia8/QuarkGluon 22122212\n/run/beamOn 1\n"
                 )
+            elif name == "pythia_missing_mode":
+                commands = commands.replace("/generator/pythia8/QuarkGluon 22122212", "")
+            elif name == "pythia_missing_ranges":
+                commands = "/generator/select pythia8\n/generator/pythia8/QuarkGluon 211\n/run/beamOn 1\n"
         macro.write_text(commands)
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(
@@ -86,10 +91,14 @@ def main():
         ("empty", "", 1, "Cannot read requested HepMC event"),
         ("malformed", "not a HepMC event\n", 1, "Cannot read requested HepMC event"),
         ("exhausted", None, 2, "Cannot read requested HepMC event"),
+        ("cyclic", (cocoa / "tests/fixtures/cyclic.hmc").read_text(), 1,
+         "Cyclic HepMC ancestry"),
         ("pythia_valid", None, 2, None),
         ("pythia_bad_setting", None, 1, "Invalid Pythia setting"),
         ("pythia_bad_init", None, 1, "Pythia initialization failed"),
         ("pythia_next_failure", None, 1, "Pythia pp event generation failed"),
+        ("pythia_missing_mode", None, 1, "Pythia generation mode is not configured"),
+        ("pythia_missing_ranges", None, 1, "Invalid or incomplete Pythia single-particle ranges"),
     ]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(run, cases))

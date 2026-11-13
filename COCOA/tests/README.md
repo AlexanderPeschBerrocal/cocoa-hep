@@ -26,6 +26,9 @@ ASCII input failures, event offsets and exhaustion.
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
 Pythia-specific cases exercise invalid settings, failed initialization,
 failed pp generation and exhausted single-particle retries.
+Further cases verify both beam arguments and collision energy through the
+actual initialization command, missing/inverted generator ranges, cyclic
+ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
 
 ## Conversion policies
 
@@ -43,6 +46,20 @@ failed pp generation and exhausted single-particle retries.
   converted to MeV with the rest of the event.
 - Every HepMC vertex must have finite spatial coordinates and ct before cuts,
   ancestry selection or primary construction. Invalid values fail explicitly.
+- Event ancestry must be acyclic and no path may contain more than 256
+  particles. An iterative event-wide validation rejects invalid graphs before
+  recursive truth processing. Public recursive helpers also guard their active
+  paths and unwind safely after errors. Shared ancestors in a DAG are allowed.
+- `/generator/pythia8/init BEAM TARGET ECM` applies the integer beam PDGs and
+  finite positive energy in GeV, with centre-of-mass `Beams:frameType = 1`,
+  before initialization. These arguments override previous `Beams:idA`,
+  `Beams:idB` and `Beams:eCM` settings. The no-argument C++ initialization method
+  retains the configured settings for internal single-particle generation.
+- `/generator/pythia8/QuarkGluon` is required before generating events. The
+  `22122212` pp mode needs no single-particle ranges. Other modes require all
+  four finite range bounds, with `0 < minEnergy <= maxEnergy` (GeV) and
+  `minEta <= maxEta`. Equal bounds remain valid. Missing fields are explicit
+  unset values and produce an error, rather than selecting implicit physics.
 - Failed Pythia settings, initialization, generation or HepMC conversion stop
   the job with a diagnostic. A failed pp generation is never passed to the
   HepMC adapter. Single-particle generation retains its five-attempt limit;
@@ -71,3 +88,6 @@ one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
 The same script also runs a two-event minimum-bias smoke test and checks that
 invalid Pythia settings, invalid initialization and generation without
 initialization produce diagnosed failures rather than segmentation faults.
+Additional executable checks reject cyclic ASCII ancestry and missing generator
+mode/ranges. The invalid-initialization case supplies the same invalid energy
+in both the `read` setting and the authoritative `init` arguments.

@@ -1,0 +1,30 @@
+{
+    "name": "B3_complex",
+    "description": "Complex: several deviations combined. Sagged pixel support tube (8 mm down), a thin phi-local copper excess in the strip barrel (near the resolution limit), 50 % more cable-bundle material, and a smooth, correlated carbon perturbation between strip layers 0 and 1. All sizes are placeholders (analysis issue #8).",
+    "pixel_support_tube": { "dy_mm": -8.0 },
+    "density_scale": { "cable_bundle": 1.5 },
+    "extra_volumes": [
+        {
+            "name": "B3_thin_excess",
+            "material": "G4_Cu",
+            "r_min_mm": 640.0, "r_max_mm": 640.5,
+            "z_min_mm": 300.0, "z_max_mm": 700.0,
+            "phi_min_deg": 200.0, "phi_max_deg": 240.0
+        }
+    ],
+    "modulated_shells": [
+        {
+            "name": "B3_smooth",
+            "material": "G4_C",
+            "r_min_mm": 470.0, "r_max_mm": 473.0,
+            "z_min_mm": -1000.0, "z_max_mm": 1000.0,
+            "n_phi": 36, "n_z": 20,
+            "baseline": 1.0,
+            "density_step": 0.05,
+            "modes": [
+                { "amplitude": 0.6, "m_phi": 1, "phi0_deg": 60.0 },
+                { "amplitude": 0.4, "m_phi": 2, "phi0_deg": 0.0, "z0_mm": 300.0, "sigma_z_mm": 400.0 }
+            ]
+        }
+    ]
+}

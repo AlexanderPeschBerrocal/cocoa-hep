@@ -1,8 +1,10 @@
 """Exercise HepMC failure exits through the full COCOA executable.
 
 Run after building COCOA, in its runtime environment:
-    python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA
-Only the Python standard library is needed. Artifacts are retained in /tmp.
+    python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA [output_dir]
+Only the Python standard library is needed. Artifacts are retained in
+output_dir if given (it must not exist yet), otherwise in a new directory
+under $TMPDIR.
 """
 
 import concurrent.futures
@@ -18,7 +20,11 @@ import tempfile
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
-    output = Path(tempfile.mkdtemp(prefix="cocoa-hepmc-cli-"))
+    if len(sys.argv) > 2:
+        output = Path(sys.argv[2]).resolve()
+        output.mkdir(parents=True)
+    else:
+        output = Path(tempfile.mkdtemp(prefix="cocoa-hepmc-cli-"))
     print(f"Artifacts: {output}", flush=True)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     config = json.loads((cocoa / "config/config_minbias.json").read_text())

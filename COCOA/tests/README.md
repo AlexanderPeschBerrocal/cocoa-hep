@@ -4,11 +4,12 @@ From the repository root, with COCOA's dependencies available:
 
 ```bash
 source setup_cvmfs.sh
-cmake -S COCOA -B /tmp/cocoa-hepmc-tests \
+BUILD=/path/to/cocoa-hepmc-tests   # any scratch directory outside the source tree
+cmake -S COCOA -B "$BUILD" \
   -DWITH_GEANT4_UIVIS=OFF -DCOCOA_BUILD_HEPMC_TESTS=ON
-cmake --build /tmp/cocoa-hepmc-tests \
+cmake --build "$BUILD" \
   --target test_hepmc_conversion test_hepmc_pythia --parallel 4
-ctest --test-dir /tmp/cocoa-hepmc-tests -R '^hepmc_' --output-on-failure
+ctest --test-dir "$BUILD" -R '^hepmc_' --output-on-failure
 ```
 
 These tests invoke the production HepMC-to-Geant4 converter with generated
@@ -75,14 +76,14 @@ ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
 After building the main executable, run:
 
 ```bash
-python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA
+python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA [output_dir]
 ```
 
 This runs a small valid ASCII sample and checks nonzero job exits with clear
 diagnostics for missing, empty, malformed and prematurely exhausted input.
 It uses reduced calorimeter segmentation, at most two simultaneous jobs and
-120-second per-job timeouts. Logs and results are retained in a printed `/tmp`
-directory. These checks are separate from the fast CTest converter suite and
+120-second per-job timeouts. Logs and results are retained in the printed
+directory: `output_dir` if given, otherwise a new directory under `$TMPDIR`. These checks are separate from the fast CTest converter suite and
 require the full simulation runtime/physics data. The committed fixture has
 one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
 The same script also runs a two-event minimum-bias smoke test and checks that

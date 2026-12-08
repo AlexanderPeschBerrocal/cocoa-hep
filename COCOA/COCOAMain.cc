@@ -63,6 +63,7 @@ static void show_usage(std::string name)
 			  << "\t--input (-i) <str>\t path to HepMC (.hmc) input file (overrides the default path set in the HepMC macro file)\n"
 			  << "\t--seed (-s) <int>\t set random seed\n"
 			  << "\t--nevents (-n) <int>\t number of events to generate (default is taken from macro).\n"
+			  << "\t--geometry-variation (-g) <str>\t path to a tracker geometry variation file (overrides Geometry_definition.Tracker_geometry_variation; see config/geometry_variations/README.md)\n"
 			  << "\t--help (-h)\t show this message\n"
 			  << "no <option(s)> will call UI interactive command submission\n" 
 			  << std::endl;
@@ -78,6 +79,7 @@ int main(int argc, char **argv)
 	std::string root_file_path = "";
 	std::string macro_file_path = "";
 	std::string input_file_path = "";
+	std::string geometry_variation_path = "";
 	int nEvents = -1;
 
 	if (argc == 1)
@@ -169,6 +171,19 @@ int main(int argc, char **argv)
 					return 1;
 				}
 			}
+			else if (arg == "--geometry-variation" || arg == "-g")
+			{
+				if (i + 1 < argc) // Make sure we aren't at the end of argv
+				{
+					i++;
+					geometry_variation_path = argv[i];
+				}
+				else
+				{
+					std::cerr << "--geometry-variation option requires one argument." << std::endl;
+					return 1;
+				}
+			}
 			else if (arg == "--input" || arg == "-i")
 			{
 				if (i + 1 < argc) // Make sure we aren't at the end of argv
@@ -196,7 +211,20 @@ int main(int argc, char **argv)
 		}
 	}
 	Config_reader_var &config_var = Config_reader_var::GetInstance();
-	Config_reader_func config_json_func(path_to_config, config_var);
+	Config_reader_func config_json_func(path_to_config, config_var, geometry_variation_path == "");
+	if (geometry_variation_path != "")
+	{
+		try
+		{
+			config_var.tracker_variation = TrackerGeometryVariation::FromFile(geometry_variation_path);
+		}
+		catch (const std::exception &error)
+		{
+			std::cerr << "ERROR: " << error.what() << std::endl;
+			return 1;
+		}
+	}
+	G4cout << config_var.tracker_variation.Summary() << G4endl;
 	
 	//* choose the Random engine
 	CLHEP::HepRandom::setTheEngine(new CLHEP::RanecuEngine());

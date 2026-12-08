@@ -28,9 +28,16 @@
 
 #include "G4RunManager.hh"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <map>
 #include <string>
+#include <utility>
+
+#include "G4Exception.hh"
+#include "G4PhysicalConstants.hh"
 
 #include "G4Region.hh"
 
@@ -47,8 +54,11 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
     Iron_Support_VisAtt->SetForceSolid(true);
     defaultMaterial = default_Material;
     r_inn = config_obj.r_inn_calo;
-    iron = Iron;
-    elSi = ElSi;
+    // Silicon sensors, their iron backing and the iron ID support can be
+    // scaled in density or replaced by the tracker geometry variation.
+    iron = ComponentMaterial("layer_backing", Iron);
+    elSi = ComponentMaterial("silicon_layers", ElSi);
+    idSupportMaterial = ComponentMaterial("id_support", Iron);
 
 
 
@@ -93,11 +103,22 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
 			   0,
 			   fCheckOverlaps );
 	
+	  if ( config_obj.tracker_variation.NeedsDetailedTracker() &&
+	       !( config_obj.use_inner_detector && config_obj.use_detailed_tracker_material ) ) {
+	      G4Exception("InnerConstruction::InnerConstruction", "COCOA_GEOMETRY_VARIATION",
+	                  FatalException,
+	                  ("Tracker geometry variation '" + config_obj.tracker_variation.name +
+	                   "' changes detailed tracker components, but Use_inner_detector and "
+	                   "Use_detailed_tracker_material are not both enabled.").c_str());
+	  }
+
 	  Barrel_Inner();
 	  EndCap_Inner();
 	  if ( config_obj.use_inner_detector && config_obj.use_detailed_tracker_material ) {
 	      BuildDetailedTrackerMaterial();
 	  }
+	  BuildVariationVolumes();
+	  CheckVariationOverlaps();
 	
 	auto* trackerRegion = new G4Region("TrackerRegion");
 	GlobalLV->SetRegion(trackerRegion);
@@ -121,14 +142,19 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
 {
     // This is a deliberately simplified passive-material model.  The dimensions
     // leave clearance around the idealised silicon and iron tracker layers.
-    auto* nist = G4NistManager::Instance();
-    auto* carbon = nist->FindOrBuildMaterial("G4_C");
-    auto* aluminium = nist->FindOrBuildMaterial("G4_Al");
-    auto* coolant = nist->FindOrBuildMaterial("G4_WATER");
-    auto* circuitBoard = nist->FindOrBuildMaterial("G4_POLYETHYLENE");
-    auto* copper = nist->FindOrBuildMaterial("G4_Cu");
-    auto* cableMaterial = nist->FindOrBuildMaterial("G4_KAPTON");
-    auto* beryllium = nist->FindOrBuildMaterial("G4_Be");
+    // Every component can be switched off, scaled in density or given another
+    // material through the tracker geometry variation.
+    const auto& variation = config_obj.tracker_variation;
+    auto* carbon = ComponentMaterial("barrel_carbon_supports", NistMaterial("G4_C"));
+    auto* aluminium = ComponentMaterial("cooling_pipes", NistMaterial("G4_Al"));
+    auto* coolant = ComponentMaterial("coolant", NistMaterial("G4_WATER"));
+    auto* circuitBoard = ComponentMaterial("electronics_boards", NistMaterial("G4_POLYETHYLENE"));
+    auto* copper = ComponentMaterial("electronics_copper", NistMaterial("G4_Cu"));
+    auto* endcapCarbon = ComponentMaterial("endcap_backing", NistMaterial("G4_C"));
+    auto* cableMaterial = ComponentMaterial("cable_bundle", NistMaterial("G4_KAPTON"));
+    auto* endplateMaterial = ComponentMaterial("service_endplates", NistMaterial("G4_POLYETHYLENE"));
+    auto* endplateCopper = ComponentMaterial("service_endplates_copper", NistMaterial("G4_Cu"));
+    auto* beryllium = ComponentMaterial("beam_pipe", NistMaterial("G4_Be"));
 
     auto* carbonVis = new G4VisAttributes(true, G4Colour(0.25, 0.25, 0.25));
     auto* pipeVis = new G4VisAttributes(true, G4Colour(0.65, 0.65, 0.65));
@@ -147,18 +173,23 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
 
     // Thin beryllium beam pipe around the interaction point, running the full
     // length of the tracker volume inside the solenoid bore.
-    auto* beamPipeSolid = new G4Tubs(
-        "Inner_Detailed_BeamPipe_Solid",
-        r_inn_beamPipe, r_out_beamPipe, magFieldHalfLength,
-        0., config_obj.max_phi);
-    auto* beamPipeLV = new G4LogicalVolume(
-        beamPipeSolid, beryllium, "Inner_Detailed_BeamPipe_LV");
-    new G4PVPlacement(
-        nullptr, G4ThreeVector(), beamPipeLV, "Inner_Detailed_BeamPipe_PL",
-        MagFieldLV, false, 0, fCheckOverlaps);
-    beamPipeLV->SetVisAttributes(beamPipeVis);
+    if (variation.ComponentEnabled("beam_pipe")) {
+        auto* beamPipeSolid = new G4Tubs(
+            "Inner_Detailed_BeamPipe_Solid",
+            r_inn_beamPipe, r_out_beamPipe, magFieldHalfLength,
+            0., config_obj.max_phi);
+        auto* beamPipeLV = new G4LogicalVolume(
+            beamPipeSolid, beryllium, "Inner_Detailed_BeamPipe_LV");
+        new G4PVPlacement(
+            nullptr, G4ThreeVector(), beamPipeLV, "Inner_Detailed_BeamPipe_PL",
+            MagFieldLV, false, 0, fCheckOverlaps);
+        beamPipeLV->SetVisAttributes(beamPipeVis);
+    }
 
-    BuildPixelSupportTube();
+    if (variation.ComponentEnabled("pixel_support_tube") ||
+        variation.ComponentEnabled("pixel_support_tube_rails")) {
+        BuildPixelSupportTube();
+    }
 
     struct BarrelLayer {
         G4double outerRadius;
@@ -176,84 +207,114 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
     const G4double carbonThickness = 0.5 * mm;
     const G4double pipeOuterRadius = 1.5 * mm;
     const G4double pipeInnerRadius = 1.1 * mm;
+    const bool withCarbon = variation.ComponentEnabled("barrel_carbon_supports");
+    const bool withPipes = variation.ComponentEnabled("cooling_pipes");
+    const bool withCoolant = variation.ComponentEnabled("coolant");
+    const bool withBoards = variation.ComponentEnabled("electronics_boards");
+    const bool withBoardCopper = variation.ComponentEnabled("electronics_copper");
 
     for (std::size_t layerIndex = 0; layerIndex < barrelLayers.size(); ++layerIndex) {
         const auto& layer = barrelLayers[layerIndex];
         const std::string suffix = std::to_string(layerIndex);
-        const G4double carbonInnerRadius = layer.outerRadius + widthiron_add + 0.2 * mm;
-        const G4double serviceRadius = layer.outerRadius + widthiron_add + 3.0 * mm;
+        // Radial shift of this layer's carbon support, cooling pipes and the
+        // outer edge of its front-end boards (B2-type "displaced support").
+        const auto shift = variation.barrel_service_dr.find(static_cast<int>(layerIndex));
+        const G4double dr = shift == variation.barrel_service_dr.end() ? 0. : shift->second;
+        const bool shifted = dr != 0.;
+        const G4double carbonInnerRadius = layer.outerRadius + widthiron_add + 0.2 * mm + dr;
+        const G4double serviceRadius = layer.outerRadius + widthiron_add + 3.0 * mm + dr;
 
-        auto* supportSolid = new G4Tubs(
-            "Inner_Detailed_Carbon_Solid_" + suffix,
-            carbonInnerRadius,
-            carbonInnerRadius + carbonThickness,
-            layer.halfLength,
-            0.,
-            config_obj.max_phi);
-        auto* supportLV = new G4LogicalVolume(
-            supportSolid, carbon, "Inner_Detailed_Carbon_LV_" + suffix);
-        new G4PVPlacement(
-            nullptr, G4ThreeVector(), supportLV,
-            "Inner_Detailed_Carbon_PL_" + suffix,
-            MagFieldLV, false, static_cast<G4int>(layerIndex), fCheckOverlaps);
-        supportLV->SetVisAttributes(carbonVis);
+        if (withCarbon) {
+            auto* supportSolid = new G4Tubs(
+                "Inner_Detailed_Carbon_Solid_" + suffix,
+                carbonInnerRadius,
+                carbonInnerRadius + carbonThickness,
+                layer.halfLength,
+                0.,
+                config_obj.max_phi);
+            auto* supportLV = new G4LogicalVolume(
+                supportSolid, carbon, "Inner_Detailed_Carbon_LV_" + suffix);
+            auto* supportPV = new G4PVPlacement(
+                nullptr, G4ThreeVector(), supportLV,
+                "Inner_Detailed_Carbon_PL_" + suffix,
+                MagFieldLV, false, static_cast<G4int>(layerIndex), fCheckOverlaps);
+            supportLV->SetVisAttributes(carbonVis);
+            if (shifted) variationPlacements.push_back(supportPV);
+        }
 
-        auto* pipeSolid = new G4Tubs(
-            "Inner_Detailed_CoolingPipe_Solid_" + suffix,
-            0., pipeOuterRadius, layer.halfLength, 0., config_obj.max_phi);
-        auto* pipeLV = new G4LogicalVolume(
-            pipeSolid, aluminium, "Inner_Detailed_CoolingPipe_LV_" + suffix);
-        auto* coolantSolid = new G4Tubs(
-            "Inner_Detailed_Coolant_Solid_" + suffix,
-            0., pipeInnerRadius, layer.halfLength - 0.1 * mm,
-            0., config_obj.max_phi);
-        auto* coolantLV = new G4LogicalVolume(
-            coolantSolid, coolant, "Inner_Detailed_Coolant_LV_" + suffix);
-        new G4PVPlacement(
-            nullptr, G4ThreeVector(), coolantLV,
-            "Inner_Detailed_Coolant_PL_" + suffix,
-            pipeLV, false, 0, fCheckOverlaps);
-        pipeLV->SetVisAttributes(pipeVis);
-        coolantLV->SetVisAttributes(coolantVis);
+        if (withPipes) {
+            auto* pipeSolid = new G4Tubs(
+                "Inner_Detailed_CoolingPipe_Solid_" + suffix,
+                0., pipeOuterRadius, layer.halfLength, 0., config_obj.max_phi);
+            auto* pipeLV = new G4LogicalVolume(
+                pipeSolid, aluminium, "Inner_Detailed_CoolingPipe_LV_" + suffix);
+            if (withCoolant) {
+                auto* coolantSolid = new G4Tubs(
+                    "Inner_Detailed_Coolant_Solid_" + suffix,
+                    0., pipeInnerRadius, layer.halfLength - 0.1 * mm,
+                    0., config_obj.max_phi);
+                auto* coolantLV = new G4LogicalVolume(
+                    coolantSolid, coolant, "Inner_Detailed_Coolant_LV_" + suffix);
+                new G4PVPlacement(
+                    nullptr, G4ThreeVector(), coolantLV,
+                    "Inner_Detailed_Coolant_PL_" + suffix,
+                    pipeLV, false, 0, fCheckOverlaps);
+                coolantLV->SetVisAttributes(coolantVis);
+            }
+            pipeLV->SetVisAttributes(pipeVis);
 
-        for (G4int pipeIndex = 0; pipeIndex < pipesPerLayer; ++pipeIndex) {
-            const G4double phi = config_obj.max_phi * pipeIndex / pipesPerLayer;
-            new G4PVPlacement(
-                nullptr,
-                G4ThreeVector(serviceRadius * std::cos(phi),
-                              serviceRadius * std::sin(phi), 0.),
-                pipeLV,
-                "Inner_Detailed_CoolingPipe_PL_" + suffix + "_" + std::to_string(pipeIndex),
-                MagFieldLV, false, pipeIndex, fCheckOverlaps);
+            for (G4int pipeIndex = 0; pipeIndex < pipesPerLayer; ++pipeIndex) {
+                const G4double phi = config_obj.max_phi * pipeIndex / pipesPerLayer;
+                auto* pipePV = new G4PVPlacement(
+                    nullptr,
+                    G4ThreeVector(serviceRadius * std::cos(phi),
+                                  serviceRadius * std::sin(phi), 0.),
+                    pipeLV,
+                    "Inner_Detailed_CoolingPipe_PL_" + suffix + "_" + std::to_string(pipeIndex),
+                    MagFieldLV, false, pipeIndex, fCheckOverlaps);
+                if (shifted) variationPlacements.push_back(pipePV);
+            }
         }
 
         // Polymer-substrate and copper annuli model front-end boards at both barrel ends.
         const G4double boardInnerRadius = layer.outerRadius - 1.0 * mm;
         const G4double boardOuterRadius = serviceRadius + 2.0 * mm;
-        auto* boardSolid = new G4Tubs(
-            "Inner_Detailed_ElectronicsBoard_Solid_" + suffix,
-            boardInnerRadius, boardOuterRadius, 1.0 * mm, 0., config_obj.max_phi);
-        auto* boardLV = new G4LogicalVolume(
-            boardSolid, circuitBoard, "Inner_Detailed_ElectronicsBoard_LV_" + suffix);
-        auto* copperSolid = new G4Tubs(
-            "Inner_Detailed_ElectronicsCopper_Solid_" + suffix,
-            boardInnerRadius, boardOuterRadius, 0.1 * mm, 0., config_obj.max_phi);
-        auto* copperLV = new G4LogicalVolume(
-            copperSolid, copper, "Inner_Detailed_ElectronicsCopper_LV_" + suffix);
-        boardLV->SetVisAttributes(electronicsVis);
-        copperLV->SetVisAttributes(copperVis);
+        G4LogicalVolume* boardLV = nullptr;
+        G4LogicalVolume* copperLV = nullptr;
+        if (withBoards) {
+            auto* boardSolid = new G4Tubs(
+                "Inner_Detailed_ElectronicsBoard_Solid_" + suffix,
+                boardInnerRadius, boardOuterRadius, 1.0 * mm, 0., config_obj.max_phi);
+            boardLV = new G4LogicalVolume(
+                boardSolid, circuitBoard, "Inner_Detailed_ElectronicsBoard_LV_" + suffix);
+            boardLV->SetVisAttributes(electronicsVis);
+        }
+        if (withBoardCopper) {
+            auto* copperSolid = new G4Tubs(
+                "Inner_Detailed_ElectronicsCopper_Solid_" + suffix,
+                boardInnerRadius, boardOuterRadius, 0.1 * mm, 0., config_obj.max_phi);
+            copperLV = new G4LogicalVolume(
+                copperSolid, copper, "Inner_Detailed_ElectronicsCopper_LV_" + suffix);
+            copperLV->SetVisAttributes(copperVis);
+        }
 
         for (G4int direction : {-1, 1}) {
-            new G4PVPlacement(
-                nullptr, G4ThreeVector(0., 0., direction * (layer.halfLength + 3.0 * mm)),
-                boardLV,
-                "Inner_Detailed_ElectronicsBoard_PL_" + suffix + "_" + std::to_string(direction),
-                MagFieldLV, false, direction, fCheckOverlaps);
-            new G4PVPlacement(
-                nullptr, G4ThreeVector(0., 0., direction * (layer.halfLength + 4.2 * mm)),
-                copperLV,
-                "Inner_Detailed_ElectronicsCopper_PL_" + suffix + "_" + std::to_string(direction),
-                MagFieldLV, false, direction, fCheckOverlaps);
+            if (boardLV) {
+                auto* boardPV = new G4PVPlacement(
+                    nullptr, G4ThreeVector(0., 0., direction * (layer.halfLength + 3.0 * mm)),
+                    boardLV,
+                    "Inner_Detailed_ElectronicsBoard_PL_" + suffix + "_" + std::to_string(direction),
+                    MagFieldLV, false, direction, fCheckOverlaps);
+                if (shifted) variationPlacements.push_back(boardPV);
+            }
+            if (copperLV) {
+                auto* copperPV = new G4PVPlacement(
+                    nullptr, G4ThreeVector(0., 0., direction * (layer.halfLength + 4.2 * mm)),
+                    copperLV,
+                    "Inner_Detailed_ElectronicsCopper_PL_" + suffix + "_" + std::to_string(direction),
+                    MagFieldLV, false, direction, fCheckOverlaps);
+                if (shifted) variationPlacements.push_back(copperPV);
+            }
         }
     }
 
@@ -281,59 +342,71 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
         {r_inn_trkStr0, r_out_trkStr3, pos_EndCap_trkStr4}
     }};
 
-    for (std::size_t layerIndex = 0; layerIndex < endcapLayers.size(); ++layerIndex) {
-        const auto& layer = endcapLayers[layerIndex];
-        const std::string suffix = std::to_string(layerIndex);
-        auto* backingSolid = new G4Tubs(
-            "Inner_Detailed_EndcapBacking_Solid_" + suffix,
-            layer.innerRadius, layer.outerRadius, 0.25 * mm, 0., config_obj.max_phi);
-        auto* backingLV = new G4LogicalVolume(
-            backingSolid, carbon, "Inner_Detailed_EndcapBacking_LV_" + suffix);
-        backingLV->SetVisAttributes(carbonVis);
-        for (G4int direction : {-1, 1}) {
-            new G4PVPlacement(
-                nullptr,
-                G4ThreeVector(0., 0., direction * (layer.position + widthiron_add + 0.8 * mm)),
-                backingLV,
-                "Inner_Detailed_EndcapBacking_PL_" + suffix + "_" + std::to_string(direction),
-                MagFieldLV, false, direction, fCheckOverlaps);
+    if (variation.ComponentEnabled("endcap_backing")) {
+        for (std::size_t layerIndex = 0; layerIndex < endcapLayers.size(); ++layerIndex) {
+            const auto& layer = endcapLayers[layerIndex];
+            const std::string suffix = std::to_string(layerIndex);
+            auto* backingSolid = new G4Tubs(
+                "Inner_Detailed_EndcapBacking_Solid_" + suffix,
+                layer.innerRadius, layer.outerRadius, 0.25 * mm, 0., config_obj.max_phi);
+            auto* backingLV = new G4LogicalVolume(
+                backingSolid, endcapCarbon, "Inner_Detailed_EndcapBacking_LV_" + suffix);
+            backingLV->SetVisAttributes(carbonVis);
+            for (G4int direction : {-1, 1}) {
+                new G4PVPlacement(
+                    nullptr,
+                    G4ThreeVector(0., 0., direction * (layer.position + widthiron_add + 0.8 * mm)),
+                    backingLV,
+                    "Inner_Detailed_EndcapBacking_PL_" + suffix + "_" + std::to_string(direction),
+                    MagFieldLV, false, direction, fCheckOverlaps);
+            }
         }
     }
 
     // A thin service/cable cylinder joins the strip barrel to two endplates.
-    auto* cableSolid = new G4Tubs(
-        "Inner_Detailed_CableBundle_Solid", 1010 * mm, 1012 * mm,
-        1250 * mm, 0., config_obj.max_phi);
-    auto* cableLV = new G4LogicalVolume(
-        cableSolid, cableMaterial, "Inner_Detailed_CableBundle_LV");
-    new G4PVPlacement(
-        nullptr, G4ThreeVector(), cableLV, "Inner_Detailed_CableBundle_PL",
-        MagFieldLV, false, 0, fCheckOverlaps);
-    cableLV->SetVisAttributes(cableVis);
+    if (variation.ComponentEnabled("cable_bundle")) {
+        auto* cableSolid = new G4Tubs(
+            "Inner_Detailed_CableBundle_Solid", 1010 * mm, 1012 * mm,
+            1250 * mm, 0., config_obj.max_phi);
+        auto* cableLV = new G4LogicalVolume(
+            cableSolid, cableMaterial, "Inner_Detailed_CableBundle_LV");
+        new G4PVPlacement(
+            nullptr, G4ThreeVector(), cableLV, "Inner_Detailed_CableBundle_PL",
+            MagFieldLV, false, 0, fCheckOverlaps);
+        cableLV->SetVisAttributes(cableVis);
+    }
 
-    auto* endplateSolid = new G4Tubs(
-        "Inner_Detailed_ServiceEndplate_Solid", 30 * mm, 1050 * mm,
-        2.0 * mm, 0., config_obj.max_phi);
-    auto* endplateLV = new G4LogicalVolume(
-        endplateSolid, circuitBoard, "Inner_Detailed_ServiceEndplate_LV");
-    auto* endplateCopperSolid = new G4Tubs(
-        "Inner_Detailed_ServiceEndplateCopper_Solid", 30 * mm, 1050 * mm,
-        0.1 * mm, 0., config_obj.max_phi);
-    auto* endplateCopperLV = new G4LogicalVolume(
-        endplateCopperSolid, copper, "Inner_Detailed_ServiceEndplateCopper_LV");
-    endplateLV->SetVisAttributes(electronicsVis);
-    endplateCopperLV->SetVisAttributes(copperVis);
+    G4LogicalVolume* endplateLV = nullptr;
+    G4LogicalVolume* endplateCopperLV = nullptr;
+    if (variation.ComponentEnabled("service_endplates")) {
+        auto* endplateSolid = new G4Tubs(
+            "Inner_Detailed_ServiceEndplate_Solid", 30 * mm, 1050 * mm,
+            2.0 * mm, 0., config_obj.max_phi);
+        endplateLV = new G4LogicalVolume(
+            endplateSolid, endplateMaterial, "Inner_Detailed_ServiceEndplate_LV");
+        endplateLV->SetVisAttributes(electronicsVis);
+    }
+    if (variation.ComponentEnabled("service_endplates_copper")) {
+        auto* endplateCopperSolid = new G4Tubs(
+            "Inner_Detailed_ServiceEndplateCopper_Solid", 30 * mm, 1050 * mm,
+            0.1 * mm, 0., config_obj.max_phi);
+        endplateCopperLV = new G4LogicalVolume(
+            endplateCopperSolid, endplateCopper, "Inner_Detailed_ServiceEndplateCopper_LV");
+        endplateCopperLV->SetVisAttributes(copperVis);
+    }
     for (G4int direction : {-1, 1}) {
-        new G4PVPlacement(
-            nullptr, G4ThreeVector(0., 0., direction * 2700 * mm),
-            endplateLV,
-            "Inner_Detailed_ServiceEndplate_PL_" + std::to_string(direction),
-            MagFieldLV, false, direction, fCheckOverlaps);
-        new G4PVPlacement(
-            nullptr, G4ThreeVector(0., 0., direction * 2702.25 * mm),
-            endplateCopperLV,
-            "Inner_Detailed_ServiceEndplateCopper_PL_" + std::to_string(direction),
-            MagFieldLV, false, direction, fCheckOverlaps);
+        if (endplateLV)
+            new G4PVPlacement(
+                nullptr, G4ThreeVector(0., 0., direction * 2700 * mm),
+                endplateLV,
+                "Inner_Detailed_ServiceEndplate_PL_" + std::to_string(direction),
+                MagFieldLV, false, direction, fCheckOverlaps);
+        if (endplateCopperLV)
+            new G4PVPlacement(
+                nullptr, G4ThreeVector(0., 0., direction * 2702.25 * mm),
+                endplateCopperLV,
+                "Inner_Detailed_ServiceEndplateCopper_PL_" + std::to_string(direction),
+                MagFieldLV, false, direction, fCheckOverlaps);
     }
 }
 
@@ -347,9 +420,16 @@ void InnerConstruction::BuildPixelSupportTube()
     // ellipse (flatter vertically) rather than a circle. Dimensions are
     // illustrative, scaled to sit in the gap between this model's pixel and
     // strip barrels rather than reproducing the real CMS tube.
-    auto* nist = G4NistManager::Instance();
-    auto* carbon = nist->FindOrBuildMaterial("G4_C");
-    auto* railMaterial = nist->FindOrBuildMaterial("G4_Fe");
+    //
+    // The variation can enlarge both semi-axes by dr (a radially displaced
+    // support) and offset the tube together with its rails.
+    const auto& variation = config_obj.tracker_variation;
+    const auto& pst = variation.pixel_support_tube;
+    const bool moved = !pst.IsNominal();
+    const G4ThreeVector offset(pst.dx, pst.dy, pst.dz);
+
+    auto* carbon = ComponentMaterial("pixel_support_tube", NistMaterial("G4_C"));
+    auto* railMaterial = ComponentMaterial("pixel_support_tube_rails", NistMaterial("G4_Fe"));
 
     auto* tubeVis = new G4VisAttributes(true, G4Colour(0.3, 0.3, 0.35));
     tubeVis->SetForceSolid(true);
@@ -357,26 +437,32 @@ void InnerConstruction::BuildPixelSupportTube()
     railVis->SetForceSolid(true);
 
     const G4double pstHalfLength = 1150 * mm;
-    const G4double pstOuterSemiAxisX = 332 * mm;
-    const G4double pstOuterSemiAxisY = 326 * mm;
+    const G4double pstOuterSemiAxisX = 332 * mm + pst.dr;
+    const G4double pstOuterSemiAxisY = 326 * mm + pst.dr;
     const G4double pstWallThickness = 2 * mm;
     const G4double pstInnerSemiAxisX = pstOuterSemiAxisX - pstWallThickness;
     const G4double pstInnerSemiAxisY = pstOuterSemiAxisY - pstWallThickness;
 
-    auto* outerShellSolid = new G4EllipticalTube(
-        "Inner_Detailed_PixelSupportTube_Outer_Solid",
-        pstOuterSemiAxisX, pstOuterSemiAxisY, pstHalfLength);
-    auto* innerShellSolid = new G4EllipticalTube(
-        "Inner_Detailed_PixelSupportTube_Inner_Solid",
-        pstInnerSemiAxisX, pstInnerSemiAxisY, pstHalfLength + 1.0 * mm);
-    auto* pstShellSolid = new G4SubtractionSolid(
-        "Inner_Detailed_PixelSupportTube_Solid", outerShellSolid, innerShellSolid);
-    auto* pstShellLV = new G4LogicalVolume(
-        pstShellSolid, carbon, "Inner_Detailed_PixelSupportTube_LV");
-    new G4PVPlacement(
-        nullptr, G4ThreeVector(), pstShellLV, "Inner_Detailed_PixelSupportTube_PL",
-        MagFieldLV, false, 0, fCheckOverlaps);
-    pstShellLV->SetVisAttributes(tubeVis);
+    if (variation.ComponentEnabled("pixel_support_tube")) {
+        auto* outerShellSolid = new G4EllipticalTube(
+            "Inner_Detailed_PixelSupportTube_Outer_Solid",
+            pstOuterSemiAxisX, pstOuterSemiAxisY, pstHalfLength);
+        auto* innerShellSolid = new G4EllipticalTube(
+            "Inner_Detailed_PixelSupportTube_Inner_Solid",
+            pstInnerSemiAxisX, pstInnerSemiAxisY, pstHalfLength + 1.0 * mm);
+        auto* pstShellSolid = new G4SubtractionSolid(
+            "Inner_Detailed_PixelSupportTube_Solid", outerShellSolid, innerShellSolid);
+        auto* pstShellLV = new G4LogicalVolume(
+            pstShellSolid, carbon, "Inner_Detailed_PixelSupportTube_LV");
+        auto* pstPV = new G4PVPlacement(
+            nullptr, offset, pstShellLV, "Inner_Detailed_PixelSupportTube_PL",
+            MagFieldLV, false, 0, fCheckOverlaps);
+        pstShellLV->SetVisAttributes(tubeVis);
+        if (moved) variationPlacements.push_back(pstPV);
+    }
+
+    if (!variation.ComponentEnabled("pixel_support_tube_rails"))
+        return;
 
     // Guide rails the retractable pixel detector slides on, mounted on the
     // inside of the tube at the horizontal ("3 o'clock"/"9 o'clock") positions.
@@ -399,11 +485,152 @@ void InnerConstruction::BuildPixelSupportTube()
     const G4double railCentreX =
         pstInnerSemiAxisX - ellipseSagitta - railMountingClearance - 0.5 * railRadialHeight;
     for (G4int side : {-1, 1}) {
-        new G4PVPlacement(
-            nullptr, G4ThreeVector(side * railCentreX, 0., 0.), railLV,
+        auto* railPV = new G4PVPlacement(
+            nullptr, G4ThreeVector(side * railCentreX, 0., 0.) + offset, railLV,
             "Inner_Detailed_PixelSupportTubeRail_PL_" + std::to_string(side),
             MagFieldLV, false, side, fCheckOverlaps);
+        if (moved) variationPlacements.push_back(railPV);
     }
+}
+
+G4Material* InnerConstruction::NistMaterial(const std::string& name)
+{
+    auto* material = G4NistManager::Instance()->FindOrBuildMaterial(name);
+    if (!material) {
+        G4Exception("InnerConstruction::NistMaterial", "COCOA_GEOMETRY_VARIATION",
+                    FatalException, ("Unknown NIST material '" + name + "'").c_str());
+    }
+    return material;
+}
+
+G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
+{
+    if (std::abs(scale - 1.0) < 1e-12)
+        return base;
+    // e.g. G4_C_x1p100 for G4_C with 110 % of its density.
+    char factor[32];
+    std::snprintf(factor, sizeof(factor), "%.4f", scale);
+    std::string tag(factor);
+    std::replace(tag.begin(), tag.end(), '.', 'p');
+    const std::string name = base->GetName() + "_x" + tag;
+    if (auto* existing = G4Material::GetMaterial(name, false))
+        return existing;
+    return new G4Material(name, base->GetDensity() * scale, base, base->GetState(),
+                          base->GetTemperature(), base->GetPressure());
+}
+
+G4Material* InnerConstruction::ComponentMaterial(const std::string& component, G4Material* nominal)
+{
+    const auto& variation = config_obj.tracker_variation;
+    G4Material* base = nominal;
+    const auto override_it = variation.material_override.find(component);
+    if (override_it != variation.material_override.end())
+        base = NistMaterial(override_it->second);
+    return ScaledMaterial(base, variation.DensityScale(component));
+}
+
+void InnerConstruction::BuildVariationVolumes()
+{
+    const auto& variation = config_obj.tracker_variation;
+    auto* extraVis = new G4VisAttributes(true, G4Colour(1.0, 0.0, 1.0));
+    extraVis->SetForceSolid(true);
+
+    // Extra material as tube segments, e.g. a localised excess (B1).
+    for (const auto& spec : variation.extra_volumes) {
+        auto* material = ScaledMaterial(NistMaterial(spec.material), spec.density_scale);
+        auto* solid = new G4Tubs(
+            "Inner_Variation_" + spec.name + "_Solid",
+            spec.r_min, spec.r_max, 0.5 * (spec.z_max - spec.z_min),
+            spec.phi_min, spec.phi_max - spec.phi_min);
+        auto* logical = new G4LogicalVolume(
+            solid, material, "Inner_Variation_" + spec.name + "_LV");
+        logical->SetVisAttributes(extraVis);
+        variationPlacements.push_back(new G4PVPlacement(
+            nullptr, G4ThreeVector(0., 0., 0.5 * (spec.z_min + spec.z_max)), logical,
+            "Inner_Variation_" + spec.name + "_PL", MagFieldLV, false, 0, false));
+    }
+
+    // Smoothly modulated material (B3): a shell of n_phi x n_z tiles inside
+    // an envelope of the mother's material. Only the envelope is checked
+    // against its neighbours; the tiles cannot overlap by construction.
+    for (const auto& spec : variation.modulated_shells) {
+        auto* base = NistMaterial(spec.material);
+        const G4double halfLength = 0.5 * (spec.z_max - spec.z_min);
+        auto* envelopeSolid = new G4Tubs(
+            "Inner_Variation_" + spec.name + "_Envelope_Solid",
+            spec.r_min, spec.r_max, halfLength, 0., twopi);
+        auto* envelopeLV = new G4LogicalVolume(
+            envelopeSolid, MagFieldLV->GetMaterial(), "Inner_Variation_" + spec.name + "_Envelope_LV");
+        envelopeLV->SetVisAttributes(G4VisAttributes::GetInvisible());
+        variationPlacements.push_back(new G4PVPlacement(
+            nullptr, G4ThreeVector(0., 0., 0.5 * (spec.z_min + spec.z_max)), envelopeLV,
+            "Inner_Variation_" + spec.name + "_Envelope_PL", MagFieldLV, false, 0, false));
+
+        const G4double dphi = twopi / spec.n_phi;
+        const G4double dz = (spec.z_max - spec.z_min) / spec.n_z;
+        // One solid per phi column (all z rows have the same height) and one
+        // logical volume per (column, density level).
+        std::map<std::pair<int, long>, G4LogicalVolume*> tileLVs;
+        G4int placed = 0;
+        double minFactor = 1e300, maxFactor = -1e300;
+        for (int iphi = 0; iphi < spec.n_phi; ++iphi) {
+            auto* tileSolid = new G4Tubs(
+                "Inner_Variation_" + spec.name + "_Tile_Solid_" + std::to_string(iphi),
+                spec.r_min, spec.r_max, 0.5 * dz, iphi * dphi, dphi);
+            for (int iz = 0; iz < spec.n_z; ++iz) {
+                const G4double phi = (iphi + 0.5) * dphi;
+                const G4double z = spec.z_min + (iz + 0.5) * dz;
+                const long level = std::lround(spec.Factor(phi, z) / spec.density_step);
+                const double factor = level * spec.density_step;
+                minFactor = std::min(minFactor, factor);
+                maxFactor = std::max(maxFactor, factor);
+                if (level <= 0)
+                    continue;   // no material in this tile
+                auto& tileLV = tileLVs[{iphi, level}];
+                if (!tileLV) {
+                    tileLV = new G4LogicalVolume(
+                        tileSolid, ScaledMaterial(base, factor),
+                        "Inner_Variation_" + spec.name + "_Tile_LV_" + std::to_string(iphi) +
+                            "_" + std::to_string(level));
+                    tileLV->SetVisAttributes(extraVis);
+                }
+                new G4PVPlacement(
+                    nullptr,
+                    G4ThreeVector(0., 0., z - 0.5 * (spec.z_min + spec.z_max)),
+                    tileLV,
+                    "Inner_Variation_" + spec.name + "_Tile_PL_" + std::to_string(iphi) + "_" +
+                        std::to_string(iz),
+                    envelopeLV, false, iphi * spec.n_z + iz, false);
+                ++placed;
+            }
+        }
+        G4cout << "Modulated shell " << spec.name << ": " << placed << " of "
+               << spec.n_phi * spec.n_z << " tiles filled, density factor "
+               << minFactor << " to " << maxFactor << " (step " << spec.density_step << ")"
+               << G4endl;
+    }
+}
+
+void InnerConstruction::CheckVariationOverlaps()
+{
+    // Volumes added or moved by the variation must never overlap their
+    // neighbours or stick out of the tracker volume: Geant4 navigation would
+    // be undefined there and the benchmark truth wrong.
+    G4int overlapping = 0;
+    for (auto* placement : variationPlacements)
+        if (placement->CheckOverlaps(2000, 0., false, 1))
+            ++overlapping;
+    if (overlapping > 0) {
+        G4Exception("InnerConstruction::CheckVariationOverlaps", "COCOA_GEOMETRY_VARIATION",
+                    FatalException,
+                    (std::to_string(overlapping) + " volume(s) of tracker geometry variation '" +
+                     config_obj.tracker_variation.name +
+                     "' overlap other volumes; see the warnings above.").c_str());
+    }
+    if (!variationPlacements.empty())
+        G4cout << "Tracker geometry variation '" << config_obj.tracker_variation.name
+               << "': " << variationPlacements.size()
+               << " added or moved placement(s) checked, no overlaps." << G4endl;
 }
 
 void InnerConstruction::Barrel_Inner()
@@ -444,7 +671,7 @@ void InnerConstruction::Barrel_Inner()
 		{
 			l_Iron_Layer =  (iron_r_inn+0.9*iron_width_barrel)/tan(theta_min);
 			Iron_Layer = new G4Tubs("Inner_Iron_layer", iron_r_inn, iron_r_inn + iron_width_barrel, l_Iron_Layer, 0, config_obj.max_phi);
-			Iron_Layer_LV = new G4LogicalVolume(Iron_Layer, iron, "Iron_gap_barrel_ID_LV");
+			Iron_Layer_LV = new G4LogicalVolume(Iron_Layer, idSupportMaterial, "Iron_gap_barrel_ID_LV");
 			new G4PVPlacement(
 							0,                // no rotation
 							G4ThreeVector(0., 0., 0. ),
@@ -459,7 +686,7 @@ void InnerConstruction::Barrel_Inner()
 		else 
 		{
 			Iron_Layer = new G4Tubs("Inner_Iron_layer", iron_r_inn, iron_r_inn + iron_width_barrel, l_Iron_Layer, 0, config_obj.max_phi);
-			Iron_Layer_LV = new G4LogicalVolume(Iron_Layer, iron, "Iron_gap_barrel_ID_LV");
+			Iron_Layer_LV = new G4LogicalVolume(Iron_Layer, idSupportMaterial, "Iron_gap_barrel_ID_LV");
 			new G4PVPlacement(
 								0,                // no rotation
 								G4ThreeVector(0., 0., 0. ),
@@ -554,7 +781,7 @@ void InnerConstruction::EndCap_Inner()
 
 		G4Cons *Cone_Trk = new G4Cons("Cone_Gap", (length_cone_max)*tan(d_theta_next), (iron_r_inn + iron_width_barrel) , (length_cone_min)*tan(d_theta_next), (iron_r_inn + iron_width_barrel), fabs(iron_width_endcap/(2*tan(theta_min))),  0, 2*M_PI);
 
-		G4LogicalVolume *Iron_LV_posdir = new G4LogicalVolume(Cone_Trk, iron, "Iron_ID_cone_endcap");
+		G4LogicalVolume *Iron_LV_posdir = new G4LogicalVolume(Cone_Trk, idSupportMaterial, "Iron_ID_cone_endcap");
 
 		new G4PVPlacement(
 						0,               //* rotation

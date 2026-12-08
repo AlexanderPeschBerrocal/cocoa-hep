@@ -1,9 +1,12 @@
 #include "Config_reader_func.hh"
 
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <fstream>
+#include <stdexcept>
 
-Config_reader_func::Config_reader_func(std::string path, Config_reader_var &config_var)
+Config_reader_func::Config_reader_func(std::string path, Config_reader_var &config_var, bool read_tracker_variation)
 {
     
     std::ifstream config_doc(path, std::ifstream::binary);
@@ -38,6 +41,23 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.use_inner_detector = configs["Geometry_definition"].get( "Use_inner_detector", true ).asBool();
     config_var.use_ID_support = configs["Geometry_definition"].get( "Use_ID_support", true ).asBool();
     config_var.use_detailed_tracker_material = configs["Geometry_definition"].get( "Use_detailed_tracker_material", false ).asBool();
+
+    // Optional controlled deviation of the tracker material from the nominal
+    // geometry: a path to a variation file, or an inline JSON object.
+    const Json::Value &variation = configs["Geometry_definition"]["Tracker_geometry_variation"];
+    try {
+        if ( !read_tracker_variation )
+            ;   // replaced by --geometry-variation
+        else if ( variation.isString() && !variation.asString().empty() )
+            config_var.tracker_variation = TrackerGeometryVariation::FromFile( Resolve_relative_path( variation.asString(), path ) );
+        else if ( variation.isObject() )
+            config_var.tracker_variation = TrackerGeometryVariation::FromJson( variation, path + " (Tracker_geometry_variation)" );
+        else if ( !variation.isNull() && !( variation.isString() && variation.asString().empty() ) )
+            throw std::runtime_error( "Geometry_definition.Tracker_geometry_variation must be a file path or an object" );
+    } catch ( const std::exception &error ) {
+        std::cerr << "ERROR: " << error.what() << std::endl;
+        std::exit( EXIT_FAILURE );
+    }
 
     Json::Value &layervals = configs["Graph_construction"]["max_samelayer_edges"];
     Fill_1D_vector(layervals, config_var.graph_construction.max_samelayer_edges);
@@ -364,4 +384,18 @@ void Config_reader_func::Fill_2D_vector(const Json::Value &Json_list, std::vecto
         }
         vec.push_back(vec_elem);
     }
+}
+
+std::string Resolve_relative_path(const std::string &file, const std::string &config_path)
+{
+    // Absolute paths and paths that exist relative to the working directory
+    // are used as given; otherwise try relative to the configuration file.
+    namespace fs = std::filesystem;
+    const fs::path candidate(file);
+    if ( candidate.is_absolute() || fs::exists( candidate ) )
+        return file;
+    const fs::path next_to_config = fs::path( config_path ).parent_path() / candidate;
+    if ( fs::exists( next_to_config ) )
+        return next_to_config.string();
+    return file;
 }

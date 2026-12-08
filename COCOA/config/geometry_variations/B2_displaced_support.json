@@ -1,0 +1,5 @@
+{
+    "name": "B2_displaced_support",
+    "description": "Displacement: the pixel support tube (with its rails) sits 15 mm further out in radius than in the nominal geometry. Size is a placeholder (analysis issue #8).",
+    "pixel_support_tube": { "dr_mm": 15.0 }
+}

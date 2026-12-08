@@ -1,0 +1,12 @@
+{
+    "name": "example_no_services",
+    "description": "Example of switching components off: detailed tracker without cooling, front-end electronics, cables and service endplates.",
+    "components": {
+        "cooling_pipes": false,
+        "electronics_boards": false,
+        "electronics_copper": false,
+        "cable_bundle": false,
+        "service_endplates": false,
+        "service_endplates_copper": false
+    }
+}

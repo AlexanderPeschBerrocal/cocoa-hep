@@ -8,6 +8,11 @@
 #include "G4VisAttributes.hh"
 #include "Config_reader_var.hh"
 
+#include <string>
+#include <vector>
+
+class G4VPhysicalVolume;
+
 
 class InnerConstruction {
 
@@ -24,6 +29,19 @@ class InnerConstruction {
     private:
         void BuildDetailedTrackerMaterial();
         void BuildPixelSupportTube();
+        // Volumes added by the tracker geometry variation (extra volumes and
+        // modulated shells), see TrackerGeometryVariation.hh.
+        void BuildVariationVolumes();
+        void CheckVariationOverlaps();
+        // Material of a tracker component after the variation's material
+        // override and density scale.
+        G4Material* ComponentMaterial(const std::string& component, G4Material* nominal);
+        G4Material* ScaledMaterial(G4Material* base, double scale);
+        G4Material* NistMaterial(const std::string& name);
+        // Placements that the variation added or moved; always checked for
+        // overlaps, independent of Check_Geometry_overlap.
+        std::vector<G4VPhysicalVolume*> variationPlacements;
+        G4Material* idSupportMaterial;
         Config_reader_var config_obj = Config_reader_var::GetInstance();
         G4LogicalVolume* GlobalLV;
         G4LogicalVolume* MagFieldLV;

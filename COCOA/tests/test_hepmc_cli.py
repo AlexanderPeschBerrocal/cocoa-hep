@@ -85,6 +85,9 @@ def main():
         else:
             assert result.returncode != 0, f"{name}: incorrectly reported success"
             assert result.returncode not in (-11, 139), f"{name}: segmentation fault"
+            # A diagnosed failure exits cleanly with status 1, not via abort().
+            assert result.returncode == 1, f"{name}: exit {result.returncode}, expected 1; {folder}"
+            assert "COCOA: fatal error:" in text, f"{name}: missing fatal-error report; {folder}"
             assert diagnostic in text, f"{name}: missing diagnostic; {folder}"
         record = {"case": name, "exit_code": result.returncode, "passed": True}
         (folder / "result.json").write_text(json.dumps(record, indent=2))

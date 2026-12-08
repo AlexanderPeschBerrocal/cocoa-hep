@@ -53,6 +53,12 @@
 
 #include "RunTest.hh"
 
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <string>
+
 static void show_usage(std::string name)
 {
 	std::cerr << "Usage: \n" << name << " <option(s)> "
@@ -68,6 +74,19 @@ static void show_usage(std::string name)
 			  << std::endl;
 }
 
+
+// The error can occur in the middle of an event, when Geant4's run state
+// cannot be torn down safely and the output file is incomplete anyway. Report
+// it and leave immediately with status 1, skipping all destructors.
+[[noreturn]] static void fatal_error(const std::string &message)
+{
+	G4cout << G4endl;
+	G4cerr << "COCOA: fatal error: " << message << G4endl;
+	std::cout.flush();
+	std::cerr.flush();
+	std::fflush(nullptr);
+	std::_Exit(1);
+}
 
 int main(int argc, char **argv)
 {
@@ -256,6 +275,11 @@ int main(int argc, char **argv)
 	//get the pointer to the User Interface manager
 	G4UImanager *UImanager = G4UImanager::GetUIpointer();
 
+	// Invalid generator input or settings throw (see HepMCG4Interface,
+	// HepMCG4AsciiReader and HepMCG4Pythia8Interface). Report them and exit
+	// with status 1 instead of letting std::terminate abort the process.
+	try
+	{
 	if (!ui)
 	{ // batch mode
 
@@ -314,6 +338,15 @@ int main(int argc, char **argv)
 
 		ui->SessionStart();
 		delete ui;
+	}
+	}
+	catch (const std::exception &error)
+	{
+		fatal_error(error.what());
+	}
+	catch (...)
+	{
+		fatal_error("unknown exception");
 	}
 
 	// Free the store: user actions, physics_list and detector_description are

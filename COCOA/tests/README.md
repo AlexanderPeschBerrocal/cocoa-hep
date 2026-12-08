@@ -79,11 +79,13 @@ After building the main executable, run:
 python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA [output_dir]
 ```
 
-This runs a small valid ASCII sample and checks nonzero job exits with clear
-diagnostics for missing, empty, malformed and prematurely exhausted input.
+This runs a small valid ASCII sample and checks that missing, empty, malformed
+and prematurely exhausted input each make the job exit with status 1 and a
+`COCOA: fatal error:` diagnostic, rather than abort or crash.
 It uses reduced calorimeter segmentation, at most two simultaneous jobs and
 120-second per-job timeouts. Logs and results are retained in the printed
-directory: `output_dir` if given, otherwise a new directory under `$TMPDIR`. These checks are separate from the fast CTest converter suite and
+directory: `output_dir` if given, otherwise a new directory under `$TMPDIR`.
+These checks are separate from the fast CTest converter suite and
 require the full simulation runtime/physics data. The committed fixture has
 one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
 The same script also runs a two-event minimum-bias smoke test and checks that

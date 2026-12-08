@@ -75,10 +75,18 @@ HepMC::GenEvent* HepMCG4AsciiReader::GenerateHepMCEvent()
 {
   if (!asciiInput) Initialize();
   std::unique_ptr<HepMC::GenEvent> evt(new HepMC::GenEvent());
-  if (!asciiInput->fill_next_event(evt.get()) ||
-      asciiInput->error_type() != HepMC::IO_Exception::OK)
+  const bool filled = asciiInput->fill_next_event(evt.get());
+  if (asciiInput->error_type() != HepMC::IO_Exception::OK)
     throw std::runtime_error("Cannot read requested HepMC event from " + filename +
                              ": " + asciiInput->error_message());
+  // HepMC2 skips text that is not an event block and reports the end of the
+  // file without an error message, so an exhausted file and one that is not
+  // in IO_GenEvent format look the same here.
+  if (!filled)
+    throw std::runtime_error("Cannot read requested HepMC event from " + filename +
+                             ": no further event found. The file ends before first_event"
+                             " plus the requested number of events, or is not in HepMC2"
+                             " IO_GenEvent format");
 
   if(verbose>0) evt-> print();
 

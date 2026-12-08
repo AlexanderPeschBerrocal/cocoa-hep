@@ -40,7 +40,6 @@
 #include "G4TransportationManager.hh"
 #include "G4PhysicalConstants.hh"
 #include "G4SystemOfUnits.hh"
-#include "G4Exception.hh"
 
 #include <map>
 #include <memory>
@@ -201,10 +200,8 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			HepMC::GenParticle *pptr = m_truthrecordgraph.check_prod_location(*vpitr);
 			if (!pptr || !pptr->production_vertex())
 			{
-				G4Exception("HepMCG4Interface::HepMC2G4", "COCOA_HEPMC_VERTEX",
-				            FatalException,
-				            "No ancestor with a valid production vertex was found.");
-				return;
+				throw std::runtime_error("No ancestor with a valid production vertex was found for HepMC particle " +
+				                         std::to_string((*vpitr)->barcode()));
 			}
 
 			// The selected ancestor can start inside the world even when its

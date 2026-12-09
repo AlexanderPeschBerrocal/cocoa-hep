@@ -170,9 +170,11 @@ def main() -> int:
     c.check(int(ak.sum(converted)) == int(ak.sum(prim)), "every primary photon converting in the tracker has one conv_vtx row")
     photon = a["particle_pdgid"] == 22
     c.check(bool(ak.all(a["particle_end_e"][photon] <= a["particle_e"][photon] * (1 + 1e-6))), "photon energy at its end <= production energy")
-    straight = photon & (a["particle_n_scatters_tracker"] == 0)
+    # particle_n_scatters_tracker counts scatters inside the tracker only. A photon that
+    # leaves the tracker can still Compton-scatter in the calorimeter before it ends.
+    straight = photon & (a["particle_n_scatters_tracker"] == 0) & (a["particle_end_in_tracker"] == 1)
     c.check(bool(ak.all(abs(a["particle_end_e"][straight] - a["particle_e"][straight]) <= 1e-3 * a["particle_e"][straight])),
-            "photons without scatters keep their energy")
+            "photons ending in the tracker without scatters keep their energy")
     c.check(bool(ak.all(a["particle_x0_tracker"] >= 0)), "particle_x0_tracker >= 0")
 
     for out in ("conv_el", "nucl_dau"):

@@ -13,7 +13,9 @@
 class Config_reader_func
 {
     public:
-        Config_reader_func(std::string path, Config_reader_var &config_var);
+        // read_tracker_variation = false skips Geometry_definition.Tracker_geometry_variation
+        // (used when the variation is given on the command line instead).
+        Config_reader_func(std::string path, Config_reader_var &config_var, bool read_tracker_variation = true);
     private:
         Json::Value configs;
         void Fill_1D_vector(const Json::Value& Json_list, std::vector<std::vector<long double>>& vec);
@@ -26,6 +28,10 @@ class Config_reader_func
         G4Material *Material_build(std::string name);
 
 };
+
+// Resolve a file named in a configuration: absolute or existing relative to
+// the working directory first, otherwise relative to the configuration file.
+std::string Resolve_relative_path(const std::string &file, const std::string &config_path);
 
 
 

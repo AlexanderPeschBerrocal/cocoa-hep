@@ -1,0 +1,4 @@
+{
+    "name": "B0_nominal",
+    "description": "Closure benchmark: hidden truth = nominal geometry. Identical to running without a variation; kept as an explicit file so that every benchmark sample names its geometry."
+}

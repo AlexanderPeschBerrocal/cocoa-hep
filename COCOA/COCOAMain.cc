@@ -47,11 +47,19 @@
 #include "QGSP_BERT.hh"
 #include "G4RunManager.hh"
 #include "G4UImanager.hh"
+#include "G4UIcommandStatus.hh"
 
 #include "Config_reader_func.hh"
 #include "Config_reader_var.hh"
 
 #include "RunTest.hh"
+
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <stdexcept>
+#include <string>
 
 static void show_usage(std::string name)
 {
@@ -63,11 +71,25 @@ static void show_usage(std::string name)
 			  << "\t--input (-i) <str>\t path to HepMC (.hmc) input file (overrides the default path set in the HepMC macro file)\n"
 			  << "\t--seed (-s) <int>\t set random seed\n"
 			  << "\t--nevents (-n) <int>\t number of events to generate (default is taken from macro).\n"
+			  << "\t--geometry-variation (-g) <str>\t path to a tracker geometry variation file (overrides Geometry_definition.Tracker_geometry_variation; see config/geometry_variations/README.md)\n"
 			  << "\t--help (-h)\t show this message\n"
 			  << "no <option(s)> will call UI interactive command submission\n" 
 			  << std::endl;
 }
 
+
+// The error can occur in the middle of an event, when Geant4's run state
+// cannot be torn down safely and the output file is incomplete anyway. Report
+// it and leave immediately with status 1, skipping all destructors.
+[[noreturn]] static void fatal_error(const std::string &message)
+{
+	G4cout << G4endl;
+	G4cerr << "COCOA: fatal error: " << message << G4endl;
+	std::cout.flush();
+	std::cerr.flush();
+	std::fflush(nullptr);
+	std::_Exit(1);
+}
 
 int main(int argc, char **argv)
 {
@@ -78,6 +100,7 @@ int main(int argc, char **argv)
 	std::string root_file_path = "";
 	std::string macro_file_path = "";
 	std::string input_file_path = "";
+	std::string geometry_variation_path = "";
 	int nEvents = -1;
 
 	if (argc == 1)
@@ -169,6 +192,19 @@ int main(int argc, char **argv)
 					return 1;
 				}
 			}
+			else if (arg == "--geometry-variation" || arg == "-g")
+			{
+				if (i + 1 < argc) // Make sure we aren't at the end of argv
+				{
+					i++;
+					geometry_variation_path = argv[i];
+				}
+				else
+				{
+					std::cerr << "--geometry-variation option requires one argument." << std::endl;
+					return 1;
+				}
+			}
 			else if (arg == "--input" || arg == "-i")
 			{
 				if (i + 1 < argc) // Make sure we aren't at the end of argv
@@ -196,7 +232,20 @@ int main(int argc, char **argv)
 		}
 	}
 	Config_reader_var &config_var = Config_reader_var::GetInstance();
-	Config_reader_func config_json_func(path_to_config, config_var);
+	Config_reader_func config_json_func(path_to_config, config_var, geometry_variation_path == "");
+	if (geometry_variation_path != "")
+	{
+		try
+		{
+			config_var.tracker_variation = TrackerGeometryVariation::FromFile(geometry_variation_path);
+		}
+		catch (const std::exception &error)
+		{
+			std::cerr << "ERROR: " << error.what() << std::endl;
+			return 1;
+		}
+	}
+	G4cout << config_var.tracker_variation.Summary() << G4endl;
 
 	// Resolve the output path before the geometry is constructed, so that files
 	// derived from it (geometry JSON/GDML) follow a --output override.
@@ -271,6 +320,11 @@ int main(int argc, char **argv)
 	//get the pointer to the User Interface manager
 	G4UImanager *UImanager = G4UImanager::GetUIpointer();
 
+	// Invalid generator input or settings throw (see HepMCG4Interface,
+	// HepMCG4AsciiReader and HepMCG4Pythia8Interface). Report them and exit
+	// with status 1 instead of letting std::terminate abort the process.
+	try
+	{
 	if (!ui)
 	{ // batch mode
 
@@ -287,17 +341,50 @@ int main(int argc, char **argv)
 		
 		config_var.macro_path_used = macro_file_path;
 		visManager->SetVerboseLevel("quiet");
-		UImanager->ApplyCommand("/generator/pythia8/setSeed " + std::to_string(seed));
+
+		// A command that Geant4 rejects (unknown command, wrong or missing
+		// arguments, wrong state) only sets ApplyCommand's return value. In
+		// batch mode that must stop the run, not continue with the previous
+		// settings.
+		auto apply_command = [UImanager](const std::string &command)
+		{
+			const G4int status = UImanager->ApplyCommand(G4String(command));
+			if (status == fCommandSucceeded)
+				return;
+			std::string reason;
+			switch ((status / 100) * 100)
+			{
+			case fCommandNotFound: reason = "command not found"; break;
+			case fIllegalApplicationState: reason = "illegal application state"; break;
+			case fParameterOutOfRange: reason = "parameter out of range"; break;
+			case fParameterUnreadable: reason = "parameter unreadable or missing"; break;
+			case fParameterOutOfCandidates: reason = "parameter not among the allowed values"; break;
+			case fAliasNotFound: reason = "alias not found"; break;
+			default: reason = "status " + std::to_string(status); break;
+			}
+			throw std::runtime_error("macro command failed (" + reason + "): " + command);
+		};
+
+		apply_command("/generator/pythia8/setSeed " + std::to_string(seed));
 		//UImanager->ApplyCommand(G4String("/control/execute ") + macro_file_path);
 
 		ifstream filestream(macro_file_path);
+		if (!filestream)
+			throw std::runtime_error("cannot open macro file: " + macro_file_path);
 		string line;
 
 		//Parse the file line by line in order to overwrite with user input (e.g. nEvents)
 		while ( std::getline(filestream, line) )
 		{
-			if      (line.empty()) continue;
-			else if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
+			// Ignore surrounding whitespace (including a Windows CR) and blank lines.
+			const auto first = line.find_first_not_of(" \t\r");
+			if (first == std::string::npos) continue;
+			line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+			// Skip comments before the special cases below, so that a
+			// commented-out /run/beamOn or open command is not executed.
+			if (line[0] == '#') continue;
+
+			if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
 			{
 				runManager->BeamOn(nEvents);
 			}
@@ -305,7 +392,7 @@ int main(int argc, char **argv)
 			{
 				if (input_file_path.find(".hmc") != std::string::npos)
 				{
-					UImanager->ApplyCommand(G4String("/generator/hepmcAscii/open " + input_file_path));
+					apply_command("/generator/hepmcAscii/open " + input_file_path);
 				}
 				else
 				{
@@ -313,10 +400,10 @@ int main(int argc, char **argv)
 					return 1;
 				}
 			}
-			else if (line.at(0)!='#')
+			else
 			{
 				G4cout << "Applying command: " <<  line << G4endl;
-				UImanager->ApplyCommand(G4String(line));
+				apply_command(line);
 			}
 		}
 	}
@@ -330,6 +417,15 @@ int main(int argc, char **argv)
 
 		ui->SessionStart();
 		delete ui;
+	}
+	}
+	catch (const std::exception &error)
+	{
+		fatal_error(error.what());
+	}
+	catch (...)
+	{
+		fatal_error("unknown exception");
 	}
 
 	// Free the store: user actions, physics_list and detector_description are

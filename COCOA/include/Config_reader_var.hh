@@ -3,6 +3,7 @@
 
 #include <string>
 #include "G4NistManager.hh"
+#include "TrackerGeometryVariation.hh"
 
 struct Geometry_definition
 {
@@ -120,6 +121,7 @@ public:
     bool use_inner_detector;
     bool use_ID_support;
     bool use_detailed_tracker_material;
+    TrackerGeometryVariation tracker_variation;
 
     long double r_inn_calo;
     long double Layer_gap;

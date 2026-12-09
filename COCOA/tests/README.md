@@ -1,0 +1,102 @@
+# HepMC conversion regressions
+
+From the repository root, with COCOA's dependencies available:
+
+```bash
+source setup_cvmfs.sh
+BUILD=/path/to/cocoa-hepmc-tests   # any scratch directory outside the source tree
+cmake -S COCOA -B "$BUILD" \
+  -DWITH_GEANT4_UIVIS=OFF -DCOCOA_BUILD_HEPMC_TESTS=ON
+cmake --build "$BUILD" \
+  --target test_hepmc_conversion test_hepmc_pythia --parallel 4
+ctest --test-dir "$BUILD" -R '^hepmc_' --output-on-failure
+```
+
+These tests invoke the production HepMC-to-Geant4 converter with generated
+HepMC events and a small world, without transporting showers. Checks cover
+equivalent MeV/GeV and mm/cm inputs, momentum cuts, position/time conversion,
+ROOT truth-graph units, displaced ancestor placement, event-wide ancestor
+deduplication, world checks and primary/truth ordering after vertex grouping.
+Ancestor-search regressions also cover the inclusive radius boundary, a dead
+end in the first parent branch, and incoming particles without production
+vertices. Missing origins are rejected rather than interpreted as zero.
+
+Additional cases cover vertex-order-independent angular cuts, overlapping
+ancestor/descendant selections, dynamical generator masses in MeV/GeV, and
+ASCII input failures, event offsets and exhaustion, and truncated files: an
+event that ends before its declared vertices or particles is rejected (HepMC2
+alone would drop the missing particles, or hang), while a complete event
+without the closing END_EVENT_LISTING line is accepted.
+Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
+Pythia-specific cases exercise invalid settings, failed initialization,
+failed pp generation and exhausted single-particle retries.
+Further cases verify both beam arguments and collision energy through the
+actual initialization command, missing/inverted generator ranges, cyclic
+ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
+
+## Conversion policies
+
+- When `dR_cut > 0`, the reference is the finite, highest-pT particle with
+  HepMC status 21--29. Equal-pT ties use the lower particle barcode. Reference
+  discovery precedes selection and includes vertices with final-state children.
+  An enabled cut without a suitable reference fails explicitly. This replaces
+  the previous traversal-dependent reference choice.
+- If both an ancestor and a descendant are selected, only the ancestor is
+  emitted; Geant4 transports/decays that branch. Independent particles remain.
+- The generated mass and three-momentum define the primary's dynamical state.
+  Input energy must agree with `hypot(|p|, mass)` within `1e-9 * max(1 MeV, E)`.
+  Nonfinite, negative-mass/energy or inconsistent states fail rather than being
+  silently replaced with the nominal PDG mass. Generator masses are already
+  converted to MeV with the rest of the event.
+- Every HepMC vertex must have finite spatial coordinates and ct before cuts,
+  ancestry selection or primary construction. Invalid values fail explicitly.
+- Event ancestry must be acyclic and no path may contain more than 256
+  particles. An iterative event-wide validation rejects invalid graphs before
+  recursive truth processing. Public recursive helpers also guard their active
+  paths and unwind safely after errors. Shared ancestors in a DAG are allowed.
+- `/generator/pythia8/init BEAM TARGET ECM` applies the integer beam PDGs and
+  finite positive energy in GeV, with centre-of-mass `Beams:frameType = 1`,
+  before initialization. These arguments override previous `Beams:idA`,
+  `Beams:idB` and `Beams:eCM` settings. The no-argument C++ initialization method
+  retains the configured settings for internal single-particle generation.
+- `/generator/pythia8/QuarkGluon` is required before generating events. The
+  `22122212` pp mode needs no single-particle ranges. Other modes require all
+  four finite range bounds, with `0 < minEnergy <= maxEnergy` (GeV) and
+  `minEta <= maxEta`. Equal bounds remain valid. Missing fields are explicit
+  unset values and produce an error, rather than selecting implicit physics.
+- Failed Pythia settings, initialization, generation or HepMC conversion stop
+  the job with a diagnostic. A failed pp generation is never passed to the
+  HepMC adapter. Single-particle generation retains its five-attempt limit;
+  success on attempt five is accepted and exhaustion fails explicitly.
+- ASCII input must provide every requested event, including any `first_event`
+  offset. Missing/unreadable files, malformed events and premature exhaustion
+  raise explicit errors. EOF does not write a successful empty event. Choose
+  `--nevents`/`beamOn` to fit the available input; partial-input success is not
+  supported. Skipped events are deleted after reading.
+
+## Full-executable input checks
+
+After building the main executable, run:
+
+```bash
+python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA [output_dir]
+```
+
+This runs a small valid ASCII sample and checks that missing, empty, malformed
+and prematurely exhausted input each make the job exit with status 1 and a
+`COCOA: fatal error:` diagnostic, rather than abort or crash.
+It uses reduced calorimeter segmentation, at most two simultaneous jobs and
+120-second per-job timeouts. Logs and results are retained in the printed
+directory: `output_dir` if given, otherwise a new directory under `$TMPDIR`.
+These checks are separate from the fast CTest converter suite and
+require the full simulation runtime/physics data. The committed fixture has
+one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
+The same script also runs a two-event minimum-bias smoke test and checks that
+invalid Pythia settings, invalid initialization and generation without
+initialization produce diagnosed failures rather than segmentation faults.
+Additional executable checks reject cyclic ASCII ancestry, ASCII files that end
+inside an event, and missing generator mode/ranges. The invalid-initialization case supplies the same invalid energy
+in both the `read` setting and the authoritative `init` arguments.
+Macro commands that Geant4 rejects (an unknown command, or `init` with a
+non-numeric or missing argument after a valid initialization) must also stop
+the run with status 1 instead of continuing with the previous setup.

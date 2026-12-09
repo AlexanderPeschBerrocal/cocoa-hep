@@ -28,6 +28,7 @@
 #define HEPMC_G4_PYTHIA8_MESSENGER_H
 
 #include "HepMCG4Pythia8Interface.hh"
+#include <limits>
 
 
 
@@ -64,11 +65,12 @@ public:
 
   void SetNewValue(G4UIcommand* command, G4String newValues);
   G4String GetCurrentValue(G4UIcommand* command);
-  G4int GQparticle;
-  G4double MinEnergy;
-  G4double MaxEnergy;
-  G4double MinEta;
-  G4double MaxEta;
+  // An omitted mode/range is an error, never an implicit physics choice.
+  G4int GQparticle = 0;
+  G4double MinEnergy = std::numeric_limits<G4double>::quiet_NaN();
+  G4double MaxEnergy = std::numeric_limits<G4double>::quiet_NaN();
+  G4double MinEta = std::numeric_limits<G4double>::quiet_NaN();
+  G4double MaxEta = std::numeric_limits<G4double>::quiet_NaN();
 };
 
 #endif

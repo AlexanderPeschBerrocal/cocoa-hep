@@ -1,0 +1,13 @@
+{
+    "name": "B1_local_excess",
+    "description": "Local defect: one localised material excess, confined in phi (needs phi-resolved reconstruction). 6 mm of aluminium (~0.07 X0) between pixel barrel layers 2 and 3. Size and position are placeholders (analysis issue #8).",
+    "extra_volumes": [
+        {
+            "name": "B1_excess",
+            "material": "G4_Al",
+            "r_min_mm": 180.0, "r_max_mm": 186.0,
+            "z_min_mm": -150.0, "z_max_mm": 150.0,
+            "phi_min_deg": 20.0, "phi_max_deg": 50.0
+        }
+    ]
+}

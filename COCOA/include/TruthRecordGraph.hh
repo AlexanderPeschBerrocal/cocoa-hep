@@ -26,6 +26,9 @@ public:
         return fsp;
     };
     void clear();
+    // Reject cycles and excessive ancestry depth before recursive truth helpers.
+    static constexpr std::size_t max_ancestry_depth = 256;
+    static void validate_event(const HepMC::GenEvent& event);
     void fill_truth_graph();
     void set_tree_branches(TTree *outTree);
     // Converts node_final_state_idx from generator indices into particle_* row

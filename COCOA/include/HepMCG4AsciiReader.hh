@@ -35,17 +35,30 @@
 #include "HepMCG4Interface.hh"
 #include "HepMC/IO_GenEvent.h"
 
+#include <fstream>
+#include <memory>
+#include <string>
+
 class HepMCG4AsciiReaderMessenger;
 
 class HepMCG4AsciiReader : public HepMCG4Interface {
 protected:
   G4String                     filename;
-  HepMC::IO_GenEvent*          asciiInput;
+  // COCOA reads the file itself and hands HepMC one complete event at a time
+  // (see ReadEventRecord): HepMC2 accepts truncated events and can hang on them.
+  std::unique_ptr<std::ifstream> input;
+  long                         line_number;
+  std::string                  lookahead;      // line read but not yet consumed
+  bool                         has_lookahead;
   G4int                        verbose;
   HepMCG4AsciiReaderMessenger* messenger;
   int                          i_first_event;
 
   virtual HepMC::GenEvent* GenerateHepMCEvent();
+
+  bool NextLine(std::string& line);
+  std::string ReadEventRecord(std::string& event_id);
+  [[noreturn]] void Fail(const std::string& reason) const;
 
 public:
   HepMCG4AsciiReader();

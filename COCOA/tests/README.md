@@ -23,7 +23,10 @@ vertices. Missing origins are rejected rather than interpreted as zero.
 
 Additional cases cover vertex-order-independent angular cuts, overlapping
 ancestor/descendant selections, dynamical generator masses in MeV/GeV, and
-ASCII input failures, event offsets and exhaustion.
+ASCII input failures, event offsets and exhaustion, and truncated files: an
+event that ends before its declared vertices or particles is rejected (HepMC2
+alone would drop the missing particles, or hang), while a complete event
+without the closing END_EVENT_LISTING line is accepted.
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
 Pythia-specific cases exercise invalid settings, failed initialization,
 failed pp generation and exhausted single-particle retries.
@@ -91,6 +94,6 @@ one 10 GeV photon and one below-threshold photon at an explicit nonzero vertex.
 The same script also runs a two-event minimum-bias smoke test and checks that
 invalid Pythia settings, invalid initialization and generation without
 initialization produce diagnosed failures rather than segmentation faults.
-Additional executable checks reject cyclic ASCII ancestry and missing generator
-mode/ranges. The invalid-initialization case supplies the same invalid energy
+Additional executable checks reject cyclic ASCII ancestry, ASCII files that end
+inside an event, and missing generator mode/ranges. The invalid-initialization case supplies the same invalid energy
 in both the `read` setting and the authoritative `init` arguments.

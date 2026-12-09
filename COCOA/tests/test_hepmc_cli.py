@@ -34,6 +34,7 @@ def main():
         ] = [8, 8, 8]
     config["Save_geometry_json"] = config["Save_geometry_gdml"] = False
     fixture = cocoa / "tests/fixtures/photon.hmc"
+    fixture_lines = fixture.read_text().splitlines(keepends=True)
 
     def run(case):
         name, contents, events, diagnostic = case
@@ -102,6 +103,11 @@ def main():
         ("exhausted", None, 2, "Cannot read requested HepMC event"),
         ("cyclic", (cocoa / "tests/fixtures/cyclic.hmc").read_text(), 1,
          "Cyclic HepMC ancestry"),
+        # The file ends before the vertex's second particle. HepMC2 itself
+        # accepts this event and drops the particle.
+        ("truncated_particle", "".join(fixture_lines[:6]), 1, "is incomplete"),
+        # The file ends before the event's only vertex. HepMC2 itself hangs.
+        ("truncated_vertex", "".join(fixture_lines[:4]), 1, "is incomplete"),
         ("pythia_valid", None, 2, None),
         ("pythia_bad_setting", None, 1, "Invalid Pythia setting"),
         ("pythia_bad_init", None, 1, "Pythia initialization failed"),

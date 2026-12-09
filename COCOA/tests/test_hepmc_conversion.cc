@@ -518,6 +518,54 @@ void ascii_input()
         expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
                      "Cannot read requested HepMC event");
     }
+    // Truncated events: HepMC2 alone accepts an event that ends before all of
+    // its particles (dropping them) and hangs if it ends before a vertex.
+    {
+        std::ifstream source(valid);
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(source, line);) lines.push_back(line);
+        std::vector<std::size_t> events, vertices;
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            if (lines[i].rfind("E ", 0) == 0) events.push_back(i);
+            if (lines[i].rfind("V ", 0) == 0) vertices.push_back(i);
+        }
+        require(events.size() == 2 && vertices.size() == 2 && vertices[1] > events[1],
+                "valid ASCII fixture layout");
+        const std::size_t first_vertex = vertices[0], second_event = events[1];
+        const auto truncated = scratch.path / "truncated.hmc";
+        auto write_prefix = [&](std::size_t n) {
+            std::ofstream file(truncated);
+            for (std::size_t i = 0; i < n; ++i) file << lines[i] << "\n";
+        };
+        reader.SetFileName(truncated.string());
+        // Ends after the vertex line, before its particle.
+        write_prefix(first_vertex + 1);
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // Ends before the first vertex.
+        write_prefix(first_vertex);
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // First event complete, second one cut after its vertex line.
+        write_prefix(vertices[1] + 1);
+        reader.Initialize();
+        {
+            std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+            require(event->event_number() == 0 && event->particles_size() == 1,
+                    "complete event before a truncated one");
+        }
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // A complete event without the closing END_EVENT_LISTING line is valid.
+        write_prefix(second_event);
+        reader.Initialize();
+        {
+            std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+            require(event->event_number() == 0, "complete event without END listing");
+        }
+    }
     // Failure after a successful GeneratePrimaryVertex must not double-delete
     // the previously owned HepMC event during reader destruction.
     reader.SetFileName(valid.string());

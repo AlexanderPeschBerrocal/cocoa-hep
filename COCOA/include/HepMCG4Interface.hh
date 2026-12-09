@@ -52,7 +52,8 @@ protected:
 	// can be implemented in your own class.
 	virtual G4bool CheckVertexInsideWorld(const G4ThreeVector& pos) const;
 
-	void HepMC2G4(const HepMC::GenEvent* hepmcevt, G4Event* g4event);
+	// Normalises the retained event to MeV/mm, including truth-graph data.
+	void HepMC2G4(HepMC::GenEvent* hepmcevt, G4Event* g4event);
 
 	virtual HepMC::GenEvent* GenerateHepMCEvent();
 

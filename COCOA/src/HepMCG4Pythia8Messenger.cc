@@ -39,6 +39,8 @@
 #include "G4UIcmdWithAString.hh"
 #include "G4UIcmdWithAnInteger.hh"
 #include "G4UIcmdWithADouble.hh"
+#include <sstream>
+#include <stdexcept>
 
 
 HepMCG4Pythia8Messenger::HepMCG4Pythia8Messenger(HepMCG4Pythia8Interface* agen)
@@ -56,10 +58,10 @@ HepMCG4Pythia8Messenger::HepMCG4Pythia8Messenger(HepMCG4Pythia8Interface* agen)
   print-> SetGuidance("print user information.");
 
   cpythiainit= new G4UIcommand("/generator/pythia8/init", this);
-  cpythiainit-> SetGuidance("call INIT");
-  G4UIparameter* beam= new G4UIparameter("beam particle (pdg code)", 's', false);
+  cpythiainit-> SetGuidance("Initialise centre-of-mass beams; arguments override Beams:idA/idB/eCM settings.");
+  G4UIparameter* beam= new G4UIparameter("beam particle (pdg code)", 'i', false);
   cpythiainit-> SetParameter(beam);
-  G4UIparameter* target= new G4UIparameter("target particle (pdg code)", 's', false);
+  G4UIparameter* target= new G4UIparameter("target particle (pdg code)", 'i', false);
   cpythiainit-> SetParameter(target);
   G4UIparameter* eCM= new G4UIparameter("energy of system in CM frame (GeV)", 'd', false);
   cpythiainit-> SetParameter(eCM);
@@ -129,7 +131,12 @@ void HepMCG4Pythia8Messenger::SetNewValue(G4UIcommand* command,
     gen-> Print();
     
   } else if (command == cpythiainit) { // /pythiainit ...
-    gen-> CallPythiaInit();
+    std::istringstream arguments(newValues);
+    int beam, target;
+    double energy;
+    if (!(arguments >> beam >> target >> energy) || !(arguments >> std::ws).eof())
+      throw std::runtime_error("Pythia init requires beam PDG, target PDG and eCM in GeV");
+    gen->CallPythiaInit(beam, target, energy);
 
   } else if (command == cpythiastat) { // /pythiastat ...
     gen-> CallPythiaStat();

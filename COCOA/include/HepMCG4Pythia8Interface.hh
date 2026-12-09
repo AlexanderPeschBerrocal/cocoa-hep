@@ -65,6 +65,7 @@ public:
 
 	// call pyxxx
 	void CallPythiaInit(); //
+	void CallPythiaInit(int beam, int target, double ecm_gev);
 	void CallPythiaStat();
 	void CallPythiaReadString(G4String par);
 

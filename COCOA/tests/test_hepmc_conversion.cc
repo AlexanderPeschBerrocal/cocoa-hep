@@ -1,0 +1,734 @@
+#include "HepMCG4Interface.hh"
+#include "HepMCG4AsciiReader.hh"
+
+#include "G4Box.hh"
+#include "G4Event.hh"
+#include "G4Gamma.hh"
+#include "G4LogicalVolume.hh"
+#include "G4MesonConstructor.hh"
+#include "G4NistManager.hh"
+#include "G4PVPlacement.hh"
+#include "G4PhysicalConstants.hh"
+#include "G4ParticleTable.hh"
+#include "G4PrimaryParticle.hh"
+#include "G4PrimaryVertex.hh"
+#include "G4TransportationManager.hh"
+
+#include <algorithm>
+#include <cmath>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+class Converter : public HepMCG4Interface {
+public:
+    using HepMCG4Interface::HepMC2G4;
+};
+
+class AsciiReader : public HepMCG4AsciiReader {
+public:
+    using HepMCG4AsciiReader::GenerateHepMCEvent;
+};
+
+void require(bool condition, const std::string& message)
+{
+    if (!condition) throw std::runtime_error(message);
+}
+
+void close(double actual, double expected, const std::string& message)
+{
+    require(std::isfinite(actual) && std::abs(actual - expected) < 1.e-8,
+            message + ": got " + std::to_string(actual) +
+            ", expected " + std::to_string(expected));
+}
+
+HepMC::GenParticle* particle(int pdg, int status, double px = 10000.)
+{
+    const auto* definition = G4ParticleTable::GetParticleTable()->FindParticle(pdg);
+    const double mass = definition ? definition->GetPDGMass() : 0.;
+    return new HepMC::GenParticle(HepMC::FourVector(px, 0., 0., std::hypot(px, mass)),
+                                   pdg, status);
+}
+
+template <typename Action>
+void expect_error(Action action, const std::string& message)
+{
+    try { action(); }
+    catch (const std::runtime_error& error) {
+        require(std::string(error.what()).find(message) != std::string::npos,
+                "unexpected diagnostic: " + std::string(error.what()));
+        return;
+    }
+    throw std::runtime_error("expected error: " + message);
+}
+
+HepMC::GenVertex* vertex(HepMC::GenEvent& event, double x, double ct = 0.)
+{
+    auto* result = new HepMC::GenVertex(HepMC::FourVector(x, 0., 0., ct));
+    event.add_vertex(result);
+    return result;
+}
+
+void check_graph_units(TruthRecordGraph& graph)
+{
+    TTree tree("truth", "truth");
+    tree.SetDirectory(nullptr);
+    graph.set_tree_branches(&tree);
+    tree.Fill();
+    std::vector<int>* pdg = nullptr;
+    std::vector<float>* pt = nullptr;
+    std::vector<float>* prod = nullptr;
+    std::vector<float>* decay = nullptr;
+    tree.SetBranchAddress("node_pdg_id", &pdg);
+    tree.SetBranchAddress("node_pt", &pt);
+    tree.SetBranchAddress("node_prodx", &prod);
+    tree.SetBranchAddress("node_decx", &decay);
+    tree.GetEntry(0);
+    require(pdg->size() == 2, "truth graph must retain parent and photon");
+    for (size_t i = 0; i < pdg->size(); ++i) {
+        if (pdg->at(i) == 22) {
+            close(pt->at(i), 10000., "truth photon pT in MeV");
+            close(prod->at(i), 12., "truth photon position in mm");
+        } else {
+            close(pt->at(i), 20000., "truth parent pT in MeV");
+            close(prod->at(i), 3., "truth parent position in mm");
+            close(decay->at(i), 12., "truth parent decay in mm");
+        }
+    }
+    tree.ResetBranchAddresses();
+}
+
+void units(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto momentum : {HepMC::Units::MEV, HepMC::Units::GEV}) {
+        for (auto length : {HepMC::Units::MM, HepMC::Units::CM}) {
+            graph.clear();
+            HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+            auto* origin = vertex(input, 3.);
+            auto* parent = particle(111, 2, 20000.);
+            origin->add_particle_out(parent);
+            auto* decay = vertex(input, 12., 60.);
+            decay->set_position(HepMC::FourVector(12., 24., -36., 60.));
+            decay->add_particle_in(parent);
+            auto* photon = particle(22, 1);
+            decay->add_particle_out(photon);
+            decay->add_particle_out(particle(22, 1, 100.));
+            input.use_units(momentum, length);
+            G4Event output;
+            converter.HepMC2G4(&input, &output);
+            require(output.GetNumberOfPrimaryVertex() == 1,
+                    "equivalent unit inputs must produce one vertex");
+            auto* primary_vertex = output.GetPrimaryVertex();
+            require(primary_vertex->GetNumberOfParticle() == 1,
+                    "pT selection must reject the 100 MeV photon in all units");
+            close(primary_vertex->GetX0(), 12., "production x");
+            close(primary_vertex->GetY0(), 24., "production y");
+            close(primary_vertex->GetZ0(), -36., "production z");
+            close(primary_vertex->GetT0(), 60. / c_light, "production time");
+            close(primary_vertex->GetPrimary()->GetPx(), 10000., "primary px");
+            close(primary_vertex->GetPrimary()->GetTotalEnergy(), 10000.,
+                  "primary energy");
+            require(graph.m_final_state_particles.size() == 1 &&
+                    graph.m_final_state_particles.front() == photon,
+                    "selected HepMC identity must be preserved");
+            check_graph_units(graph);
+            graph.clear();
+        }
+    }
+}
+
+void ancestor(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto length : {HepMC::Units::MM, HepMC::Units::CM}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* origin = vertex(input, 25., 30.);
+        auto* parent = particle(310, 2);
+        origin->add_particle_out(parent);
+        auto* decay = vertex(input, 2000., 4000.);
+        decay->add_particle_in(parent);
+        decay->add_particle_out(particle(211, 1));
+        input.use_units(HepMC::Units::GEV, length);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(output.GetNumberOfPrimaryVertex() == 1, "ancestor vertex count");
+        auto* primary_vertex = output.GetPrimaryVertex();
+        require(primary_vertex->GetNumberOfParticle() == 1, "ancestor particle count");
+        require(primary_vertex->GetPrimary()->GetPDGcode() == 310,
+                "late daughter must be replaced by its ancestor in all units");
+        close(primary_vertex->GetX0(), 25., "ancestor production position");
+        close(primary_vertex->GetT0(), 30. / c_light, "ancestor production time");
+        require(graph.m_final_state_particles.size() == 1 &&
+                graph.m_final_state_particles.front() == parent,
+                "truth selection must match the emitted ancestor");
+        graph.clear();
+    }
+}
+
+void shared_ancestor(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(input, 25.);
+    auto* parent = particle(310, 2);
+    origin->add_particle_out(parent);
+    auto* first_decay = vertex(input, 2000.);
+    first_decay->add_particle_in(parent);
+    first_decay->add_particle_out(particle(211, 1));
+    auto* intermediate = particle(111, 2);
+    first_decay->add_particle_out(intermediate);
+    auto* second_decay = vertex(input, 2100.);
+    second_decay->add_particle_in(intermediate);
+    second_decay->add_particle_out(particle(22, 1));
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "shared ancestor must be emitted once across descendant vertices");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+            "shared ancestor particle count");
+    require(graph.m_final_state_particles.size() == 1 &&
+            graph.m_final_state_particles.front() == parent,
+            "truth must contain the shared ancestor once");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "shared ancestor position");
+}
+
+void world_boundary(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::CM);
+    auto* origin = vertex(input, 2.5);
+    auto* parent = particle(310, 2);
+    origin->add_particle_out(parent);
+    auto* decay = vertex(input, 600.); // 6000 mm: outside the test world.
+    decay->add_particle_in(parent);
+    decay->add_particle_out(particle(211, 1));
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "world check must use the selected ancestor's vertex");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "in-world ancestor position");
+    require(graph.m_final_state_particles.size() == 1, "in-world ancestor truth");
+
+    graph.clear();
+    HepMC::GenEvent outside(HepMC::Units::MEV, HepMC::Units::CM);
+    auto* outside_origin = vertex(outside, 600.);
+    auto* outside_parent = particle(310, 2);
+    outside_origin->add_particle_out(outside_parent);
+    auto* inside_decay = vertex(outside, 1.);
+    inside_decay->add_particle_in(outside_parent);
+    inside_decay->add_particle_out(particle(22, 1));
+    // The selected photon itself is inside; its unselected parent's position
+    // must not cause rejection.
+    G4Event inside_output;
+    converter.HepMC2G4(&outside, &inside_output);
+    require(inside_output.GetNumberOfPrimaryVertex() == 1,
+            "world check applies to the selected particle only");
+
+    graph.clear();
+    graph.m_max_radius = 10000.; // Allow direct selection outside this test world.
+    HepMC::GenEvent outside_source(HepMC::Units::MEV, HepMC::Units::CM);
+    vertex(outside_source, 600.)->add_particle_out(particle(22, 1));
+    G4Event rejected_output;
+    converter.HepMC2G4(&outside_source, &rejected_output);
+    require(rejected_output.GetNumberOfPrimaryVertex() == 0 &&
+            graph.m_final_state_particles.empty(),
+            "out-of-world source must be rejected after length conversion");
+}
+
+void grouping(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(input, 25., 30.);
+    auto* first_parent = particle(310, 2);
+    auto* second_parent = particle(130, 2);
+    origin->add_particle_out(first_parent);
+    origin->add_particle_out(second_parent);
+    auto* first_decay = vertex(input, 2000.);
+    first_decay->add_particle_in(first_parent);
+    first_decay->add_particle_out(particle(211, 1));
+    auto* second_decay = vertex(input, 2100.);
+    second_decay->add_particle_in(second_parent);
+    second_decay->add_particle_out(particle(-211, 1));
+    auto* independent = vertex(input, 100., 150.);
+    auto* photon = particle(22, 1);
+    independent->add_particle_out(photon);
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 2,
+            "selected parents sharing a production vertex must be grouped");
+    size_t index = 0;
+    for (int i = 0; i < output.GetNumberOfPrimaryVertex(); ++i) {
+        auto* primary_vertex = output.GetPrimaryVertex(i);
+        const bool photon_vertex = primary_vertex->GetPrimary()->GetPDGcode() == 22;
+        close(primary_vertex->GetX0(), photon_vertex ? 100. : 25., "group position");
+        close(primary_vertex->GetT0(), (photon_vertex ? 150. : 30.) / c_light,
+              "group time");
+        require(primary_vertex->GetNumberOfParticle() == (photon_vertex ? 1 : 2),
+                "group particle count");
+        for (auto* primary = primary_vertex->GetPrimary(); primary;
+             primary = primary->GetNext()) {
+            require(index < graph.m_final_state_particles.size(), "truth size");
+            require(primary->GetPDGcode() == graph.m_final_state_particles[index]->pdg_id(),
+                    "truth ordering must match emitted primary ordering");
+            ++index;
+        }
+    }
+    require(index == 3 && index == graph.m_final_state_particles.size(),
+            "all selected particles must be emitted exactly once");
+}
+void ancestor_boundary(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(input, graph.m_max_radius);
+    auto* parent = particle(310, 2);
+    origin->add_particle_out(parent);
+    auto* decay = vertex(input, 2000.);
+    decay->add_particle_in(parent);
+    auto* daughter = particle(211, 1);
+    decay->add_particle_out(daughter);
+    require(graph.check_prod_location(parent) == parent,
+            "particle exactly on the radius is directly accepted");
+    require(graph.check_prod_location(daughter) == parent,
+            "ancestor exactly on the radius must use the same acceptance");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "boundary ancestor must produce one primary vertex");
+    close(output.GetPrimaryVertex()->GetX0(), graph.m_max_radius,
+          "boundary ancestor production position");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 310,
+            "boundary ancestor must be emitted once");
+}
+
+void ancestor_multiple_parents(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* outside = vertex(input, 1800.);
+    auto* first_parent = particle(310, 2);
+    outside->add_particle_out(first_parent);
+    auto* inside = vertex(input, 25.);
+    auto* second_parent = particle(130, 2);
+    inside->add_particle_out(second_parent);
+    auto* interaction = vertex(input, 2000.);
+    interaction->add_particle_in(first_parent);
+    interaction->add_particle_in(second_parent);
+    auto* daughter = particle(211, 1);
+    interaction->add_particle_out(daughter);
+    require(graph.check_prod_location(daughter) == second_parent,
+            "ancestor search must try other parents after a dead end");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "second-parent ancestor must produce one vertex");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "second-parent origin");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 130,
+            "converter must emit the eligible ancestor from the second branch");
+}
+
+void ancestor_without_origin(Converter& converter, TruthRecordGraph& graph)
+{
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* production = vertex(input, 2000.);
+    auto* beam = particle(2212, 4); // A beam may have no production vertex.
+    production->add_particle_in(beam);
+    auto* daughter = particle(211, 1);
+    production->add_particle_out(daughter);
+    require(graph.check_prod_location(daughter) == nullptr,
+            "missing ancestor origins must return failure without crashing");
+    require(graph.check_prod_location(beam) == nullptr &&
+            graph.find_next_level_parent(beam) == nullptr &&
+            std::isinf(graph.prod_radius(beam)),
+            "missing production positions must not be interpreted as the origin");
+    require(graph.check_prod_location(nullptr) == nullptr &&
+            graph.find_next_level_parent(nullptr) == nullptr &&
+            std::isinf(graph.prod_radius(nullptr)),
+            "null particles must not be dereferenced");
+
+    // A missing origin on the first parent must not hide another valid branch.
+    auto* origin = vertex(input, 25.);
+    auto* valid_parent = particle(130, 2);
+    origin->add_particle_out(valid_parent);
+    production->add_particle_in(valid_parent);
+    require(graph.check_prod_location(daughter) == valid_parent,
+            "search must continue past a parent without an origin");
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1,
+            "valid branch after a missing origin must produce one vertex");
+    close(output.GetPrimaryVertex()->GetX0(), 25., "valid branch origin");
+    require(output.GetPrimaryVertex()->GetNumberOfParticle() == 1 &&
+            output.GetPrimaryVertex()->GetPrimary()->GetPDGcode() == 130,
+            "converter must emit the valid ancestor after skipping a missing origin");
+}
+void angular_order(Converter& converter, TruthRecordGraph& graph)
+{
+    Config_reader_var::GetInstance().fiducial_cuts.dR_cut = 0.4;
+    for (bool same_vertex : {false, true}) {
+        for (int barcode : {-100, -1}) {
+            graph.clear();
+            HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+            auto* hard = vertex(input, 0.);
+            auto* reference = particle(22, 23);
+            hard->add_particle_out(reference);
+            // A second, softer reference must not override the leading one.
+            hard->add_particle_out(particle(21, 23, -5000.));
+            auto* final = same_vertex ? hard : vertex(input, 1.);
+            if (!same_vertex) final->add_particle_in(reference);
+            auto* photon = particle(22, 1);
+            final->add_particle_out(photon);
+            final->add_particle_out(particle(22, 1, -10000.));
+            require(hard->suggest_barcode(barcode), "reference barcode");
+            G4Event output;
+            converter.HepMC2G4(&input, &output);
+            require(output.GetNumberOfPrimaryVertex() == 1 &&
+                    output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+                    "angular acceptance must not depend on vertex order/grouping");
+            close(output.GetPrimaryVertex()->GetPrimary()->GetPx(), 10000.,
+                  "angular reference must be the leading-pT hard particle");
+            require(graph.m_final_state_particles.size() == 1 &&
+                    graph.m_final_state_particles.front() == photon,
+                    "angular cut must select the collinear photon only");
+        }
+    }
+    graph.clear();
+    HepMC::GenEvent no_reference(HepMC::Units::MEV, HepMC::Units::MM);
+    vertex(no_reference, 0.)->add_particle_out(particle(22, 1));
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&no_reference, &output); },
+                 "angular cut requires");
+}
+
+void overlapping_family(Converter& converter, TruthRecordGraph& graph)
+{
+    for (int barcode : {-100, -2}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* origin = vertex(input, 25.);
+        auto* parent = particle(310, 2);
+        origin->add_particle_out(parent);
+        auto* outside = vertex(input, 2000.);
+        outside->add_particle_in(parent);
+        outside->add_particle_out(particle(211, 1));
+        auto* returning = particle(130, 2, -2000.);
+        outside->add_particle_out(returning);
+        auto* inside = vertex(input, 100.);
+        inside->add_particle_in(returning);
+        auto* photon = particle(22, 1, -1000.);
+        inside->add_particle_out(photon);
+        auto* independent = particle(22, 1, 5000.);
+        origin->add_particle_out(independent);
+        require(outside->suggest_barcode(barcode), "late-decay barcode");
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(graph.is_parent_of(parent, photon), "fixture ancestry");
+        require(graph.m_final_state_particles.size() == 2,
+                "emit the ancestor and independent photon, not its descendant");
+        require(std::find(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), parent)
+                    != graph.m_final_state_particles.end(), "selected ancestor must remain");
+        require(std::find(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), independent)
+                    != graph.m_final_state_particles.end(), "independent particle must remain");
+        require(output.GetNumberOfPrimaryVertex() == 1 &&
+                output.GetPrimaryVertex()->GetNumberOfParticle() == 2,
+                "removed descendants must leave no empty Geant4 vertices");
+    }
+}
+
+void generated_mass(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto unit : {HepMC::Units::MEV, HepMC::Units::GEV}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* source = particle(310, 1);
+        const double energy = std::sqrt(1.e8 + 4.e6 + 9.e6 + 600.*600.);
+        source->set_momentum(HepMC::FourVector(10000., 2000., 3000., energy));
+        source->set_generated_mass(600.);
+        vertex(input, 0.)->add_particle_out(source);
+        input.use_units(unit, HepMC::Units::MM);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        auto* primary = output.GetPrimaryVertex()->GetPrimary();
+        close(primary->GetMass(), 600., "generated mass");
+        close(primary->GetTotalEnergy(), energy, "generated energy");
+        close(primary->GetPx(), 10000., "generated px");
+        close(primary->GetPy(), 2000., "generated py");
+        close(primary->GetPz(), 3000., "generated pz");
+    }
+    graph.clear();
+    HepMC::GenEvent inconsistent(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* bad = particle(310, 1);
+    bad->set_generated_mass(600.); // Deliberately incompatible with its energy.
+    vertex(inconsistent, 0.)->add_particle_out(bad);
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&inconsistent, &output); },
+                 "Inconsistent HepMC energy");
+}
+
+void ascii_input()
+{
+    struct Scratch {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("cocoa-hepmc-input-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Scratch() { std::filesystem::create_directory(path); }
+        ~Scratch() { std::filesystem::remove_all(path); }
+    } scratch;
+    AsciiReader reader;
+    reader.SetFileName((scratch.path / "missing.hmc").string());
+    expect_error([&] { reader.Initialize(); }, "Cannot open HepMC input file");
+    const auto valid = scratch.path / "valid.hmc";
+    {
+        HepMC::IO_GenEvent writer(valid.string(), std::ios::out);
+        for (int i = 0; i < 2; ++i) {
+            HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+            input.set_event_number(i);
+            vertex(input, 0.)->add_particle_out(particle(22, 1));
+            writer.write_event(&input);
+        }
+    }
+    reader.SetFileName(valid.string());
+    reader.Initialize();
+    for (int i = 0; i < 2; ++i) {
+        std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+        require(event->event_number() == i, "ASCII event order");
+    }
+    expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                 "Cannot read requested HepMC event");
+    reader.SetFirstEventIndex(1);
+    reader.Initialize();
+    {
+        std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+        require(event->event_number() == 1, "ASCII first_event offset");
+    }
+    reader.SetFirstEventIndex(3);
+    expect_error([&] { reader.Initialize(); }, "Cannot read requested HepMC event");
+    reader.SetFirstEventIndex(-1);
+    expect_error([&] { reader.Initialize(); }, "first_event must be non-negative");
+    reader.SetFirstEventIndex(0);
+    for (const auto& content : {std::string(), std::string("not a HepMC event\n")}) {
+        const auto malformed = scratch.path / "malformed.hmc";
+        { std::ofstream file(malformed); file << content; }
+        reader.SetFileName(malformed.string());
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "Cannot read requested HepMC event");
+    }
+    // Truncated events: HepMC2 alone accepts an event that ends before all of
+    // its particles (dropping them) and hangs if it ends before a vertex.
+    {
+        std::ifstream source(valid);
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(source, line);) lines.push_back(line);
+        std::vector<std::size_t> events, vertices;
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            if (lines[i].rfind("E ", 0) == 0) events.push_back(i);
+            if (lines[i].rfind("V ", 0) == 0) vertices.push_back(i);
+        }
+        require(events.size() == 2 && vertices.size() == 2 && vertices[1] > events[1],
+                "valid ASCII fixture layout");
+        const std::size_t first_vertex = vertices[0], second_event = events[1];
+        const auto truncated = scratch.path / "truncated.hmc";
+        auto write_prefix = [&](std::size_t n) {
+            std::ofstream file(truncated);
+            for (std::size_t i = 0; i < n; ++i) file << lines[i] << "\n";
+        };
+        reader.SetFileName(truncated.string());
+        // Ends after the vertex line, before its particle.
+        write_prefix(first_vertex + 1);
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // Ends before the first vertex.
+        write_prefix(first_vertex);
+        reader.Initialize();
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // First event complete, second one cut after its vertex line.
+        write_prefix(vertices[1] + 1);
+        reader.Initialize();
+        {
+            std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+            require(event->event_number() == 0 && event->particles_size() == 1,
+                    "complete event before a truncated one");
+        }
+        expect_error([&] { std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent()); },
+                     "is incomplete");
+        // A complete event without the closing END_EVENT_LISTING line is valid.
+        write_prefix(second_event);
+        reader.Initialize();
+        {
+            std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+            require(event->event_number() == 0, "complete event without END listing");
+        }
+    }
+    // Failure after a successful GeneratePrimaryVertex must not double-delete
+    // the previously owned HepMC event during reader destruction.
+    reader.SetFileName(valid.string());
+    reader.SetFirstEventIndex(1);
+    reader.Initialize();
+    G4Event first, exhausted;
+    reader.GeneratePrimaryVertex(&first);
+    require(first.GetNumberOfPrimaryVertex() == 1, "ASCII primary conversion");
+    expect_error([&] { reader.GeneratePrimaryVertex(&exhausted); },
+                 "Cannot read requested HepMC event");
+}
+void vertex_finiteness(Converter& converter, TruthRecordGraph& graph)
+{
+    for (auto momentum_unit : {HepMC::Units::MEV, HepMC::Units::GEV}) {
+        for (auto length_unit : {HepMC::Units::MM, HepMC::Units::CM}) {
+            for (int coordinate = 0; coordinate < 4; ++coordinate) {
+                for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+                                       std::numeric_limits<double>::infinity(),
+                                       -std::numeric_limits<double>::infinity()}) {
+                    graph.clear();
+                    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+                    double coordinates[] = {12., 24., -36., 60.};
+                    coordinates[coordinate] = invalid;
+                    auto* production = vertex(input, 0.);
+                    production->set_position(HepMC::FourVector(
+                        coordinates[0], coordinates[1], coordinates[2], coordinates[3]));
+                    production->add_particle_out(particle(22, 1));
+                    input.use_units(momentum_unit, length_unit);
+                    G4Event output;
+                    expect_error([&] { converter.HepMC2G4(&input, &output); },
+                                 "Nonfinite HepMC vertex position/time");
+                    require(output.GetNumberOfPrimaryVertex() == 0 &&
+                            graph.m_final_state_particles.empty(),
+                            "invalid vertex must be rejected before primary creation");
+                }
+            }
+        }
+    }
+    graph.clear();
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* ancestor_origin = vertex(input, 0., std::numeric_limits<double>::quiet_NaN());
+    auto* ancestor = particle(310, 2);
+    ancestor_origin->add_particle_out(ancestor);
+    auto* decay = vertex(input, 2000.);
+    decay->add_particle_in(ancestor);
+    decay->add_particle_out(particle(211, 1));
+    G4Event output;
+    expect_error([&] { converter.HepMC2G4(&input, &output); },
+                 "Nonfinite HepMC vertex position/time");
+    require(output.GetNumberOfPrimaryVertex() == 0, "ancestor origin must also be checked");
+}
+void ancestry_graph(Converter& converter, TruthRecordGraph& graph)
+{
+    for (double radius : {0., 2000.}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* first_vertex = vertex(input, radius);
+        auto* second_vertex = vertex(input, radius + 1.);
+        auto* first = particle(310, 2);
+        auto* second = particle(130, 2);
+        first_vertex->add_particle_out(first);
+        second_vertex->add_particle_in(first);
+        second_vertex->add_particle_out(second);
+        first_vertex->add_particle_in(second);
+        first_vertex->add_particle_out(particle(22, 1));
+        auto* unrelated = particle(22, 1);
+        vertex(input, 25.)->add_particle_out(unrelated);
+        G4Event output;
+        expect_error([&] { converter.HepMC2G4(&input, &output); }, "Cyclic HepMC ancestry");
+        require(output.GetNumberOfPrimaryVertex() == 0, "reject cycles before emitting primaries");
+        std::vector<HepMC::GenParticle*> parents, interesting;
+        std::vector<int> daughters;
+        expect_error([&] { graph.add_all_moving_parents(first, parents); }, "Cyclic HepMC ancestry");
+        expect_error([&] { graph.is_parent_of(first, unrelated); }, "Cyclic HepMC ancestry");
+        expect_error([&] { graph.find_daughters(first, interesting, daughters); }, "Cyclic HepMC ancestry");
+        if (radius > graph.m_max_radius)
+            expect_error([&] { graph.find_next_level_parent(first); }, "Cyclic HepMC ancestry");
+    }
+    graph.clear();
+    // A diamond is a valid DAG, not a cycle: both paths share an ancestor.
+    HepMC::GenEvent diamond(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* root = particle(310, 2);
+    vertex(diamond, 0.)->add_particle_out(root);
+    auto* fork = vertex(diamond, 1.);
+    fork->add_particle_in(root);
+    auto* left = particle(111, 2);
+    auto* right = particle(130, 2);
+    fork->add_particle_out(left);
+    fork->add_particle_out(right);
+    auto* merge = vertex(diamond, 2.);
+    merge->add_particle_in(left);
+    merge->add_particle_in(right);
+    merge->add_particle_out(particle(22, 1));
+    G4Event output;
+    converter.HepMC2G4(&diamond, &output);
+    require(output.GetNumberOfPrimaryVertex() == 1 &&
+            output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+            "shared ancestors must remain valid after a cycle exception");
+    graph.clear();
+
+    HepMC::GenEvent deep(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* origin = vertex(deep, 2000.);
+    auto* head = particle(22, 2);
+    origin->add_particle_out(head);
+    auto* unrelated = particle(22, 1);
+    origin->add_particle_out(unrelated);
+    auto* tail = head;
+    for (int i = 1; i < 300; ++i) {
+        auto* next_vertex = vertex(deep, 2000. + i);
+        next_vertex->add_particle_in(tail);
+        tail = particle(22, i == 299 ? 1 : 2);
+        next_vertex->add_particle_out(tail);
+    }
+    G4Event rejected;
+    expect_error([&] { converter.HepMC2G4(&deep, &rejected); }, "exceeds maximum depth");
+    std::vector<HepMC::GenParticle*> parents, interesting;
+    std::vector<int> daughters;
+    expect_error([&] { graph.find_next_level_parent(tail); }, "exceeds maximum depth");
+    expect_error([&] { graph.add_all_moving_parents(tail, parents); }, "exceeds maximum depth");
+    expect_error([&] { graph.is_parent_of(head, unrelated); }, "exceeds maximum depth");
+    expect_error([&] { graph.find_daughters(head, interesting, daughters); }, "exceeds maximum depth");
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        require(argc == 2, "usage: test_hepmc_conversion CASE");
+        auto& config = Config_reader_var::GetInstance();
+        config.fiducial_cuts.pt_min = 0.5;
+        config.fiducial_cuts.eta_max = 3.;
+        config.fiducial_cuts.dR_cut = -1.;
+        G4Gamma::Definition();
+        G4MesonConstructor().ConstructParticle();
+        G4ParticleTable::GetParticleTable()->SetReadiness(true);
+        auto* material = G4NistManager::Instance()->FindOrBuildMaterial("G4_Galactic");
+        auto* logical = new G4LogicalVolume(new G4Box("world", 5000., 5000., 5000.),
+                                           material, "world");
+        auto* world = new G4PVPlacement(nullptr, {}, logical, "world", nullptr, false, 0);
+        G4TransportationManager::GetTransportationManager()
+            ->GetNavigatorForTracking()->SetWorldVolume(world);
+        Converter converter;
+        auto& graph = TruthRecordGraph::GetInstance();
+        const std::string name = argv[1];
+        if (name == "units") units(converter, graph);
+        else if (name == "ancestor") ancestor(converter, graph);
+        else if (name == "shared_ancestor") shared_ancestor(converter, graph);
+        else if (name == "world_boundary") world_boundary(converter, graph);
+        else if (name == "grouping") grouping(converter, graph);
+        else if (name == "ancestor_boundary") ancestor_boundary(converter, graph);
+        else if (name == "ancestor_multiple_parents") ancestor_multiple_parents(converter, graph);
+        else if (name == "ancestor_without_origin") ancestor_without_origin(converter, graph);
+        else if (name == "angular_order") angular_order(converter, graph);
+        else if (name == "overlapping_family") overlapping_family(converter, graph);
+        else if (name == "generated_mass") generated_mass(converter, graph);
+        else if (name == "ascii_input") ascii_input();
+        else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);
+        else if (name == "ancestry_graph") ancestry_graph(converter, graph);
+        else throw std::runtime_error("unknown test case: " + name);
+        graph.clear();
+        std::cout << "PASS " << name << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+}

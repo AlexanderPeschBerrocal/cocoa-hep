@@ -2,6 +2,73 @@
 #include "OutputRunAction.hh"
 
 #include <limits>
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace {
+// Protect public helpers even when called outside the event-conversion path.
+// The active path, rather than all visited particles, distinguishes a cycle
+// from a shared ancestor in an otherwise valid DAG.
+class AncestryGuard {
+    std::set<const HepMC::GenParticle*>& active;
+    const HepMC::GenParticle* particle;
+public:
+    AncestryGuard(std::set<const HepMC::GenParticle*>& path,
+                  const HepMC::GenParticle* current) : active(path), particle(current)
+    {
+        if (active.count(particle))
+            throw std::runtime_error("Cyclic HepMC ancestry detected");
+        if (active.size() >= TruthRecordGraph::max_ancestry_depth)
+            throw std::runtime_error("HepMC ancestry exceeds maximum depth of 256 particles");
+        active.insert(particle);
+    }
+    ~AncestryGuard() { active.erase(particle); }
+};
+}
+
+void TruthRecordGraph::validate_event(const HepMC::GenEvent& event)
+{
+    // Kahn's topological traversal is iterative, including for malformed or
+    // very deep records. Track longest-path depth across merged DAG branches.
+    std::map<const HepMC::GenParticle*, std::size_t> incoming, depth;
+    for (auto it = event.particles_begin(); it != event.particles_end(); ++it) {
+        incoming[*it] = 0;
+        depth[*it] = 1;
+    }
+    for (const auto& item : incoming) {
+        auto* vertex = item.first->end_vertex();
+        if (!vertex) continue;
+        for (auto child = vertex->particles_begin(HepMC::children);
+             child != vertex->particles_end(HepMC::children); ++child) {
+            auto found = incoming.find(*child);
+            if (found == incoming.end())
+                throw std::runtime_error("HepMC ancestry references a particle outside its event");
+            ++found->second;
+        }
+    }
+    std::vector<const HepMC::GenParticle*> ready;
+    for (const auto& item : incoming)
+        if (item.second == 0) ready.push_back(item.first);
+    std::size_t processed = 0;
+    while (!ready.empty()) {
+        const auto* parent = ready.back();
+        ready.pop_back();
+        ++processed;
+        auto* vertex = parent->end_vertex();
+        if (!vertex) continue;
+        for (auto child = vertex->particles_begin(HepMC::children);
+             child != vertex->particles_end(HepMC::children); ++child) {
+            depth[*child] = std::max(depth[*child], depth[parent] + 1);
+            if (depth[*child] > max_ancestry_depth)
+                throw std::runtime_error("HepMC ancestry exceeds maximum depth of 256 particles");
+            if (--incoming.at(*child) == 0) ready.push_back(*child);
+        }
+    }
+    if (processed != incoming.size())
+        throw std::runtime_error("Cyclic HepMC ancestry detected");
+}
 
 void TruthRecordGraph::clear()
 {
@@ -80,28 +147,40 @@ bool TruthRecordGraph::is_parent_same(HepMC::GenParticle *particle)
 
 HepMC::GenParticle *TruthRecordGraph::find_next_level_parent(HepMC::GenParticle *particle)
 {
+	if (!particle || !particle->production_vertex())
+		return nullptr;
+	static thread_local std::set<const HepMC::GenParticle*> active;
+	AncestryGuard guard(active, particle);
 
 	for (HepMC::GenVertex::particle_iterator
 			 parent = particle->production_vertex()->particles_begin(HepMC::parents);
 		 parent != particle->production_vertex()->particles_end(HepMC::parents); ++parent)
 	{
+		// Incoming beam particles may legitimately have no production vertex.
+		// They cannot supply a Geant4 origin; keep searching other parents.
+		if (!(*parent)->production_vertex())
+			continue;
 
 		float r = prod_radius(*parent);
 
-		if (r < m_max_radius)
+		// Use the same inclusive boundary as check_prod_location().
+		if (r <= m_max_radius)
 		{
 			return (*parent);
 		}
-		else
-		{
-			return find_next_level_parent(*parent);
-		}
+		HepMC::GenParticle *ancestor = find_next_level_parent(*parent);
+		if (ancestor)
+			return ancestor;
+		// A dead end in one ancestry branch must not discard other parents.
 	}
 	return nullptr;
 }
 
 float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
 {
+	// An unknown production point must never be treated as the origin.
+	if (!particle || !particle->production_vertex())
+		return std::numeric_limits<float>::infinity();
 	HepMC::FourVector pos_start = (particle)->production_vertex()->position();
 	//HepMC::FourVector pos_end = (particle)->end_vertex()->position();
 
@@ -111,6 +190,8 @@ float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
 
 HepMC::GenParticle *TruthRecordGraph::check_prod_location(HepMC::GenParticle *particle)
 {
+	if (!particle || !particle->production_vertex())
+		return nullptr;
 	float r = prod_radius(particle);
 
 	if (r > m_max_radius)
@@ -122,6 +203,9 @@ HepMC::GenParticle *TruthRecordGraph::check_prod_location(HepMC::GenParticle *pa
 
 void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to)
 {
+	if (!to_add) return;
+	static thread_local std::set<const HepMC::GenParticle*> active;
+	AncestryGuard guard(active, to_add);
 
 	if (!(to_add->production_vertex()))
 	{
@@ -180,6 +264,9 @@ void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::v
 
 bool TruthRecordGraph::is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child)
 {
+	if (!parent || !potential_child) return false;
+	static thread_local std::set<const HepMC::GenParticle*> active;
+	AncestryGuard guard(active, parent);
 	if (!(parent->end_vertex()))
 	{
 		return false;
@@ -243,6 +330,9 @@ void TruthRecordGraph::clean_daugthers(std::vector<HepMC::GenParticle *> &intere
 
 void TruthRecordGraph::find_daughters(HepMC::GenParticle *parent, std::vector<HepMC::GenParticle *> &interesting_particles, std::vector<int> &direct_daughters)
 {
+	if (!parent) return;
+	static thread_local std::set<const HepMC::GenParticle*> active;
+	AncestryGuard guard(active, parent);
 
 	if (!(parent->end_vertex()))
 	{

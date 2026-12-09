@@ -97,3 +97,6 @@ initialization produce diagnosed failures rather than segmentation faults.
 Additional executable checks reject cyclic ASCII ancestry, ASCII files that end
 inside an event, and missing generator mode/ranges. The invalid-initialization case supplies the same invalid energy
 in both the `read` setting and the authoritative `init` arguments.
+Macro commands that Geant4 rejects (an unknown command, or `init` with a
+non-numeric or missing argument after a valid initialization) must also stop
+the run with status 1 instead of continuing with the previous setup.

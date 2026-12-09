@@ -35,6 +35,11 @@ def main():
     config["Save_geometry_json"] = config["Save_geometry_gdml"] = False
     fixture = cocoa / "tests/fixtures/photon.hmc"
     fixture_lines = fixture.read_text().splitlines(keepends=True)
+    bad_commands = {
+        "pythia_init_bad_argument": "/generator/pythia8/init proton 2212 9000",
+        "pythia_init_missing_argument": "/generator/pythia8/init 2212 2212",
+        "pythia_unknown_command": "/generator/pythia8/noSuchCommand",
+    }
 
     def run(case):
         name, contents, events, diagnostic = case
@@ -72,6 +77,11 @@ def main():
                 commands = commands.replace("/generator/pythia8/QuarkGluon 22122212", "")
             elif name == "pythia_missing_ranges":
                 commands = "/generator/select pythia8\n/generator/pythia8/QuarkGluon 211\n/run/beamOn 1\n"
+            elif name in bad_commands:
+                # A command Geant4 rejects after a valid initialization must
+                # stop the run instead of leaving the previous setup in place.
+                commands = commands.replace(
+                    f"/run/beamOn {events}", f"{bad_commands[name]}\n/run/beamOn {events}")
         macro.write_text(commands)
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(
@@ -114,6 +124,9 @@ def main():
         ("pythia_next_failure", None, 1, "Pythia pp event generation failed"),
         ("pythia_missing_mode", None, 1, "Pythia generation mode is not configured"),
         ("pythia_missing_ranges", None, 1, "Invalid or incomplete Pythia single-particle ranges"),
+        ("pythia_init_bad_argument", None, 1, "macro command failed (parameter unreadable or missing)"),
+        ("pythia_init_missing_argument", None, 1, "macro command failed (parameter unreadable or missing)"),
+        ("pythia_unknown_command", None, 1, "macro command failed (command not found)"),
     ]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(run, cases))

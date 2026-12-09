@@ -47,6 +47,7 @@
 #include "QGSP_BERT.hh"
 #include "G4RunManager.hh"
 #include "G4UImanager.hh"
+#include "G4UIcommandStatus.hh"
 
 #include "Config_reader_func.hh"
 #include "Config_reader_var.hh"
@@ -57,6 +58,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 static void show_usage(std::string name)
@@ -295,17 +297,50 @@ int main(int argc, char **argv)
 		}
 		
 		visManager->SetVerboseLevel("quiet");
-		UImanager->ApplyCommand("/generator/pythia8/setSeed " + std::to_string(seed));
+
+		// A command that Geant4 rejects (unknown command, wrong or missing
+		// arguments, wrong state) only sets ApplyCommand's return value. In
+		// batch mode that must stop the run, not continue with the previous
+		// settings.
+		auto apply_command = [UImanager](const std::string &command)
+		{
+			const G4int status = UImanager->ApplyCommand(G4String(command));
+			if (status == fCommandSucceeded)
+				return;
+			std::string reason;
+			switch ((status / 100) * 100)
+			{
+			case fCommandNotFound: reason = "command not found"; break;
+			case fIllegalApplicationState: reason = "illegal application state"; break;
+			case fParameterOutOfRange: reason = "parameter out of range"; break;
+			case fParameterUnreadable: reason = "parameter unreadable or missing"; break;
+			case fParameterOutOfCandidates: reason = "parameter not among the allowed values"; break;
+			case fAliasNotFound: reason = "alias not found"; break;
+			default: reason = "status " + std::to_string(status); break;
+			}
+			throw std::runtime_error("macro command failed (" + reason + "): " + command);
+		};
+
+		apply_command("/generator/pythia8/setSeed " + std::to_string(seed));
 		//UImanager->ApplyCommand(G4String("/control/execute ") + macro_file_path);
 
 		ifstream filestream(macro_file_path);
+		if (!filestream)
+			throw std::runtime_error("cannot open macro file: " + macro_file_path);
 		string line;
 
 		//Parse the file line by line in order to overwrite with user input (e.g. nEvents)
 		while ( std::getline(filestream, line) )
 		{
-			if      (line.empty()) continue;
-			else if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
+			// Ignore surrounding whitespace (including a Windows CR) and blank lines.
+			const auto first = line.find_first_not_of(" \t\r");
+			if (first == std::string::npos) continue;
+			line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+			// Skip comments before the special cases below, so that a
+			// commented-out /run/beamOn or open command is not executed.
+			if (line[0] == '#') continue;
+
+			if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
 			{
 				runManager->BeamOn(nEvents);
 			}
@@ -313,7 +348,7 @@ int main(int argc, char **argv)
 			{
 				if (input_file_path.find(".hmc") != std::string::npos)
 				{
-					UImanager->ApplyCommand(G4String("/generator/hepmcAscii/open " + input_file_path));
+					apply_command("/generator/hepmcAscii/open " + input_file_path);
 				}
 				else
 				{
@@ -321,10 +356,10 @@ int main(int argc, char **argv)
 					return 1;
 				}
 			}
-			else if (line.at(0)!='#')
+			else
 			{
 				G4cout << "Applying command: " <<  line << G4endl;
-				UImanager->ApplyCommand(G4String(line));
+				apply_command(line);
 			}
 		}
 	}

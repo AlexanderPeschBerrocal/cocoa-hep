@@ -124,9 +124,11 @@ def main() -> int:
         c.check(valid_index(a["particle_truth_node_idx"], length["node"]), "particle_truth_node_idx -> node_*")
         c.check(valid_index(a["node_final_state_idx"], n_particle), "node_final_state_idx -> particle_*")
         fs = a["node_final_state_idx"]
-        node_rows = ak.local_index(fs)
-        back = a["particle_truth_node_idx"][ak.where(fs >= 0, fs, 0)]
-        c.check(bool(ak.all((fs < 0) | (back == node_rows))), "node_final_state_idx and particle_truth_node_idx are inverse")
+        # Only linked nodes: an event can have nodes but an empty particle_* table
+        # (e.g. only neutrinos), so -1 must not be used as an index.
+        linked = fs >= 0
+        back = a["particle_truth_node_idx"][fs[linked]]
+        c.check(bool(ak.all(back == ak.local_index(fs)[linked])), "node_final_state_idx and particle_truth_node_idx are inverse")
         pdg_match = a["node_pdg_id"][fs >= 0] == a["particle_pdgid"][fs[fs >= 0]]
         c.check(bool(ak.all(pdg_match)), "linked node and particle have the same PDG ID")
         edges = list(zip(ak.to_list(a["node_edge_start"]), ak.to_list(a["node_edge_end"])))

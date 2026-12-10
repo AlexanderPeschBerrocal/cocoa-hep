@@ -99,8 +99,10 @@ def main() -> int:
     parser.add_argument("--ignore", nargs="*", default=[], help="branches not to compare")
     args = parser.parse_args()
 
-    ref_tree = uproot.open(args.reference)[args.tree]
-    new_tree = uproot.open(args.candidate)[args.tree]
+    # Avoid the default asynchronous fsspec source for these local files.
+    source = uproot.source.file.MultithreadedFileSource
+    ref_tree = uproot.open(args.reference, handler=source)[args.tree]
+    new_tree = uproot.open(args.candidate, handler=source)[args.tree]
     ref = ref_tree.arrays(library="ak")
     new = new_tree.arrays(library="ak")
     failures = []

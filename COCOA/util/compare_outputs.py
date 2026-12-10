@@ -6,7 +6,9 @@ event by event (floats exactly, NaN == NaN). Truth-graph edges are compared as
 sets. If the reference file uses output schema version 1 (primary_photon_*
 branches) and the candidate uses version 2, the former photon branches are
 also compared with the corresponding particle_* columns, and the former
-conversion legs with the primary-photon legs of conv_el_*.
+conversion legs with the primary-photon legs of conv_el_*. Common branches that
+schema 2 changes on purpose (LEGACY_REMAPPED) are then checked only through
+this mapping, so that a correct schema-2 file compares as identical.
 
 Usage:
     python3 util/compare_outputs.py REFERENCE.root CANDIDATE.root [--tree Out_Tree] [--ignore BRANCH ...]
@@ -38,6 +40,20 @@ LEGACY_PHOTON_MAP = {
     "termination_process_type": "particle_end_process_type",
     "termination_process_subtype": "particle_end_process_subtype",
     "track_id": "particle_g4_track_id",
+}
+
+# Common branches that schema 2 changes on purpose (docs/output_schema.md,
+# "Changes from schema version 1"). Against a schema-1 reference they are
+# checked by the mapping in main() instead of being compared raw.
+LEGACY_REMAPPED = {
+    # conv_el_* also holds secondary-photon legs; compared via the primary-photon legs.
+    "conv_el_q", "conv_el_px", "conv_el_py", "conv_el_pz",
+    # Attributed to the outermost recorded leg, which can be a secondary-photon leg.
+    "cell_conv_el_idx",
+    # Schema 1 relied on Geant4 tracking the primaries in reverse order.
+    "node_final_state_idx",
+    # Schema 1 computed the azimuth with atan(py/px) (fixed: atan2).
+    "particle_isIso",
 }
 
 
@@ -74,14 +90,21 @@ def main() -> int:
         print(f"Different number of events: {ref_tree.num_entries} vs {new_tree.num_entries}")
         return 1
 
+    legacy = "primary_photon_particle_idx" in ref_tree.keys() and "particle_end_x" in new_tree.keys()
+
     common = sorted(set(ref_tree.keys()) & set(new_tree.keys()) - set(args.ignore))
     edges = [k for k in common if k.startswith("node_edge_")]
-    compared = [k for k in common if k not in edges]
+    # Schema 1 -> 2: branches whose rows or meaning changed on purpose are not
+    # compared raw. They are checked through the mapping below instead.
+    remapped = [k for k in common if legacy and k in LEGACY_REMAPPED]
+    compared = [k for k in common if k not in edges and k not in remapped]
     differing = [k for k in compared if not equal(ref[k], new[k])]
     print(f"{len(compared)} common branches compared, {len(compared) - len(differing)} identical")
     for k in differing:
         print(f"  differs: {k}")
     failures += differing
+    if remapped:
+        print(f"{len(remapped)} branches changed by schema 2, checked below: {', '.join(remapped)}")
 
     if len(edges) == 2:
         same_edges = edge_sets(ref) == edge_sets(new)
@@ -95,7 +118,7 @@ def main() -> int:
     only_new = sorted(set(new_tree.keys()) - set(ref_tree.keys()))
     print(f"{len(only_ref)} branches only in the reference, {len(only_new)} only in the candidate")
 
-    if "primary_photon_particle_idx" in ref_tree.keys() and "particle_end_x" in new_tree.keys():
+    if legacy:
         print("Schema 1 -> 2 mapping")
         idx = ref["primary_photon_particle_idx"]
         for old, column in LEGACY_PHOTON_MAP.items():
@@ -157,6 +180,30 @@ def main() -> int:
                   f"{gained} cells newly attributed)")
             if not ok:
                 failures.append("cell_conv_el_idx (legacy)")
+
+        if "node_final_state_idx" in ref.fields and "node_final_state_idx" in new.fields:
+            # Same nodes linked, each to a particle_* row of its own PDG ID. The
+            # row itself may differ where schema 1 relied on the tracking order.
+            ref_fs, new_fs = ref["node_final_state_idx"], new["node_final_state_idx"]
+            ok = bool(ak.all(ak.num(ref_fs) == ak.num(new_fs)))
+            if ok:
+                linked = new_fs >= 0
+                ok = bool(ak.all((ref_fs >= 0) == linked)) and bool(
+                    ak.all(new["node_pdg_id"][linked] == new["particle_pdgid"][new_fs[linked]]))
+            n_moved = int(ak.sum(ref_fs != new_fs)) if ok else -1
+            print(f"  node_final_state_idx links the same nodes to particles of the same PDG ID: {ok} "
+                  f"({n_moved} links to a different row)")
+            if not ok:
+                failures.append("node_final_state_idx (legacy)")
+
+        if "particle_isIso" in ref.fields and "particle_isIso" in new.fields:
+            # Intended change (atan2 fix); reported, not a failure.
+            ok = bool(ak.all(ak.num(ref["particle_isIso"]) == ak.num(new["particle_isIso"])))
+            n_changed = int(ak.sum(ref["particle_isIso"] != new["particle_isIso"])) if ok else -1
+            n_total = int(ak.sum(ak.num(new["particle_isIso"])))
+            print(f"  particle_isIso same rows: {ok} ({n_changed} of {n_total} values changed by the atan2 fix)")
+            if not ok:
+                failures.append("particle_isIso (legacy)")
 
     print("\nRESULT:", "identical" if not failures else f"{len(failures)} differences")
     return 1 if failures else 0

@@ -255,7 +255,7 @@ class LazyBuilderMixin:
                 self.scene.warn(f"Missing volume reference: {ref}")
                 continue
             placement_name = placement.attrib.get("name", ref)
-            child_matrix = base.matmul(matrix, base.placement_matrix(placement))
+            child_matrix = base.matmul(matrix, base.placement_matrix(placement, self.definitions))
             self.traverse(child_volume, child_matrix, f"{path}/{placement_name}")
             if self.stopped_at_limit:
                 return

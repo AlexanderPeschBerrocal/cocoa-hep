@@ -150,10 +150,23 @@ def parse_vec(el: Optional[ET.Element], unit_map: Dict[Optional[str], float]) ->
     return (f(el.attrib, "x") * unit, f(el.attrib, "y") * unit, f(el.attrib, "z") * unit)
 
 
-def placement_matrix(physvol: ET.Element) -> Mat4:
-    pos = parse_vec(child(physvol, "position"), LEN_UNITS)
-    rot = parse_vec(child(physvol, "rotation"), ANGLE_UNITS)
-    return matmul(translate(*pos), euler_xyz(*rot))
+def placement_matrix(physvol: ET.Element, definitions: Optional[Dict[str, ET.Element]] = None) -> Mat4:
+    def resolve(kind: str) -> Optional[ET.Element]:
+        inline = child(physvol, kind)
+        ref = child(physvol, kind + "ref")
+        if inline is not None or ref is None:
+            return inline
+        name = ref.attrib.get("ref", "")
+        if definitions is None or name not in definitions:
+            raise ValueError(f"Missing GDML {kind} reference: {name}")
+        return definitions[name]
+
+    pos = parse_vec(resolve("position"), LEN_UNITS)
+    rot = euler_xyz(*parse_vec(resolve("rotation"), ANGLE_UNITS))
+    # GDML specifies the daughter frame rotation. Transform its points into
+    # the mother frame with the inverse (the object rotation), as Geant4 does.
+    inverse = [[rot[j][i] for j in range(4)] for i in range(4)]
+    return matmul(translate(*pos), inverse)
 
 
 def add_tri(tris: List[Triangle], a: Vec3, b: Vec3, c: Vec3) -> None:
@@ -317,6 +330,7 @@ class GDMLSceneBuilder:
         self.max_vertices = max_vertices
         self.root = ET.parse(gdml).getroot()
         self.solids: Dict[str, ET.Element] = {}
+        self.definitions: Dict[str, ET.Element] = {}
         self.volumes: Dict[str, VolumeDef] = {}
         self.world = ""
         self.mesh_cache: Dict[str, Tuple[List[Triangle], str]] = {}
@@ -324,6 +338,9 @@ class GDMLSceneBuilder:
         self.backend_name = "python"
 
     def parse(self) -> None:
+        define = child(self.root, "define")
+        if define is not None:
+            self.definitions = {el.attrib["name"]: el for el in define if "name" in el.attrib}
         solids_el = child(self.root, "solids")
         structure = child(self.root, "structure")
         if solids_el is None or structure is None:
@@ -371,7 +388,7 @@ class GDMLSceneBuilder:
             second = child(el, "second")
             tris, subkind = self.solid_mesh(first.attrib.get("ref", "") if first is not None else "")
             tris2, _ = self.solid_mesh(second.attrib.get("ref", "") if second is not None else "")
-            m = matmul(translate(*parse_vec(child(el, "position"), LEN_UNITS)), euler_xyz(*parse_vec(child(el, "rotation"), ANGLE_UNITS)))
+            m = placement_matrix(el, self.definitions)
             tris = tris + [(transform_point(m, a), transform_point(m, b), transform_point(m, c)) for a, b, c in tris2]
             kind = f"union/{subkind}"
         else:
@@ -434,7 +451,7 @@ class GDMLSceneBuilder:
                 self.scene.warn(f"Missing volume reference: {ref}")
                 continue
             pv_name = pv.attrib.get("name", ref)
-            self.traverse(child_vol, matmul(matrix, placement_matrix(pv)), f"{path}/{pv_name}")
+            self.traverse(child_vol, matmul(matrix, placement_matrix(pv, self.definitions)), f"{path}/{pv_name}")
             if len(self.scene.objects) >= self.max_objects or len(self.scene.positions) // 3 >= self.max_vertices:
                 self.scene.warn("Stopped at configured object/vertex limit")
                 return
@@ -1006,7 +1023,7 @@ document.getElementById('vertexCount').textContent = SCENE.meta.vertices.toLocal
 document.getElementById('backendName').textContent = SCENE.meta.backend || 'unknown';
 document.getElementById('qualityName').textContent = SCENE.meta.quality || 'unknown';
 document.getElementById('worldName').textContent = SCENE.meta.world;
-document.getElementById('warnings').innerHTML = SCENE.meta.warnings.length ? SCENE.meta.warnings.map(x => `<div>${{x}}</div>`).join('') : 'No geometry warnings.';
+document.getElementById('warnings').textContent = SCENE.meta.warnings.length ? SCENE.meta.warnings.join('; ') : 'No geometry warnings.';
 
 const positions = new Float32Array(SCENE.positions);
 const colorsRaw = new Uint8Array(SCENE.colors);
@@ -1021,7 +1038,7 @@ const materialEnabled = Object.fromEntries(materialNames.map(name => [name, true
 
 function fillSelect(id, title, values) {{
   const el = document.getElementById(id);
-  el.innerHTML = `<option value="">All ${{title}}</option>` + values.map(v => `<option value="${{v}}">${{v}}</option>`).join('');
+  el.replaceChildren(new Option(`All ${{title}}`, ''), ...values.map(v => new Option(v, v)));
 }}
 fillSelect('solidType', 'solid types', Object.keys(SCENE.meta.solidTypes).sort());
 
@@ -1029,14 +1046,17 @@ function materialColor(name) {{
   const c = (SCENE.meta.materialColors && SCENE.meta.materialColors[name]) || [128,128,128,200];
   return `rgba(${{c[0]}}, ${{c[1]}}, ${{c[2]}}, ${{Math.max(c[3] / 255, 0.35)}})`;
 }}
+function escapeHtml(value) {{
+  return String(value).replace(/[&<>"']/g, c => ({{'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}})[c]);
+}}
 function renderMaterialToggles() {{
   const box = document.getElementById('materials');
   box.className = 'material-list';
   box.innerHTML = materialNames.map(name => `
     <label class="material-item">
-      <input type="checkbox" data-material="${{name}}" ${{materialEnabled[name] ? 'checked' : ''}}>
+      <input type="checkbox" data-material="${{escapeHtml(name)}}" ${{materialEnabled[name] ? 'checked' : ''}}>
       <span class="swatch" style="background:${{materialColor(name)}}"></span>
-      <span title="${{name}}">${{name}}</span>
+      <span title="${{escapeHtml(name)}}">${{escapeHtml(name)}}</span>
       <span>${{SCENE.meta.materials[name].toLocaleString()}}</span>
     </label>
   `).join('');
@@ -1356,7 +1376,7 @@ canvas.addEventListener('click', e => {{
 def write_html(scene: Dict[str, object], output: Path) -> None:
     title = html.escape(Path(str(scene["meta"]["source"])).name)  # type: ignore[index]
     output.write_text(
-        HTML_TEMPLATE.format(title=title, scene_json=json.dumps(scene, separators=(",", ":"))),
+        HTML_TEMPLATE.format(title=title, scene_json=json.dumps(scene, separators=(",", ":")).replace("</", "<\\/")),
         encoding="utf-8",
     )
 

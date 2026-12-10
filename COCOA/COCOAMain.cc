@@ -158,7 +158,7 @@ int main(int argc, char **argv)
 				if (i + 1 < argc) // Make sure we aren't at the end of argv
 				{
 					i++;
-					seed = stoi(argv[i]);
+					seed = std::stol(argv[i]);
 				}
 				else
 				{
@@ -365,7 +365,19 @@ int main(int argc, char **argv)
 			throw std::runtime_error("macro command failed (" + reason + "): " + command);
 		};
 
-		apply_command("/generator/pythia8/setSeed " + std::to_string(seed));
+		// Pythia accepts Random:seed only in [1, 900000000] (0 would mean a
+		// time-based, irreproducible seed). Seeds in that range are passed on
+		// unchanged, so seeded samples stay reproducible. Other values, such
+		// as the time-based default (~1.8e9), are mapped into it.
+		constexpr G4long pythia_seed_max = 900000000;
+		G4long pythia_seed = seed;
+		if (pythia_seed < 1 || pythia_seed > pythia_seed_max)
+		{
+			pythia_seed = 1 + ((seed % pythia_seed_max) + pythia_seed_max) % pythia_seed_max;
+			G4cout << "Random seed " << seed << " is outside Pythia's range [1, "
+			       << pythia_seed_max << "]: using Pythia seed " << pythia_seed << G4endl;
+		}
+		apply_command("/generator/pythia8/setSeed " + std::to_string(pythia_seed));
 		//UImanager->ApplyCommand(G4String("/control/execute ") + macro_file_path);
 
 		ifstream filestream(macro_file_path);

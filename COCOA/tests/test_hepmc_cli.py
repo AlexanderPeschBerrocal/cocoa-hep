@@ -41,6 +41,14 @@ def main():
         "pythia_unknown_command": "/generator/pythia8/noSuchCommand",
     }
 
+    # Without --seed the seed is the current time (~1.8e9), above Pythia's
+    # maximum Random:seed of 900000000; it must be mapped, not rejected.
+    seed_args = {
+        "valid_default_seed": [],
+        "pythia_default_seed": [],
+        "pythia_large_seed": ["--seed", "1800000000"],
+    }
+
     def run(case):
         name, contents, events, diagnostic = case
         folder = output / name
@@ -51,7 +59,7 @@ def main():
         local["Output_file_path"] = str(folder / "events.root")
         (folder / "config.json").write_text(json.dumps(local))
         source = fixture
-        if name not in ("valid", "exhausted") and not name.startswith("pythia_"):
+        if name not in ("valid", "valid_default_seed", "exhausted") and not name.startswith("pythia_"):
             source = folder / "input.hmc"
             if contents is not None:
                 source.write_text(contents)
@@ -86,7 +94,7 @@ def main():
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(
                 [str(executable), "--config", str(folder / "config.json"),
-                 "--macro", str(macro), "--seed", "1"],
+                 "--macro", str(macro)] + seed_args.get(name, ["--seed", "1"]),
                 cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=120,
             )
         text = (folder / "run.log").read_text(errors="replace")
@@ -118,7 +126,10 @@ def main():
         ("truncated_particle", "".join(fixture_lines[:6]), 1, "is incomplete"),
         # The file ends before the event's only vertex. HepMC2 itself hangs.
         ("truncated_vertex", "".join(fixture_lines[:4]), 1, "is incomplete"),
+        ("valid_default_seed", None, 1, None),
         ("pythia_valid", None, 2, None),
+        ("pythia_default_seed", None, 1, None),
+        ("pythia_large_seed", None, 1, None),
         ("pythia_bad_setting", None, 1, "Invalid Pythia setting"),
         ("pythia_bad_init", None, 1, "Pythia initialization failed"),
         ("pythia_next_failure", None, 1, "Pythia pp event generation failed"),

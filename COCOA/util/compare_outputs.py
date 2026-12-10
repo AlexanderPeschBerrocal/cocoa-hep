@@ -68,8 +68,20 @@ def equal(x: ak.Array, y: ak.Array) -> bool:
     return bool(ak.all(same))
 
 
-def edge_sets(arrays: ak.Array) -> list[set]:
-    return [set(zip(s, e)) for s, e in zip(ak.to_list(arrays["node_edge_start"]), ak.to_list(arrays["node_edge_end"]))]
+def edge_sets(arrays: ak.Array, via_node_idx: bool = False) -> list[set]:
+    """Per event, the set of (start, end) edges.
+
+    Schema 1 stored the endpoints as positions in the internal list of
+    interesting particles, schema 2 stores node_* rows. With via_node_idx, the
+    node rows are mapped through node_idx (the interesting-particle position of
+    each node row) into the schema-1 numbering.
+    """
+    starts = ak.to_list(arrays["node_edge_start"])
+    ends = ak.to_list(arrays["node_edge_end"])
+    if not via_node_idx:
+        return [set(zip(s, e)) for s, e in zip(starts, ends)]
+    node_idx = ak.to_list(arrays["node_idx"])
+    return [{(n[a], n[b]) for a, b in zip(s, e)} for s, e, n in zip(starts, ends, node_idx)]
 
 
 def main() -> int:
@@ -107,10 +119,14 @@ def main() -> int:
         print(f"{len(remapped)} branches changed by schema 2, checked below: {', '.join(remapped)}")
 
     if len(edges) == 2:
-        same_edges = edge_sets(ref) == edge_sets(new)
+        # Against a schema-1 reference, bring the candidate's node-row endpoints
+        # into the schema-1 numbering first (node_idx is compared raw above).
+        normalize = legacy and "node_idx" in new.fields
+        same_edges = edge_sets(ref) == edge_sets(new, via_node_idx=normalize)
         n_ref = int(ak.sum(ak.num(ref["node_edge_start"])))
         n_new = int(ak.sum(ak.num(new["node_edge_start"])))
-        print(f"truth-graph edge sets identical: {same_edges} ({n_ref} vs {n_new} stored edges)")
+        numbering = ", candidate mapped through node_idx" if normalize else ""
+        print(f"truth-graph edge sets identical: {same_edges} ({n_ref} vs {n_new} stored edges{numbering})")
         if not same_edges:
             failures.append("node_edge_*")
 

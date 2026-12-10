@@ -8,6 +8,7 @@
 #include "G4SystemOfUnits.hh"
 #include "G4RotationMatrix.hh"
 #include "G4ThreeVector.hh"
+#include "G4Exception.hh"
 
 #include <json/json.h>
 
@@ -218,13 +219,16 @@ void GeometryMaterialWriter::WriteGeometryMaterialJson(
   std::ofstream out(output_path);
   if (!out)
   {
-    std::cerr << "[GeometryMaterialWriter] Could not open "
-              << output_path << " for writing." << std::endl;
-    return;
+    G4Exception("GeometryMaterialWriter::WriteGeometryMaterialJson", "COCOA_GEOM_WRITE",
+                FatalException, ("Could not open geometry JSON for writing: " + output_path).c_str());
   }
 
   std::unique_ptr<Json::StreamWriter> writer(builder.newStreamWriter());
-  writer->write(root, &out);
+  const int status = writer->write(root, &out);
+  out.flush();
+  if (status != 0 || !out)
+    G4Exception("GeometryMaterialWriter::WriteGeometryMaterialJson", "COCOA_GEOM_WRITE",
+                FatalException, ("Failed to write geometry JSON: " + output_path).c_str());
 
   std::cout << "[GeometryMaterialWriter] Wrote geometry/material dump to "
             << output_path << std::endl;

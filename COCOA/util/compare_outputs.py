@@ -58,14 +58,21 @@ LEGACY_REMAPPED = {
 
 
 def equal(x: ak.Array, y: ak.Array) -> bool:
-    if len(x) != len(y):
+    if len(x) != len(y) or x.ndim != y.ndim:
         return False
-    if x.ndim > 1 and not ak.all(ak.num(x, axis=1) == ak.num(y, axis=1)):
-        return False
-    same = x == y
-    if np.issubdtype(np.asarray(ak.flatten(x, axis=None)).dtype, np.floating):
-        same = same | (np.isnan(x) & np.isnan(y))
-    return bool(ak.all(same))
+    # Compare the list lengths at every depth, not just the first: for
+    # vector<vector<...>> branches a differing inner length would otherwise
+    # make the element-wise comparison raise instead of reporting a difference.
+    for depth in range(1, x.ndim):
+        if not ak.all(ak.num(x, axis=depth) == ak.num(y, axis=depth)):
+            return False
+    # Same structure at every depth: the flattened values line up one to one.
+    fx = np.asarray(ak.flatten(x, axis=None))
+    fy = np.asarray(ak.flatten(y, axis=None))
+    same = fx == fy
+    if np.issubdtype(fx.dtype, np.floating) and np.issubdtype(fy.dtype, np.floating):
+        same = same | (np.isnan(fx) & np.isnan(fy))
+    return bool(np.all(same))
 
 
 def edge_sets(arrays: ak.Array, via_node_idx: bool = False) -> list[set]:

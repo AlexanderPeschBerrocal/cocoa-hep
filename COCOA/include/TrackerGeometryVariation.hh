@@ -73,6 +73,7 @@ public:
     std::string name = "nominal";
     std::string description;
     std::string source;   // where the variation was read from ("" = nominal default)
+    std::string json;     // the variation as read, compact JSON ("" = nominal default)
 
     std::map<std::string, bool> components;              // detailed components switched on/off
     std::map<std::string, double> density_scale;         // per component, or "all"

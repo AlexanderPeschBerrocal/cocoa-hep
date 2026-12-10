@@ -234,6 +234,9 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 | `fiducial_pt_min_gev`, `fiducial_e_min_gev`, `fiducial_eta_max`, `fiducial_dr_cut` | float | Effective generator-level fiducial cuts. |
 | `magnetic_field_tesla` | float | Solenoid field. |
 | `use_inner_detector`, `use_detailed_tracker_material` | int | Geometry switches. |
+| `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
+| `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |
+| `geometry_variation_json` | string | The variation as read, as compact JSON; empty if none is given. |
 | `start_time_utc`, `end_time_utc`, `host` | string | Run timestamps (ISO 8601) and host name. |
 
 ### `Materials` (one entry per Geant4 material)

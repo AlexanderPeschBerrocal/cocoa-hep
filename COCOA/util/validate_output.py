@@ -14,6 +14,7 @@ Requires uproot, awkward and numpy (all available in the LCG views).
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 
@@ -74,6 +75,13 @@ def main() -> int:
     c.check(int(run_info["n_events_processed"][0]) == n_events, "RunInfo.n_events_processed equals the number of entries")
     c.check(len(str(run_info["geometry_fingerprint"][0])) == 32, "RunInfo.geometry_fingerprint is an MD5 hex digest")
     c.check(str(run_info["cocoa_git_commit"][0]) != "unknown", "RunInfo.cocoa_git_commit known")
+    variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
+    has_variation = all(k in run_info for k in variation_keys)
+    c.check(has_variation, "RunInfo.geometry_variation_* present")
+    if has_variation:
+        variation_json = str(run_info["geometry_variation_json"][0])
+        c.check(variation_json == "" or json.loads(variation_json).get("name") == str(run_info["geometry_variation_name"][0]),
+                "RunInfo.geometry_variation_json matches geometry_variation_name")
     materials = f["Materials"].arrays(library="np")
     volumes = f["Volumes"].arrays(library="np")
     c.check(np.array_equal(materials["material_idx"], np.arange(len(materials["material_idx"]))), "Materials.material_idx is 0..N-1")

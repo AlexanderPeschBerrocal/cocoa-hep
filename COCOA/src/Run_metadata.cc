@@ -174,6 +174,9 @@ void Run_metadata::Write(int n_events_processed)
     float magnetic_field = config.fieldValue / tesla;
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
+    std::string geometry_variation_name = config.tracker_variation.name;
+    std::string geometry_variation_source = config.tracker_variation.source;
+    std::string geometry_variation_json = config.tracker_variation.json;
 
     std::string start_time = g_start_time_utc;
     std::string end_time = NowUtc();
@@ -213,6 +216,9 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("magnetic_field_tesla", &magnetic_field, "magnetic_field_tesla/F");
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
+    run_info.Branch("geometry_variation_name", &geometry_variation_name);
+    run_info.Branch("geometry_variation_source", &geometry_variation_source);
+    run_info.Branch("geometry_variation_json", &geometry_variation_json);
     run_info.Branch("start_time_utc", &start_time);
     run_info.Branch("end_time_utc", &end_time);
     run_info.Branch("host", &host);

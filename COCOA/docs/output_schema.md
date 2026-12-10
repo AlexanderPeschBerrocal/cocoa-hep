@@ -227,7 +227,7 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. |
 | `n_events_processed` | int | Number of events in this file. |
 | `type_of_running` | string | `Type_of_running` from the config. |
-| `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement, solid parameters, material). Equal fingerprints mean identical geometries. |
+| `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement and solid parameters at full double precision; material name, density, state, temperature, pressure, mean excitation energy and element composition). Equal fingerprints mean identical geometries. |
 | `tracker_region_r_max_mm`, `tracker_region_abs_z_max_mm` | float | Extent of the tracker region. |
 | `truth_record_secondary_conversions`, `truth_record_conversion_secondary_photon_e_min_mev` | int, float | Effective conversion recording settings. |
 | `truth_record_secondary_nuclear`, `truth_record_nuclear_secondary_hadron_ekin_min_mev`, `truth_record_nuclear_daughter_ekin_min_mev` | int, float, float | Effective nuclear-interaction recording settings. |

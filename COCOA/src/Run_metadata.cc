@@ -5,6 +5,8 @@
 #include "GeometryMaterialWriter.hh"
 #include "Truth_record_data.hh"
 
+#include "G4Element.hh"
+#include "G4IonisParamMat.hh"
 #include "G4LogicalVolume.hh"
 #include "G4LogicalVolumeStore.hh"
 #include "G4Material.hh"
@@ -64,7 +66,8 @@ std::string ReadFile(const std::string &path)
 }
 
 // MD5 over every placed volume: path, copy number, placement, solid parameters
-// and material. Identical geometries give identical fingerprints.
+// and material properties (not only the name). Identical geometries give
+// identical fingerprints, different ones different fingerprints.
 class GeometryFingerprint
 {
 public:
@@ -83,12 +86,14 @@ private:
         const G4ThreeVector t = pv->GetTranslation();
         const G4RotationMatrix r = pv->GetObjectRotationValue();
 
-        char placement[256];
-        std::snprintf(placement, sizeof(placement), "|%.6g %.6g %.6g|%.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g|",
+        // Full double precision: equal fingerprints must mean equal inputs.
+        char placement[512];
+        std::snprintf(placement, sizeof(placement),
+                      "|%.17g %.17g %.17g|%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g|",
                       t.x(), t.y(), t.z(), r.xx(), r.xy(), r.xz(), r.yx(), r.yy(), r.yz(), r.zx(), r.zy(), r.zz());
 
         std::string record = path + placement + lv->GetName() + "|" +
-                             (lv->GetMaterial() ? std::string(lv->GetMaterial()->GetName()) : std::string()) + "|" +
+                             MaterialDescription(lv->GetMaterial()) + "|" +
                              SolidDescription(lv->GetSolid()) + "\n";
         m_md5.Update(reinterpret_cast<const UChar_t *>(record.data()), record.size());
 
@@ -107,8 +112,39 @@ private:
         return m_solids.emplace(solid, description.str()).first->second;
     }
 
+    // The name alone is not enough: materials with different properties can
+    // share a name (density-scaled materials, whose names round the scale
+    // factor, or a material changed in the code without renaming it). Include
+    // what enters the physics tables: density, state, temperature, pressure,
+    // mean excitation energy and the element composition.
+    const std::string &MaterialDescription(const G4Material *material)
+    {
+        static const std::string none;
+        if (!material)
+            return none;
+        auto cached = m_materials.find(material);
+        if (cached != m_materials.end())
+            return cached->second;
+        std::ostringstream description;
+        description.precision(17);
+        description << material->GetName() << " rho=" << material->GetDensity()
+                    << " state=" << static_cast<int>(material->GetState())
+                    << " T=" << material->GetTemperature() << " P=" << material->GetPressure()
+                    << " I=" << material->GetIonisation()->GetMeanExcitationEnergy();
+        const G4ElementVector *elements = material->GetElementVector();
+        const G4double *mass_fractions = material->GetFractionVector();
+        for (size_t i = 0; i < material->GetNumberOfElements(); ++i)
+        {
+            const G4Element *element = (*elements)[i];
+            description << " " << element->GetName() << ":Z=" << element->GetZ()
+                        << ",A=" << element->GetA() << ",w=" << mass_fractions[i];
+        }
+        return m_materials.emplace(material, description.str()).first->second;
+    }
+
     TMD5 m_md5;
     std::unordered_map<const G4VSolid *, std::string> m_solids;
+    std::unordered_map<const G4Material *, std::string> m_materials;
 };
 } // namespace
 

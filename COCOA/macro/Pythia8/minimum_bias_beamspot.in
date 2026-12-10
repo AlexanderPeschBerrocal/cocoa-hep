@@ -1,0 +1,41 @@
+/generator/select pythia8
+/generator/pythia8/verbose 0
+/generator/pythia8/QuarkGluon 22122212
+
+# Minimum-bias pp sample as in minimum_bias.in, but with a smeared collision
+# point (beam spot): every event is shifted as a whole to a collision vertex
+# drawn from a Gaussian luminous region. Without these settings all collisions
+# happen at (0, 0, 0).
+/generator/pythia8/read Beams:eCM = 14000.
+/generator/pythia8/read Beams:idA = 2212
+/generator/pythia8/read Beams:idB = 2212
+
+# Inclusive inelastic minimum-bias processes. This keeps the sample broad and
+# representative for overlay / detector-response studies.
+/generator/pythia8/read SoftQCD:nonDiffractive = on
+# Some documentation can be found at https://pythia.org/latest-manual/QCDSoftProcesses.html
+/generator/pythia8/read Next:numberShowInfo = 0
+/generator/pythia8/read Next:numberShowProcess = 0
+/generator/pythia8/read Next:numberShowEvent = 0
+
+# Beam spot (Pythia's vertex smearing, https://pythia.org/latest-manual/BeamParameters.html).
+# Lengths in mm, time in mm/c. Widths are roughly LHC Run 2/3 values:
+# ~10-15 um transverse, ~35-45 mm longitudinal, ~0.2 ns (60 mm/c) in time.
+# The offsets move the centre of the beam spot away from the detector centre.
+# Only Pythia-generated events are smeared; HepMC input files and particle
+# guns keep their own vertices.
+/generator/pythia8/read Beams:allowVertexSpread = on
+/generator/pythia8/read Beams:sigmaVertexX = 0.012
+/generator/pythia8/read Beams:sigmaVertexY = 0.012
+/generator/pythia8/read Beams:sigmaVertexZ = 40.
+/generator/pythia8/read Beams:sigmaTime = 60.
+/generator/pythia8/read Beams:offsetVertexX = 0.
+/generator/pythia8/read Beams:offsetVertexY = 0.
+/generator/pythia8/read Beams:offsetVertexZ = 0.
+/generator/pythia8/read Beams:offsetTime = 0.
+
+/generator/pythia8/init 2212 2212 14000.
+
+/tracking/storeTrajectory 1
+
+/run/beamOn 1000

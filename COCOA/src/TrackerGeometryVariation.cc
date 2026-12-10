@@ -164,6 +164,12 @@ TrackerGeometryVariation TrackerGeometryVariation::FromJson(const Json::Value &r
 
     TrackerGeometryVariation variation;
     variation.source = source;
+    {
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        writer["commentStyle"] = "None";
+        variation.json = Json::writeString(writer, root);
+    }
     variation.name = Text(root, "name", "the variation", source, true);
     if (variation.name.empty())
         Fail(source, "'name' must not be empty");

@@ -33,6 +33,7 @@
 #include "G4ProcessManager.hh"
 #include "G4Transportation.hh"
 #include "G4CoupledTransportation.hh"
+#include "Run_metadata.hh"
 
 using namespace std;
 
@@ -77,6 +78,7 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 {
 	(void)run;
 
+	Run_metadata::BeginRun();
 	ChangeLooperParameters(G4Electron::Definition());
 	// Get analysis manager
 	// auto analysisManager = G4AnalysisManager::Instance();
@@ -102,6 +104,8 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 	outf = new TFile(TString(m_outputfilename), "RECREATE");
 	TString outTree_name =  config_var.Use_high_granularity ? "Low_Tree" : "Out_Tree";
 	outTree_low = new TTree(outTree_name, outTree_name);
+	Truth_record_data &truth_record = Truth_record_data::GetInstance();
+	truth_record.set_event_tree_branches(outTree_low);
 
 
 	if (config_var.Type_of_running == "Standard")
@@ -111,6 +115,7 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 		track_list_low.set_tree_branches(outTree_low, config_var.low_resolution.kNLayers);
 		truth_record_graph.set_tree_branches(outTree_low);
 		final_state_particle.set_tree_branches(outTree_low);
+		truth_record.set_tree_branches(outTree_low);
 		topo_clusts.set_tree_branches(outTree_low);
 		if ( config_var.doPFlow ) {
 		    pflow_obj.set_tree_branches(outTree_low);
@@ -159,12 +164,13 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 
 }
 
-void OutputRunAction::EndOfRunAction(const G4Run * /*aRun*/)
+void OutputRunAction::EndOfRunAction(const G4Run *aRun)
 {
 	outf->cd();
 	outTree_low->Write();
 	Config_reader_var &config_var = Config_reader_var::GetInstance();
 	if (config_var.Use_high_granularity) outTree_high->Write();
+	Run_metadata::Write(aRun->GetNumberOfEvent());
 	outf->Close();
 }
 

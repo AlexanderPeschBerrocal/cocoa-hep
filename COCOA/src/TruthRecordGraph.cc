@@ -1,8 +1,9 @@
 #include "TruthRecordGraph.hh"
 #include "OutputRunAction.hh"
 
-#include <limits>
 #include <algorithm>
+#include <unordered_map>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -366,6 +367,12 @@ void TruthRecordGraph::fill_truth_graph()
 		std::vector<int> direct_daughters;
 
 		find_daughters(particle, m_interesting_particles, all_direct_daughters);
+		// The recursive search reaches the same interesting daughter once per
+		// path through the generator record (e.g. via colour-connected
+		// multi-parent vertices), which used to produce duplicate edges.
+		std::sort(all_direct_daughters.begin(), all_direct_daughters.end());
+		all_direct_daughters.erase(std::unique(all_direct_daughters.begin(), all_direct_daughters.end()),
+					   all_direct_daughters.end());
 		clean_daugthers(m_interesting_particles, all_direct_daughters, direct_daughters);
 
 		for (auto d_i : direct_daughters)
@@ -397,12 +404,15 @@ void TruthRecordGraph::fill_truth_graph()
 			node_idx.push_back(part_i);
 			HepMC::GenParticle *particle = m_interesting_particles.at(part_i);
 
+			// Position in m_final_state_particles (the generator index attached
+			// to the Geant4 primary). Turned into a particle_* row index by
+			// link_to_particles() once the event has been tracked.
 			int node_final_state_idx = -1;
 
 			std::vector<HepMC::GenParticle *>::iterator find_it = std::find(m_final_state_particles.begin(), m_final_state_particles.end(), particle);
 			if (find_it != m_final_state_particles.end())
 			{
-				node_final_state_idx = abs(std::distance(m_final_state_particles.end(), find_it)) - 1;
+				node_final_state_idx = std::distance(m_final_state_particles.begin(), find_it);
 			}
 
 			node_pdg_id.push_back(particle->pdg_id());
@@ -448,6 +458,41 @@ void TruthRecordGraph::fill_truth_graph()
 				node_decz.push_back(missing_position);
 			}
 		}
+	}
+
+	// Edges were built between positions in m_interesting_particles; express
+	// them as node_* rows. Only interesting particles with edges become nodes,
+	// so the two numberings differ as soon as one of them has no edge.
+	std::vector<int> node_row(n_particles, -1);
+	for (size_t row = 0; row < node_idx.size(); ++row)
+		node_row[node_idx[row]] = static_cast<int>(row);
+	for (int &index : edge_start)
+		index = node_row[index];
+	for (int &index : edge_end)
+		index = node_row[index];
+}
+
+void TruthRecordGraph::link_to_particles(const std::vector<int> &particle_generator_idx,
+					 std::vector<int> &particle_node_idx)
+{
+	std::unordered_map<int, int> generator_to_row;
+	for (size_t row = 0; row < particle_generator_idx.size(); ++row)
+		if (particle_generator_idx[row] >= 0)
+			generator_to_row[particle_generator_idx[row]] = static_cast<int>(row);
+
+	particle_node_idx.assign(particle_generator_idx.size(), -1);
+	for (size_t node = 0; node < final_idx.size(); ++node)
+	{
+		if (final_idx[node] < 0)
+			continue;
+		const auto row = generator_to_row.find(final_idx[node]);
+		if (row == generator_to_row.end())
+		{
+			final_idx[node] = -1;
+			continue;
+		}
+		final_idx[node] = row->second;
+		particle_node_idx[row->second] = static_cast<int>(node);
 	}
 }
 

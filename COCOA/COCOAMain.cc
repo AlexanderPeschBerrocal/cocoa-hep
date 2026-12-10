@@ -246,7 +246,20 @@ int main(int argc, char **argv)
 		}
 	}
 	G4cout << config_var.tracker_variation.Summary() << G4endl;
-	
+
+	// Resolve the output path before the geometry is constructed, so that files
+	// derived from it (geometry JSON/GDML) follow a --output override.
+	if (root_file_path != "")
+		config_var.Output_file_path = root_file_path;
+	else
+		root_file_path = config_var.Output_file_path;
+
+	// Provenance for the RunInfo tree.
+	config_var.run_seed = seed;
+	config_var.n_events_requested = nEvents;
+	for (int i = 0; i < argc; ++i)
+		config_var.command_line += (i ? " " : "") + std::string(argv[i]);
+
 	//* choose the Random engine
 	CLHEP::HepRandom::setTheEngine(new CLHEP::RanecuEngine());
 	G4Random::setTheSeed(seed);
@@ -272,18 +285,20 @@ int main(int argc, char **argv)
 
 	runManager->Initialize();
 
+	if (config_var.check_geometry_overlap_only)
+	{
+		G4cout << "Check_Geometry_overlap_only is set: geometry constructed and checked, "
+		       << "no events are simulated." << G4endl;
+		return 0;
+	}
+
 	G4VUserPrimaryGeneratorAction *gen_action = new PrimaryGeneratorAction;
 	runManager->SetUserAction(gen_action);
 
-	if ((root_file_path == ""))
+	if (root_file_path == "")
 	{
-		if (config_var.Output_file_path!="")
-			root_file_path = config_var.Output_file_path;
-		else
-		{
-			G4cout<<"root_file_path is not given!"<<G4endl;
-			return 1;
-		}
+		G4cout<<"root_file_path is not given!"<<G4endl;
+		return 1;
 	}
 	
 	OutputRunAction *outputrunaction = new OutputRunAction(root_file_path, config_var.Save_truth_particle_graph);
@@ -324,6 +339,7 @@ int main(int argc, char **argv)
 			}
 		}
 		
+		config_var.macro_path_used = macro_file_path;
 		visManager->SetVerboseLevel("quiet");
 
 		// A command that Geant4 rejects (unknown command, wrong or missing

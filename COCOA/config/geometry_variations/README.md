@@ -28,7 +28,10 @@ looked up relative to the working directory first and to the configuration file
 second. Instead of a path, the key can also hold the variation object itself.
 
 At start-up COCOA prints a summary of the variation it builds
-(`Tracker geometry variation '...'`), so the job log records the geometry. Set
+(`Tracker geometry variation '...'`), so the job log records the geometry. The
+output file records it too: `RunInfo` holds the variation's name, where it was
+read from and its full JSON (`geometry_variation_*`, see `docs/output_schema.md`).
+Set
 `Save_geometry_gdml` / `Save_geometry_json` in the main configuration to export
 the exact geometry of a sample.
 

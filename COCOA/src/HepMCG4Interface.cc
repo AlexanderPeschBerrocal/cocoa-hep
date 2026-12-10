@@ -30,6 +30,7 @@
 // #include "OutputRunAction.hh"
 
 #include "HepMCG4Interface.hh"
+#include "PrimaryParticleInformation.hh"
 #include "OutputRunAction.hh"
 
 #include "G4RunManager.hh"
@@ -179,6 +180,10 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			{
 				continue;
 			}
+			if ((*vpitr)->momentum().e() < 1000.*config_json_var.fiducial_cuts.e_min)
+			{
+				continue;
+			}
 			if (fabs((*vpitr)->momentum().eta()) > config_json_var.fiducial_cuts.eta_max)
 			{
 				continue;
@@ -262,6 +267,8 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			G4PrimaryParticle *g4prim = new G4PrimaryParticle(pdgcode);
 			g4prim->SetMass(mass * MeV);
 			g4prim->SetMomentum(mom.px() * MeV, mom.py() * MeV, mom.pz() * MeV);
+			// Explicit link from the Geant4 primary to its row in m_final_state_particles.
+			g4prim->SetUserInformation(new PrimaryParticleInformation(m_truthrecordgraph.m_final_state_particles.size()));
 			g4vtx->SetPrimary(g4prim);
 			// Keep truth indices in the same order as the emitted vertices and
 			// their primary lists, including ancestors grouped from several decays.

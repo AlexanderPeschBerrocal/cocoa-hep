@@ -45,6 +45,7 @@
 #include "Graph_construction_data.hh"
 #include "Jet_Builder_func.hh"
 #include "Jet_Builder_data.hh"
+#include "Truth_record_data.hh"
 
 #include <memory>
 
@@ -75,6 +76,9 @@ void EventAction::BeginOfEventAction(const G4Event *anEvent) //const G4Event* an
 	topo_jets_obj.clear();
 	pion_info.clear();
 	det_ana.clear();
+	Truth_record_data &truth = Truth_record_data::GetInstance();
+	truth.clear();
+	truth.SetEventInfo(anEvent->GetEventID(), Config_reader_var::GetInstance().run_seed);
 	// const G4Event* ev = anEvent;
 
 #ifdef DEBUG_HEPMC
@@ -89,7 +93,6 @@ void EventAction::BeginOfEventAction(const G4Event *anEvent) //const G4Event* an
 		primaryVertex->Print();
 	}
 #endif
-	(void)anEvent;
 }
 
 void EventAction::EndOfEventAction(const G4Event *evt)
@@ -164,6 +167,7 @@ void EventAction::EndOfEventAction(const G4Event *evt)
 			if ( config_var.doPFlow )
 			    pflow_obj.fill_cell_var();
 			trajectories.fill_var();
+			Truth_record_data::GetInstance().fill_var();
 
 			GraphConstructor graph_construct_high(cells_data_high.Cells_in_topoclusters, tracks_list_low.Tracks_list, trajectories.particle_to_track, graph_obj_high);
 
@@ -192,15 +196,18 @@ void EventAction::EndOfEventAction(const G4Event *evt)
 		}
 		else
 		{
+			// Input of the track emulation. For superclustering, the conversion legs
+			// are appended so that electrons and photon conversions are handled in
+			// one go. They are appended to a copy: fAllTrajectoryInfo (particle_*,
+			// truth jets) must contain Geant4 primaries only. The tracks of the legs
+			// get track_parent_idx = n_primaries + (row in conv_el_*).
+			std::vector<FullTrajectoryInfo> tracking_input = trajectories.fAllTrajectoryInfo;
 			if ( config_var.doSuperclustering )
-			{
-				//Append conversion tracks to primary tracks list so we can do 
-				//superclustering of both electrons and photon conversions in one go
-				for (int iconv=0; iconv < trajectories.fAllConvElectrons.size(); iconv++)
-					trajectories.fAllTrajectoryInfo.push_back(trajectories.fAllConvElectrons.at(iconv));
-			}
+				tracking_input.insert(tracking_input.end(),
+						      trajectories.fAllConvElectrons.begin(),
+						      trajectories.fAllConvElectrons.end());
 
-			Tracking tracking_low(trajectories.fAllTrajectoryInfo, false, tracks_list_low.Tracks_list, config_var.low_resolution);
+			Tracking tracking_low(tracking_input, false, tracks_list_low.Tracks_list, config_var.low_resolution);
 
 			ReduceResolution noise_apply;
 			noise_apply.apply_noise(cells_data_low.fCell_array);
@@ -216,6 +223,7 @@ void EventAction::EndOfEventAction(const G4Event *evt)
 			if ( config_var.doPFlow )
 			    pflow_obj.fill_cell_var();
 			trajectories.fill_var();
+			Truth_record_data::GetInstance().fill_var();
 			if ( config_var.doSuperclustering )
 			{
 				Superclustering superclusters(tracks_list_low.Tracks_list, topo_clusts.topo_clusts_list, cells_data_low.Cells_in_topoclusters, superclustering_data.super_list);

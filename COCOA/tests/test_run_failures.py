@@ -4,7 +4,7 @@ Run in the COCOA runtime: python COCOA/tests/test_run_failures.py EXECUTABLE
 Requires uproot. Retains artifacts in a temporary directory.
 
 Checks, each with exit status 1 and a "COCOA: fatal error" message:
-- an output path in a missing or read-only directory, a directory as output
+- an output path in a missing, read-only or non-searchable directory, a directory as output
   path, or a read-only existing output file, all before any event;
 - missing tracking or particle-flow tables in the working directory;
 - a ROOT write failure during the run (file-size limit standing in for a
@@ -84,6 +84,17 @@ def main():
         locked.chmod(0o700)
         expect_failure("read-only directory", result, "is not writable")
         print("PASS read-only output directory: rejected", flush=True)
+
+        # Writable but not searchable: a file cannot be created in it either.
+        folder = workdir("write_only_dir")
+        locked = folder / "locked"
+        locked.mkdir()
+        locked.chmod(0o200)
+        result, seconds = run(folder, locked / "out.root")
+        locked.chmod(0o700)
+        expect_failure("write-only directory", result, "is not writable")
+        assert seconds < 60, f"write-only directory detected only after {seconds:.0f} s"
+        print(f"PASS write-only (non-searchable) output directory: rejected after {seconds:.1f} s", flush=True)
 
         folder = workdir("read_only_file")
         existing = folder / "out.root"

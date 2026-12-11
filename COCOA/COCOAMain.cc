@@ -108,7 +108,8 @@ static void check_output_writable(const std::string &path)
 		fatal_error("output path " + path + " is a directory");
 	if (!fs::is_directory(directory, error))
 		fatal_error("output directory " + directory.string() + " (for " + path + ") does not exist");
-	if (access(directory.c_str(), W_OK) != 0)
+	// Creating or replacing a file needs write and search permission.
+	if (access(directory.c_str(), W_OK | X_OK) != 0)
 		fatal_error("output directory " + directory.string() + " (for " + path + ") is not writable");
 	if (fs::exists(file, error) && access(file.c_str(), W_OK) != 0)
 		fatal_error("output file " + path + " exists and is not writable");

@@ -34,6 +34,7 @@ class G4Region;
 class G4Step;
 class G4StepPoint;
 class G4Track;
+class G4VPhysicalVolume;
 class G4VProcess;
 struct FullTrajectoryInfo;
 
@@ -120,6 +121,9 @@ public:
     const G4Region *TrackerRegion();
     bool InTracker(const G4LogicalVolume *lv);
     int  VolumeIndex(const G4LogicalVolume *lv);
+    // Calorimeter cell volumes are named ECAL<n>_... / HCAL<n>_..., the same
+    // convention as SteppingAction::CellIndex.
+    static bool IsCalorimeterCell(const G4VPhysicalVolume *pv);
 
     std::vector<Truth_vertex>   conv_vtx;
     std::vector<Truth_outgoing> conv_el;
@@ -143,11 +147,13 @@ private:
         G4ThreeVector     position;
     };
 
-    // Current track.
+    // Current track. The material sums and the scatter count stop at the
+    // track's first exit from the tracker region (m_left_tracker).
     int    m_current_track_id = -1;
     double m_x0               = 0.0;
     double m_lambda           = 0.0;
     int    m_n_scatters       = 0;
+    bool   m_left_tracker     = false;
 
     // Per event, keyed by Geant4 track ID.
     std::unordered_map<int, int> m_primary_row;   // primary -> particle_* row

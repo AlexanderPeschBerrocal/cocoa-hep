@@ -196,8 +196,25 @@ def main() -> int:
         c.check(bool(ak.all(on_boundary)), f"{out}_calo_* lies on the tracker-region boundary")
         c.check(bool(ak.all(np.isnan(a[f"{out}_calo_e"][~reached]))), f"{out}_calo_e is NaN when not reached")
         c.check(bool(ak.all(a[f"{out}_calo_e"][reached] <= a[f"{out}_e"][reached] * (1 + 1e-6))), f"{out}_calo_e <= production energy")
+        if "calorimeter_max_abs_eta" in run_info:
+            # Leaving through the |eta| > max opening into the hall is not reaching the calorimeter.
+            eta_max = float(run_info["calorimeter_max_abs_eta"][0])
+            eta = np.arcsinh(a[f"{out}_calo_z"][reached] / r)
+            c.check(bool(ak.all(abs(eta) <= eta_max + 1e-3)), f"{out}_calo_* lies within the calorimeter acceptance |eta| <= {eta_max:g}")
     n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])
     c.check(bool(ak.all(n_stored <= a["nucl_vtx_n_dau_total"])), "stored daughters <= nucl_vtx_n_dau_total")
+    c.check(bool(ak.all(a["nucl_vtx_n_dau_total"] >= 1)), "every nuclear vertex has at least one daughter")
+
+    # conv_vtx_ep_idx / conv_vtx_em_idx point to the most energetic leg of their charge.
+    links_ok = True
+    for vtx_idx, q, e, ep, em in zip(a["conv_el_vtx_idx"], a["conv_el_q"], a["conv_el_e"], a["conv_vtx_ep_idx"], a["conv_vtx_em_idx"]):
+        vtx_idx, q, e = ak.to_numpy(vtx_idx), ak.to_numpy(q), ak.to_numpy(e)
+        for v, (ip, im) in enumerate(zip(ak.to_numpy(ep), ak.to_numpy(em))):
+            for link, sign in ((ip, 1), (im, -1)):
+                legs = (vtx_idx == v) & (np.sign(q) == sign)
+                if link < 0 or not legs[link] or e[link] < e[legs].max():
+                    links_ok = False
+    c.check(links_ok, "conv_vtx_ep/em_idx point to the most energetic leg of each charge")
     hadron_ekin_min = float(run_info["truth_record_nuclear_secondary_hadron_ekin_min_mev"][0])
     del hadron_ekin_min  # kinetic energy is not stored; threshold checked in C++ only
 

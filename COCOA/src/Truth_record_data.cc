@@ -69,6 +69,7 @@ void Truth_record_data::clear()
     m_x0 = 0.0;
     m_lambda = 0.0;
     m_n_scatters = 0;
+    m_left_tracker = false;
 
     m_primary_row.clear();
     m_ancestor_row.clear();
@@ -279,6 +280,14 @@ int Truth_record_data::VolumeIndex(const G4LogicalVolume *lv)
     return it != m_volume_index.end() ? it->second : -1;
 }
 
+bool Truth_record_data::IsCalorimeterCell(const G4VPhysicalVolume *pv)
+{
+    if (!pv)
+        return false;
+    const G4String &name = pv->GetName();
+    return name.size() > 4 && (name[0] == 'E' || name[0] == 'H') && name.compare(1, 3, "CAL") == 0;
+}
+
 // ---------------------------------------------------------------------------
 // Tracking
 // ---------------------------------------------------------------------------
@@ -297,6 +306,7 @@ int Truth_record_data::BeginTrack(const G4Track *track)
     m_x0 = 0.0;
     m_lambda = 0.0;
     m_n_scatters = 0;
+    m_left_tracker = false;
 
     int ancestor = -1;
     if (parent_id == 0)
@@ -331,11 +341,14 @@ int Truth_record_data::BeginTrack(const G4Track *track)
         FillOutgoing(track, conv->second, out);
         conv_el.push_back(out);
 
+        // Link the most energetic leg of each charge. In a triplet conversion
+        // (γ e⁻ → e⁺ e⁻ e⁻) the recoil electron is then not taken for the
+        // pair electron; it keeps its conv_el_* row (conv_el_vtx_idx) but has
+        // no link from the vertex.
         Truth_vertex &vertex = conv_vtx[conv->second];
-        if (out.q > 0 && vertex.ep_idx < 0)
-            vertex.ep_idx = row;
-        else if (out.q < 0 && vertex.em_idx < 0)
-            vertex.em_idx = row;
+        int &link = out.q > 0 ? vertex.ep_idx : vertex.em_idx;
+        if (link < 0 || out.e > conv_el[link].e)
+            link = row;
 
         m_exit_watch[track_id] = {Watched::kConvEl, row};
         return row;
@@ -373,7 +386,14 @@ void Truth_record_data::Step(const G4Step *step)
         return;
 
     const G4Track *track = step->GetTrack();
-    if (track->GetTrackID() == m_current_track_id)
+    const G4StepPoint *post = step->GetPostStepPoint();
+    const G4VPhysicalVolume *post_pv = post->GetPhysicalVolume();
+    const bool leaves_tracker = !post_pv || !InTracker(post_pv->GetLogicalVolume());
+
+    // Material and scatters along the true path up to the first exit from the
+    // tracker region (docs/output_schema.md); a re-entering track adds nothing.
+    const bool count_path = track->GetTrackID() == m_current_track_id && !m_left_tracker;
+    if (count_path)
     {
         const G4Material *material = pre->GetMaterial();
         const double length = step->GetStepLength();
@@ -381,7 +401,6 @@ void Truth_record_data::Step(const G4Step *step)
         m_lambda += length / material->GetNuclearInterLength();
     }
 
-    const G4StepPoint *post = step->GetPostStepPoint();
     const G4VProcess *process = post->GetProcessDefinedStep();
     if (process)
     {
@@ -389,22 +408,32 @@ void Truth_record_data::Step(const G4Step *step)
         const int subtype = process->GetProcessSubType();
         const G4ParticleDefinition *definition = track->GetDefinition();
         if (IsScatter(type, subtype))
-            ++m_n_scatters;
+        {
+            if (count_path)
+                ++m_n_scatters;
+        }
         else if (type == fElectromagnetic && subtype == fGammaConversion && definition->GetPDGEncoding() == 22)
             MakeConversionVertex(step);
         else if (IsNuclearInteraction(type, subtype) && IsHadron(definition))
             MakeNuclearVertex(step, process);
     }
 
-    // Outgoing particles leaving the tracker region, i.e. reaching the
-    // calorimeter front face.
+    if (!leaves_tracker)
+        return;
+    if (track->GetTrackID() == m_current_track_id)
+        m_left_tracker = true;
+
+    // Outgoing particles at their first exit from the tracker region. They
+    // reach the calorimeter front face only if that step enters a calorimeter
+    // cell; leaving through the |eta| > max_eta_endcap opening (or a crack)
+    // into the hall does not count. Either way the particle is no longer
+    // watched.
     if (!m_exit_watch.empty())
     {
-        const G4VPhysicalVolume *post_pv = post->GetPhysicalVolume();
-        if (!post_pv || !InTracker(post_pv->GetLogicalVolume()))
+        const auto watched = m_exit_watch.find(track->GetTrackID());
+        if (watched != m_exit_watch.end())
         {
-            const auto watched = m_exit_watch.find(track->GetTrackID());
-            if (watched != m_exit_watch.end())
+            if (IsCalorimeterCell(post_pv))
             {
                 Truth_outgoing &out = watched->second.first == Watched::kConvEl
                                           ? conv_el[watched->second.second]
@@ -415,8 +444,8 @@ void Truth_record_data::Step(const G4Step *step)
                 out.calo_x = position.x();
                 out.calo_y = position.y();
                 out.calo_z = position.z();
-                m_exit_watch.erase(watched);
             }
+            m_exit_watch.erase(watched);
         }
     }
 }
@@ -549,6 +578,13 @@ void Truth_record_data::MakeNuclearVertex(const G4Step *step, const G4VProcess *
                 ++vertex.n_dau_charged;
         }
     }
+
+    // A step of the inelastic process that produced nothing and left the
+    // hadron alive is not an interaction: the hadron continues almost
+    // unchanged (≈0.7 % of the vertices recorded before for 10 GeV protons).
+    // Do not record it.
+    if (vertex.n_dau_total == 0 && track->GetTrackStatus() == fAlive)
+        return;
 
     const int row = static_cast<int>(nucl_vtx.size());
     m_pending_nucl[track->GetTrackID()].push_back({row, process, position});

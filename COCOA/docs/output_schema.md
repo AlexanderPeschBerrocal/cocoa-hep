@@ -124,8 +124,10 @@ nucleus) inside the tracker region, where the hadron is either
 - a secondary hadron with kinetic energy ≥ `Truth_record.Nuclear_secondary_hadron_ekin_min_mev`
   (recorded only if `Truth_record.Record_secondary_nuclear_interactions` is true).
 
-A step of the inelastic process that produces no secondaries and leaves the
-hadron alive (the hadron continues almost unchanged) is not recorded.
+A step of the process that produces no secondaries is not recorded, so every
+row has at least one daughter. Such steps almost always leave the hadron alive
+and nearly unchanged; a primary absorbed without secondaries keeps its end
+state in `particle_end_*`.
 
 | Branch | Type | Description |
 |---|---|---|

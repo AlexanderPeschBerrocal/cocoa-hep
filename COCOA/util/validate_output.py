@@ -166,9 +166,23 @@ def main() -> int:
     secondary = a["conv_vtx_in_particle_idx"] < 0
     e_min = float(run_info["truth_record_conversion_secondary_photon_e_min_mev"][0])
     c.check(bool(ak.all(a["conv_vtx_in_e"][secondary] >= e_min * (1 - 1e-6))), "secondary conversions above the recording threshold")
-    pair_e = a["conv_el_e"][a["conv_vtx_ep_idx"]] + a["conv_el_e"][a["conv_vtx_em_idx"]]
-    rel = ak.flatten(abs(pair_e - a["conv_vtx_in_e"]) / a["conv_vtx_in_e"])
-    c.check(bool(ak.all(rel < 1e-3)), f"e+ + e- energy equals the photon energy at the conversion (max rel. diff {ak.max(rel) if len(rel) else 0:.2e})")
+    # Energy balance over all legs of a vertex. A pair conversion has two legs
+    # summing to the photon energy; a triplet conversion (γ e⁻ → e⁺ e⁻ e⁻) has a
+    # third leg, the recoil electron, and the total energies sum to E_γ + m_e
+    # because the target electron was at rest.
+    electron_mass = 0.51099895  # MeV
+    rel_max, n_triplet = 0.0, 0
+    for vtx_idx, e, e_in in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"]):
+        vtx_idx, e, e_in = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in)
+        if not len(e_in):
+            continue
+        n_legs = np.bincount(vtx_idx, minlength=len(e_in))
+        legs_e = np.bincount(vtx_idx, weights=e, minlength=len(e_in))
+        expected = e_in + np.maximum(n_legs - 2, 0) * electron_mass
+        rel_max = max(rel_max, float(np.max(abs(legs_e - expected) / e_in)))
+        n_triplet += int(np.sum(n_legs > 2))
+    c.check(rel_max < 1e-3, f"leg energies sum to the photon energy (+ m_e per extra leg; {n_triplet} vertices with extra legs; "
+                            f"max rel. diff {rel_max:.2e})")
 
     # Primary photons that converted inside the tracker: particle_end_* is the vertex.
     p = a["conv_vtx_in_particle_idx"]

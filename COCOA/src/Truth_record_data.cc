@@ -579,11 +579,13 @@ void Truth_record_data::MakeNuclearVertex(const G4Step *step, const G4VProcess *
         }
     }
 
-    // A step of the inelastic process that produced nothing and left the
-    // hadron alive is not an interaction: the hadron continues almost
+    // A step of the inelastic process that produced no secondaries leaves no
+    // observable vertex. Most such steps leave the hadron alive and almost
     // unchanged (≈0.7 % of the vertices recorded before for 10 GeV protons).
-    // Do not record it.
-    if (vertex.n_dau_total == 0 && track->GetTrackStatus() == fAlive)
+    // Do not record them; every recorded vertex has at least one daughter.
+    // A hadron absorbed without secondaries keeps its end state in
+    // particle_end_* (for primaries).
+    if (vertex.n_dau_total == 0)
         return;
 
     const int row = static_cast<int>(nucl_vtx.size());

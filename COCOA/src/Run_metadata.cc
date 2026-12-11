@@ -174,6 +174,7 @@ void Run_metadata::Write(int n_events_processed)
     std::string config_json = config.config_json_text;
     std::string macro_path = config.macro_path_used;
     std::string macro_text = ReadFile(config.macro_path_used);
+    std::string macro_applied = config.macro_applied;
     std::string output_path = config.Output_file_path;
     Long64_t run_seed = config.run_seed;
     int n_events_requested = config.n_events_requested;
@@ -233,6 +234,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("config_json", &config_json);
     run_info.Branch("macro_path", &macro_path);
     run_info.Branch("macro_text", &macro_text);
+    run_info.Branch("macro_applied", &macro_applied);
     run_info.Branch("output_path", &output_path);
     run_info.Branch("run_seed", &run_seed, "run_seed/L");
     run_info.Branch("n_events_requested", &n_events_requested, "n_events_requested/I");

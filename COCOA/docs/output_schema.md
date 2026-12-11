@@ -68,8 +68,8 @@ independent of any other configuration option.
 | `particle_end_material_idx` | int | Row in `Materials` of the material where the track ended. |
 | `particle_end_volume_idx` | int | Row in `Volumes` of the logical volume where the track ended. |
 | `particle_track_length` | float | Total track length. |
-| `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its exit from the region. |
-| `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
+| `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its first exit from the region. A track that re-enters the region adds nothing. |
+| `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region, up to the first exit from the region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
 
 ## `conv_vtx_*`: photon conversions
 
@@ -85,7 +85,7 @@ inside the tracker region and whose photon is either
 | `conv_vtx_x`, `_y`, `_z` | float | Conversion point. |
 | `conv_vtx_in_*` | | Incoming photon, see [Incoming-particle columns](#incoming-particle-columns). |
 | `conv_vtx_material_idx`, `conv_vtx_volume_idx` | int | Material and logical volume at the conversion point. |
-| `conv_vtx_ep_idx`, `conv_vtx_em_idx` | int | Rows in `conv_el_*` of the e⁺ and the e⁻. |
+| `conv_vtx_ep_idx`, `conv_vtx_em_idx` | int | Rows in `conv_el_*` of the e⁺ and the e⁻ (the most energetic leg of each charge). In a triplet conversion (γ e⁻ → e⁺ e⁻ e⁻) the recoil electron has its own `conv_el_*` row with `conv_el_vtx_idx` set but no link from the vertex; none occurred in 130 000 conversions with the default physics list. |
 
 ## `conv_el_*`: conversion legs
 
@@ -123,6 +123,11 @@ nucleus) inside the tracker region, where the hadron is either
 - a Geant4 primary (always recorded), or
 - a secondary hadron with kinetic energy ≥ `Truth_record.Nuclear_secondary_hadron_ekin_min_mev`
   (recorded only if `Truth_record.Record_secondary_nuclear_interactions` is true).
+
+A step of the process that produces no secondaries is not recorded, so every
+row has at least one daughter. Such steps almost always leave the hadron alive
+and nearly unchanged; a primary absorbed without secondaries keeps its end
+state in `particle_end_*`.
 
 | Branch | Type | Description |
 |---|---|---|
@@ -162,7 +167,7 @@ the incoming particle immediately before the interaction.
 | `in_ancestor_idx` | int | Row in `particle_*` of the primary it descends from (itself if primary). |
 | `in_creator_type`, `in_creator_subtype` | int | Process that created the incoming particle; -1 for primaries. Distinguishes e.g. bremsstrahlung, decay and hadronic photons. |
 | `in_prod_x`, `in_prod_y`, `in_prod_z` | float | Production vertex of the incoming particle. |
-| `in_x0`, `in_lambda` | float | Material traversed by the incoming particle inside the tracker region from its production up to the interaction, in X0 and λ_I. |
+| `in_x0`, `in_lambda` | float | Material traversed by the incoming particle inside the tracker region from its production up to the interaction (or up to its first exit from the region, if it re-entered before interacting), in X0 and λ_I. |
 | `in_g4_track_id` | int | Geant4 track ID (information only). |
 
 ### Outgoing-particle columns
@@ -177,9 +182,9 @@ Used by `conv_el_*` and `nucl_dau_*`.
 | `e` | float | Total energy at production. |
 | `px`, `py`, `pz` | float | Momentum at production. |
 | `g4_track_id` | int | Geant4 track ID (information only). |
-| `calo_reached` | int | 1 if the particle left the tracker region, i.e. reached the calorimeter front face. |
-| `calo_e` | float | Total energy when leaving the tracker region; NaN if `calo_reached` is 0. |
-| `calo_x`, `calo_y`, `calo_z` | float | Position when leaving the tracker region; NaN if `calo_reached` is 0. |
+| `calo_reached` | int | 1 if the particle, at its first exit from the tracker region, entered a calorimeter cell, i.e. reached the calorimeter front face. 0 if it ended inside the region or left it through the opening at \|η\| > `calorimeter_max_abs_eta` (or a crack) into the hall. |
+| `calo_e` | float | Total energy when entering the calorimeter; NaN if `calo_reached` is 0. With `Use_ID_support` true this is after the ≈2.5 X0 (barrel) of ID-support iron. |
+| `calo_x`, `calo_y`, `calo_z` | float | Position when entering the calorimeter (on the tracker-region boundary); NaN if `calo_reached` is 0. |
 
 ## `node_*`: generator truth graph
 
@@ -229,6 +234,7 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 | `type_of_running` | string | `Type_of_running` from the config. |
 | `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement and solid parameters at full double precision; material name, density, state, temperature, pressure, mean excitation energy and element composition). Equal fingerprints mean identical geometries. |
 | `tracker_region_r_max_mm`, `tracker_region_abs_z_max_mm` | float | Extent of the tracker region. |
+| `calorimeter_max_abs_eta` | float | Pseudorapidity reach of the calorimeter (`Max_eta_of_endcap_region`). |
 | `truth_record_secondary_conversions`, `truth_record_conversion_secondary_photon_e_min_mev` | int, float | Effective conversion recording settings. |
 | `truth_record_secondary_nuclear`, `truth_record_nuclear_secondary_hadron_ekin_min_mev`, `truth_record_nuclear_daughter_ekin_min_mev` | int, float, float | Effective nuclear-interaction recording settings. |
 | `fiducial_pt_min_gev`, `fiducial_e_min_gev`, `fiducial_eta_max`, `fiducial_dr_cut` | float | Effective generator-level fiducial cuts. |

@@ -166,9 +166,23 @@ def main() -> int:
     secondary = a["conv_vtx_in_particle_idx"] < 0
     e_min = float(run_info["truth_record_conversion_secondary_photon_e_min_mev"][0])
     c.check(bool(ak.all(a["conv_vtx_in_e"][secondary] >= e_min * (1 - 1e-6))), "secondary conversions above the recording threshold")
-    pair_e = a["conv_el_e"][a["conv_vtx_ep_idx"]] + a["conv_el_e"][a["conv_vtx_em_idx"]]
-    rel = ak.flatten(abs(pair_e - a["conv_vtx_in_e"]) / a["conv_vtx_in_e"])
-    c.check(bool(ak.all(rel < 1e-3)), f"e+ + e- energy equals the photon energy at the conversion (max rel. diff {ak.max(rel) if len(rel) else 0:.2e})")
+    # Energy balance over all legs of a vertex. A pair conversion has two legs
+    # summing to the photon energy; a triplet conversion (γ e⁻ → e⁺ e⁻ e⁻) has a
+    # third leg, the recoil electron, and the total energies sum to E_γ + m_e
+    # because the target electron was at rest.
+    electron_mass = 0.51099895  # MeV
+    rel_max, n_triplet = 0.0, 0
+    for vtx_idx, e, e_in in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"]):
+        vtx_idx, e, e_in = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in)
+        if not len(e_in):
+            continue
+        n_legs = np.bincount(vtx_idx, minlength=len(e_in))
+        legs_e = np.bincount(vtx_idx, weights=e, minlength=len(e_in))
+        expected = e_in + np.maximum(n_legs - 2, 0) * electron_mass
+        rel_max = max(rel_max, float(np.max(abs(legs_e - expected) / e_in)))
+        n_triplet += int(np.sum(n_legs > 2))
+    c.check(rel_max < 1e-3, f"leg energies sum to the photon energy (+ m_e per extra leg; {n_triplet} vertices with extra legs; "
+                            f"max rel. diff {rel_max:.2e})")
 
     # Primary photons that converted inside the tracker: particle_end_* is the vertex.
     p = a["conv_vtx_in_particle_idx"]
@@ -196,8 +210,25 @@ def main() -> int:
         c.check(bool(ak.all(on_boundary)), f"{out}_calo_* lies on the tracker-region boundary")
         c.check(bool(ak.all(np.isnan(a[f"{out}_calo_e"][~reached]))), f"{out}_calo_e is NaN when not reached")
         c.check(bool(ak.all(a[f"{out}_calo_e"][reached] <= a[f"{out}_e"][reached] * (1 + 1e-6))), f"{out}_calo_e <= production energy")
+        if "calorimeter_max_abs_eta" in run_info:
+            # Leaving through the |eta| > max opening into the hall is not reaching the calorimeter.
+            eta_max = float(run_info["calorimeter_max_abs_eta"][0])
+            eta = np.arcsinh(a[f"{out}_calo_z"][reached] / r)
+            c.check(bool(ak.all(abs(eta) <= eta_max + 1e-3)), f"{out}_calo_* lies within the calorimeter acceptance |eta| <= {eta_max:g}")
     n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])
     c.check(bool(ak.all(n_stored <= a["nucl_vtx_n_dau_total"])), "stored daughters <= nucl_vtx_n_dau_total")
+    c.check(bool(ak.all(a["nucl_vtx_n_dau_total"] >= 1)), "every nuclear vertex has at least one daughter")
+
+    # conv_vtx_ep_idx / conv_vtx_em_idx point to the most energetic leg of their charge.
+    links_ok = True
+    for vtx_idx, q, e, ep, em in zip(a["conv_el_vtx_idx"], a["conv_el_q"], a["conv_el_e"], a["conv_vtx_ep_idx"], a["conv_vtx_em_idx"]):
+        vtx_idx, q, e = ak.to_numpy(vtx_idx), ak.to_numpy(q), ak.to_numpy(e)
+        for v, (ip, im) in enumerate(zip(ak.to_numpy(ep), ak.to_numpy(em))):
+            for link, sign in ((ip, 1), (im, -1)):
+                legs = (vtx_idx == v) & (np.sign(q) == sign)
+                if link < 0 or not legs[link] or e[link] < e[legs].max():
+                    links_ok = False
+    c.check(links_ok, "conv_vtx_ep/em_idx point to the most energetic leg of each charge")
     hadron_ekin_min = float(run_info["truth_record_nuclear_secondary_hadron_ekin_min_mev"][0])
     del hadron_ekin_min  # kinetic energy is not stored; threshold checked in C++ only
 

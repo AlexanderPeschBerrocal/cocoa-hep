@@ -187,6 +187,7 @@ void Run_metadata::Write(int n_events_processed)
 
     float tracker_r_max = 0.f;
     float tracker_abs_z_max = 0.f;
+    float calorimeter_max_abs_eta = static_cast<float>(config.max_eta_endcap);
     if (const G4LogicalVolume *inner = G4LogicalVolumeStore::GetInstance()->GetVolume("Inner_LV", false))
     {
         if (const auto *tubs = dynamic_cast<const G4Tubs *>(inner->GetSolid()))
@@ -240,6 +241,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("geometry_fingerprint", &geometry_fingerprint);
     run_info.Branch("tracker_region_r_max_mm", &tracker_r_max, "tracker_region_r_max_mm/F");
     run_info.Branch("tracker_region_abs_z_max_mm", &tracker_abs_z_max, "tracker_region_abs_z_max_mm/F");
+    run_info.Branch("calorimeter_max_abs_eta", &calorimeter_max_abs_eta, "calorimeter_max_abs_eta/F");
     run_info.Branch("truth_record_secondary_conversions", &truth_secondary_conversions, "truth_record_secondary_conversions/I");
     run_info.Branch("truth_record_conversion_secondary_photon_e_min_mev", &truth_conversion_e_min, "truth_record_conversion_secondary_photon_e_min_mev/F");
     run_info.Branch("truth_record_secondary_nuclear", &truth_secondary_nuclear, "truth_record_secondary_nuclear/I");

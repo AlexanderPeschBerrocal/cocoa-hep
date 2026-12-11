@@ -6,8 +6,17 @@ With the same dependencies as the executable (plus uproot, awkward and numpy):
 
 ```bash
 python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
+python COCOA/tests/test_truth_record.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
+
+The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
+from hand-written HepMC events through the detailed tracker without the
+ID-support iron. It checks that conversion legs leaving through the
+|η| > `Max_eta_of_endcap_region` opening are not flagged as reaching the
+calorimeter while endcap legs are, that no nuclear vertex without daughters is
+recorded, and that `util/validate_output.py` passes (including the leg-link and
+calorimeter-acceptance invariants).
 
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
 directory. It checks B0–B4 and the no-services example, exact density scaling,

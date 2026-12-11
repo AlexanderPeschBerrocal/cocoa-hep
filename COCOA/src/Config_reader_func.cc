@@ -7,10 +7,126 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <algorithm>
+#include <map>
+#include <set>
+#include <vector>
+
+namespace
+{
+// Keys accepted in each object of the run configuration, by JSON path. Every
+// key read below must be listed here; an unknown key (e.g. a typo) is a fatal
+// error instead of silently falling back to a default. Objects not listed
+// (Geometry_definition.Tracker_geometry_variation) are validated by their
+// own reader.
+const std::map<std::string, std::set<std::string>> &ConfigSchema()
+{
+    static const std::set<std::string> granularity = {
+        "Number_of_pixels_ECAL", "Number_of_pixels_HCAL",
+        "Width_of_ECAL_layers_in_X0", "Width_of_HCAL_layers_in_Lambda_int"};
+    static const std::map<std::string, std::set<std::string>> schema = {
+        {"", {"Output_file_path", "Save_geometry_json", "Geometry_json_path", "Save_geometry_gdml",
+              "Geometry_gdml_path", "Type_of_running", "Macro_file_path", "Save_truth_particle_graph",
+              "Use_high_granularity", "Skip_unuseable_tracks", "Do_superclustering", "Geometry_definition",
+              "Graph_construction", "TopoClustering", "Particle_flow", "Jet_parameters", "Fiducial_cuts",
+              "Truth_record", "run_hadron_test", "run_piZero_test", "run_jets_test"}},
+        {"Geometry_definition",
+         {"Inner_calorimeter_layer", "Layer_gap", "Magnetic_field", "Max_eta_of_barrel_region",
+          "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
+          "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
+          "Detector_granularity", "High_Granularity_detector", "SamplingFraction_ECAL", "SamplingFraction_HCAL",
+          "Noise_in_ECAL", "Noise_in_HCAL", "Material_for_ECAL", "Material_for_HCAL",
+          "Characteristic_of_custom_material_for_ECAL", "Characteristic_of_custom_material_for_HCAL",
+          "ECAL_material_mixing_in_volume_proportion", "HCAL_material_mixing_in_volume_proportion"}},
+        {"Geometry_definition.Detector_granularity", granularity},
+        {"Geometry_definition.High_Granularity_detector", granularity},
+        {"Graph_construction", {"max_samelayer_edges", "max_dr", "max_interlayer_edges", "max_layer_sep",
+                                "max_celltrack_edges", "max_celltrack_dr"}},
+        {"TopoClustering", {"sigma_threshold_for_seed_cells", "sigma_threshold_for_neighboring_cells",
+                            "sigma_threshold_for_last_cells", "cluster_negative_energy_cells",
+                            "local_max_seed_energy"}},
+        {"Particle_flow", {"S_discriminant_threshold", "E_div_p_threshold", "factor_sigma_E_div_p_template",
+                           "Moliere_radius", "delta_Rprime_threshold", "momentum_delta_Rprime_threshold"}},
+        {"Jet_parameters", {"algorithm", "recombination_scheme", "ptmin", "radius"}},
+        {"Fiducial_cuts", {"pt_min_gev", "e_min_gev", "eta_max", "dR_cut"}},
+        {"Truth_record", {"Record_secondary_conversions", "Conversion_secondary_photon_e_min_mev",
+                          "Record_secondary_nuclear_interactions", "Nuclear_secondary_hadron_ekin_min_mev",
+                          "Nuclear_daughter_ekin_min_mev"}},
+    };
+    return schema;
+}
+
+size_t EditDistance(const std::string &a, const std::string &b)
+{
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j)
+        row[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i)
+    {
+        size_t diagonal = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j)
+        {
+            const size_t above = row[j];
+            row[j] = std::min({row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] != b[j - 1])});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+
+// A known key that is a prefix of, or close to, the unknown one.
+std::string Suggestion(const std::string &key, const std::set<std::string> &allowed)
+{
+    std::string best;
+    size_t best_distance = 4;
+    for (const std::string &candidate : allowed)
+    {
+        if (candidate.rfind(key, 0) == 0 || key.rfind(candidate, 0) == 0)
+            return candidate;
+        const size_t distance = EditDistance(key, candidate);
+        if (distance < best_distance)
+        {
+            best_distance = distance;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+void CheckConfigKeys(const Json::Value &object, const std::string &path, std::vector<std::string> &errors)
+{
+    const auto &schema = ConfigSchema();
+    const std::set<std::string> &allowed = schema.at(path);
+    for (const std::string &key : object.getMemberNames())
+    {
+        const std::string full = path.empty() ? key : path + "." + key;
+        if (!allowed.count(key))
+        {
+            const std::string hint = Suggestion(key, allowed);
+            errors.push_back("unknown key '" + full + "'" + (hint.empty() ? "" : " (did you mean '" + hint + "'?)"));
+            continue;
+        }
+        if (schema.count(full))
+        {
+            if (object[key].isObject())
+                CheckConfigKeys(object[key], full, errors);
+            else
+                errors.push_back("'" + full + "' must be an object");
+        }
+    }
+}
+
+[[noreturn]] void ConfigFatal(const std::string &path, const std::string &message)
+{
+    std::cerr << "COCOA: fatal error: configuration " << path << ": " << message << std::endl;
+    std::exit(EXIT_FAILURE);
+}
+} // namespace
 
 Config_reader_func::Config_reader_func(std::string path, Config_reader_var &config_var, bool read_tracker_variation)
 {
-    
+
     std::ifstream config_doc(path, std::ifstream::binary);
     if (!config_doc)
     {
@@ -24,8 +140,28 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
 
     config_text.clear();
     config_text.seekg(0);
-    config_text >> configs;
-    
+    try
+    {
+        config_text >> configs;
+    }
+    catch (const std::exception &error)
+    {
+        ConfigFatal(path, std::string("invalid JSON: ") + error.what());
+    }
+    if (!configs.isObject())
+        ConfigFatal(path, "the top level must be a JSON object");
+
+    // Before anything is read: operator[] below inserts missing members.
+    std::vector<std::string> key_errors;
+    CheckConfigKeys(configs, "", key_errors);
+    if (!key_errors.empty())
+    {
+        std::string message;
+        for (const std::string &error : key_errors)
+            message += "\n  " + error;
+        ConfigFatal(path, std::to_string(key_errors.size()) + " invalid key(s):" + message);
+    }
+
     config_var.Output_file_path = configs["Output_file_path"].asString();
 
     config_var.Save_geometry_json = configs.get("Save_geometry_json", false).asBool();

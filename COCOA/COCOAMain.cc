@@ -57,7 +57,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <system_error>
+#include <unistd.h>
 #include <stdexcept>
 #include <string>
 
@@ -89,6 +92,26 @@ static void show_usage(std::string name)
 	std::cerr.flush();
 	std::fflush(nullptr);
 	std::_Exit(1);
+}
+
+// Fail before the geometry is built and any event is simulated if the ROOT
+// output cannot be written. OutputRunAction checks the opened file again.
+static void check_output_writable(const std::string &path)
+{
+	namespace fs = std::filesystem;
+	const fs::path file(path);
+	fs::path directory = file.parent_path();
+	if (directory.empty())
+		directory = ".";
+	std::error_code error;
+	if (fs::is_directory(file, error))
+		fatal_error("output path " + path + " is a directory");
+	if (!fs::is_directory(directory, error))
+		fatal_error("output directory " + directory.string() + " (for " + path + ") does not exist");
+	if (access(directory.c_str(), W_OK) != 0)
+		fatal_error("output directory " + directory.string() + " (for " + path + ") is not writable");
+	if (fs::exists(file, error) && access(file.c_str(), W_OK) != 0)
+		fatal_error("output file " + path + " exists and is not writable");
 }
 
 int main(int argc, char **argv)
@@ -253,6 +276,12 @@ int main(int argc, char **argv)
 		config_var.Output_file_path = root_file_path;
 	else
 		root_file_path = config_var.Output_file_path;
+	if (!config_var.check_geometry_overlap_only)
+	{
+		if (root_file_path == "")
+			fatal_error("no ROOT output path: give --output or Output_file_path");
+		check_output_writable(root_file_path);
+	}
 
 	// Provenance for the RunInfo tree.
 	config_var.run_seed = seed;

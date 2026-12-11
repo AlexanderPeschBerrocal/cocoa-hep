@@ -35,6 +35,9 @@
 #include "G4CoupledTransportation.hh"
 #include "Run_metadata.hh"
 
+#include <stdexcept>
+#include <string>
+
 using namespace std;
 
 
@@ -102,6 +105,9 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 	G4String fileName = "PFlowNtuple";
 	//analysisManager->OpenFile(fileName);
 	outf = new TFile(TString(m_outputfilename), "RECREATE");
+	// Reported by main() as "COCOA: fatal error", exit status 1, before any event.
+	if (outf->IsZombie() || !outf->IsWritable())
+		throw std::runtime_error("cannot open ROOT output file " + std::string(m_outputfilename) + " for writing");
 	TString outTree_name =  config_var.Use_high_granularity ? "Low_Tree" : "Out_Tree";
 	outTree_low = new TTree(outTree_name, outTree_name);
 	Truth_record_data &truth_record = Truth_record_data::GetInstance();
@@ -167,11 +173,15 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 void OutputRunAction::EndOfRunAction(const G4Run *aRun)
 {
 	outf->cd();
-	outTree_low->Write();
+	bool written = outTree_low->Write() > 0;
 	Config_reader_var &config_var = Config_reader_var::GetInstance();
-	if (config_var.Use_high_granularity) outTree_high->Write();
+	if (config_var.Use_high_granularity) written = outTree_high->Write() > 0 && written;
 	Run_metadata::Write(aRun->GetNumberOfEvent());
 	outf->Close();
+	// A failed write (e.g. a full disk) sets kWriteError; the file is then
+	// incomplete. Reported by main() as "COCOA: fatal error", exit status 1.
+	if (!written || outf->TestBit(TFile::kWriteError))
+		throw std::runtime_error("writing the ROOT output file " + std::string(m_outputfilename) + " failed; the file is incomplete");
 }
 
 std::pair<G4Transportation *, G4CoupledTransportation *>

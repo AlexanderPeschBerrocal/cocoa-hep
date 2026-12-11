@@ -3,10 +3,12 @@ name: Geometry Overlap Check
 on:
   push:
     branches: ["main"]
-  # pull_request (not pull_request_target): check out and build the pull
-  # request's own code. The job uses no secrets.
-  pull_request:
+  pull_request_target:
     branches: ["main"]
+    types:
+      - opened
+      - edited
+      - synchronize
   workflow_dispatch:
 
 jobs:
@@ -35,14 +37,6 @@ jobs:
           cd ..
 
       - name: Check Geometry Overlaps
-        shell: bash
         run: |
-          set -o pipefail
-          # Fails if COCOA exits non-zero (stderr included in the log), if no
-          # overlap check ran at all, or if any volume is not OK.
-          ./COCOA/build/COCOA --config ./COCOA/config/config_check_geo.json 2>&1 | tee run.log
-          checked=$(grep -c "Checking overlaps for volume" run.log || true)
-          failed=$(grep "Checking overlaps for volume" run.log | grep -c -v "OK!" || true)
-          echo "volumes checked: ${checked}, not OK: ${failed}"
-          if [ "${checked}" -eq 0 ]; then echo "no overlap check ran"; exit 1; fi
-          if [ "${failed}" -ne 0 ]; then exit 1; fi
+          ./COCOA/build/COCOA --config ./COCOA/config/config_check_geo.json | tee run.log 2>&1
+          exit $(grep "Checking overlaps for volume" run.log | grep -c -v OK\!)

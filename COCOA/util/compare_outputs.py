@@ -137,6 +137,8 @@ def edge_multisets(arrays: ak.Array, via_node_idx: bool = False) -> tuple[list[C
     result, invalid = [], 0
     for i, (s, e) in enumerate(zip(starts, ends)):
         edges = Counter()
+        # Unequal start/end lengths: the unmatched endpoints are invalid.
+        invalid += abs(len(s) - len(e))
         for x, y in zip(s, e):
             if n_nodes[i] is not None and not (0 <= x < n_nodes[i] and 0 <= y < n_nodes[i]):
                 invalid += 1
@@ -167,7 +169,9 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
             print(f"  {name} missing in the {'candidate' if n is None else 'reference'}")
             failures.append(name)
             continue
-        differing = [k for k in r if k not in n or len(r[k]) != len(n[k]) or not np.array_equal(r[k], n[k])]
+        differing = [k for k in r if k not in n or r[k].dtype != n[k].dtype or len(r[k]) != len(n[k])
+                     or not np.array_equal(r[k], n[k])]
+        differing += [k for k in n if k not in r]
         print(f"  {name}: {len(r[next(iter(r))]) if r else 0} rows, {'identical' if not differing else 'differs in ' + ', '.join(differing)}")
         failures += [f"{name}.{k}" for k in differing]
     r, n = ref.run_level.get("RunInfo"), new.run_level.get("RunInfo")
@@ -182,7 +186,9 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         if k not in n:
             missing.append(k)
             continue
-        if k == "config_json":
+        if r[k].dtype != n[k].dtype:
+            same = False
+        elif k == "config_json":
             same = normalized_config(str(r[k][0])) == normalized_config(str(n[k][0]))
         else:
             same = np.array_equal(r[k], n[k])
@@ -262,39 +268,58 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
 
     if legacy:
         print("Schema 1 -> 2 mapping")
+
+        def usable(old_names, new_names):
+            """A mapping is checked unless one of its names is ignored. Missing columns are differences."""
+            if (set(old_names) | set(new_names)) & ignore:
+                return False
+            absent = [k for k in old_names if k not in ref_keys] + [k for k in new_names if k not in new_keys]
+            if absent:
+                print(f"  missing for the schema-1 mapping: {', '.join(absent)}")
+                failures.extend(f"missing: {k}" for k in absent if f"missing: {k}" not in failures)
+                return False
+            return True
+
         idx = r["primary_photon_particle_idx"]
         for old, column in LEGACY_PHOTON_MAP.items():
-            if column in ignore:
+            if not usable(["primary_photon_" + old], [column]):
                 continue
             ok = equal(r["primary_photon_" + old], n[column][idx])
             print(f"  primary_photon_{old} == {column}: {ok}")
             if not ok:
                 failures.append(f"primary_photon_{old}")
-        converted = (n["particle_end_process_type"][idx] == 2) & (n["particle_end_process_subtype"][idx] == 14)
-        ok = equal(r["primary_photon_converted"], ak.values_astype(converted, np.int32))
-        print(f"  primary_photon_converted == ended by conversion: {ok}")
-        if not ok:
-            failures.append("primary_photon_converted")
+        if usable(["primary_photon_converted"], ["particle_end_process_type", "particle_end_process_subtype"]):
+            converted = (n["particle_end_process_type"][idx] == 2) & (n["particle_end_process_subtype"][idx] == 14)
+            ok = equal(r["primary_photon_converted"], ak.values_astype(converted, np.int32))
+            print(f"  primary_photon_converted == ended by conversion: {ok}")
+            if not ok:
+                failures.append("primary_photon_converted")
 
-        primary_leg = n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
+        leg_columns = ["conv_vtx_in_particle_idx", "conv_el_vtx_idx"]
+        primary_leg = None
+        if not [k for k in leg_columns if k not in new_keys]:
+            primary_leg = n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
         for c in ("q", "px", "py", "pz"):
-            if "conv_el_" + c in ignore:
+            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns):
                 continue
             ok = equal(r["conv_el_" + c], n["conv_el_" + c][primary_leg])
             print(f"  conv_el_{c} == primary-photon legs: {ok}")
             if not ok:
                 failures.append(f"conv_el_{c} (legacy)")
-        ok = equal(r["conv_el_primary_photon_idx"],
-                   n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg])
-        print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
+        if usable(["conv_el_primary_photon_idx"], leg_columns):
+            ok = equal(r["conv_el_primary_photon_idx"], n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg])
+            print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
+            if not ok:
+                failures.append("conv_el_primary_photon_idx (legacy)")
         for c in "xyz":
-            ok_c = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg])
-            print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok_c}")
-            ok = ok and ok_c
-        if not ok:
-            failures.append("conversion vertex (legacy)")
+            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns):
+                continue
+            ok = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg])
+            print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok}")
+            if not ok:
+                failures.append(f"conv_el_prod_{c} (legacy)")
 
-        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore:
+        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore and primary_leg is not None:
             # Schema-1 leg k is the k-th primary-photon leg in schema 2. The energy
             # attributed to primary-photon legs is unchanged, so a cell that had a
             # value keeps it unless the shower of a secondary-photon leg (absent in
@@ -352,7 +377,7 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
                 ref_ok, new_ok = ref_fs[~broken], new_fs[~broken]
                 linked = new_ok >= 0
                 ok = (bool(ak.all((ref_ok >= 0) == linked))
-                      and bool(ak.all(new_fs < n_particles))
+                      and bool(ak.all((new_fs >= -1) & (new_fs < n_particles)))
                       and bool(ak.all(n["node_pdg_id"][~broken][linked] == n["particle_pdgid"][~broken][new_ok[linked]])))
                 n_moved = int(ak.sum((ref_ok != new_ok) & linked)) if ok else -1
             print(f"  node_final_state_idx links the same nodes to particles of the same PDG ID: {ok} "

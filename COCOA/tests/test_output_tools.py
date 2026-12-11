@@ -7,10 +7,12 @@ Simulates one small sample with tracks, topo-clusters, particle flow,
 superclusters, jets, conversions, nuclear interactions and truth-graph edges.
 Then:
 - the validator passes on it (known defects allowed) and reports a new
-  failure for each deliberate corruption, applied in memory;
+  failure for each deliberate corruption, applied in memory; the #15
+  exemption applies only to high-granularity files;
 - the comparator finds the file identical to itself and reports a difference
-  for a missing branch, a changed run-level tree, a duplicated or invalid
-  truth-graph edge and a changed branch type, but not for a new branch.
+  for a missing branch, a changed run-level tree (values, columns, types), a
+  duplicated, invalid or unpaired truth-graph edge and a changed branch type,
+  but not for a new branch or different provenance.
 """
 
 import copy
@@ -156,6 +158,12 @@ def main():
         "graph node index out of range": lambda d: ak.with_field(d, ak.Array([[[99999.0] + row[1:] if row else row for row in ev]
                                                                               for ev in ak.to_list(d["particle_to_node_idx"])]),
                                                                  "particle_to_node_idx"),
+        "fractional graph node index": lambda d: ak.with_field(d, ak.Array([[[0.5] + row[1:] if row else row for row in ev]
+                                                                            for ev in ak.to_list(d["particle_to_node_idx"])]),
+                                                               "particle_to_node_idx"),
+        "NaN particle_eta": lambda d: set_value(d, "particle_eta", float("nan"), first("particle_eta")),
+        "node_phi out of range": lambda d: set_value(d, "node_phi", 4.0, first("node_phi")),
+        "cell_topo_idx out of range": lambda d: set_value(d, "cell_topo_idx", 99999.0, first("cell_topo_idx")),
     }
     not_reached = ak.to_list(a["conv_el_calo_reached"])
     event, index = next((e, i) for e, row in enumerate(not_reached) for i, v in enumerate(row) if v == 0)
@@ -167,6 +175,15 @@ def main():
         new = set(result.failures) - set(baseline.failures)
         assert new, f"validator missed: {name}"
         print(f"PASS validator detects {name}: {sorted(new)[0]}", flush=True)
+    # The #15 exemption applies only to high-granularity files: the same corruption
+    # is a failure in Out_Tree (checked above) and a known defect in Low_Tree.
+    broken = copy.copy(data)
+    broken.a = corruptions["cell_topo_idx out of range"](a)
+    broken.tree = "Low_Tree"
+    result = validate.run_checks(broken)
+    assert not set(result.failures) - set(baseline.failures) and any("#15" in k for k in result.known), \
+        "cell_topo_idx exemption (#15) not limited to high-granularity files"
+    print("PASS validator: #15 exemption applies only to high-granularity files", flush=True)
     broken = copy.copy(data)
     broken.volumes = dict(data.volumes, material_idx=np.where(np.arange(len(data.volumes["material_idx"])) == 0, 99999,
                                                              data.volumes["material_idx"]))
@@ -196,6 +213,12 @@ def main():
             d, ak.Array([v + v[:1] if i == edge_event else v for i, v in enumerate(ak.to_list(d["node_edge_start"]))]), "node_edge_start"),
             ak.Array([v + v[:1] if i == edge_event else v for i, v in enumerate(ak.to_list(d["node_edge_end"]))]), "node_edge_end"), None, True),
         "truth-graph edge -1": (lambda d: set_value(d, "node_edge_end", -1, edge_event), None, True),
+        "unequal truth-graph edge lengths": (lambda d: ak.with_field(
+            d, ak.Array([v + v[:1] if i == edge_event else v for i, v in enumerate(ak.to_list(d["node_edge_start"]))]), "node_edge_start"),
+            None, True),
+        "extra Materials column": (None, lambda r: r["Materials"].__setitem__("extra", r["Materials"]["x0_mm"].copy()), True),
+        "Volumes column type": (None, lambda r: r["Volumes"].__setitem__("material_idx", r["Volumes"]["material_idx"].astype(np.float64)), True),
+        "RunInfo field type": (None, lambda r: r["RunInfo"].__setitem__("run_seed", r["RunInfo"]["run_seed"].astype(np.float64)), True),
         "branch type changed": (lambda d: ak.with_field(d, ak.values_astype(d["cell_layer"], np.float64), "cell_layer"), None, True),
         "new branch only": (lambda d: ak.with_field(d, d["cell_e"], "cell_e_copy"), None, False),
         "provenance only (host)": (None, lambda r: r["RunInfo"].__setitem__("host", np.array(["elsewhere"], dtype=object)), False),

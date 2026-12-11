@@ -47,25 +47,30 @@ TABLE_EXCLUDE = {
 # Jet tables: <prefix>_jet_{pt,eta,phi,m} and the constituent table they index.
 JETS = {"true": "particle", "topo": "topo", "pflow": "pflow"}
 
-# Check name -> open issue. These checks are expected to fail until the issue is fixed.
+# Check name -> (open issue, files it applies to). These checks are expected to
+# fail until the issue is fixed; "high_granularity" restricts the exemption to
+# high-granularity files (Low_Tree/High_Tree), elsewhere the check fails normally.
 KNOWN_DEFECTS = {
-    "cell_pflow_object_idx has one row per cell": "#37",
-    "supercluster_topos has one row per supercluster": "#26",
-    "supercluster_conv_track -> track_*": "#25",
-    "track_{x,y,z}_layer_* have one row per track": "#8",
-    "topo_* has one row per cell_topo_idx label": "#15",
-    "topo_jet_constituents_jetIndex has one row per topo_* row": "#15",
+    "cell_pflow_object_idx has one row per cell": ("#37", "all"),
+    "supercluster_topos has one row per supercluster": ("#26", "all"),
+    "supercluster_conv_track -> track_*": ("#25", "all"),
+    "track_{x,y,z}_layer_* have one row per track": ("#8", "all"),
+    "topo_* has one row per cell_topo_idx label": ("#15", "high_granularity"),
+    "topo_jet_constituents_jetIndex has one row per topo_* row": ("#15", "high_granularity"),
 }
 
 
 class Checker:
-    def __init__(self) -> None:
+    def __init__(self, high_granularity: bool = False) -> None:
+        self.high_granularity = high_granularity
         self.failures: list[str] = []
         self.known: list[str] = []
         self.passed = 0
 
     def check(self, condition: bool, message: str, name: str | None = None) -> None:
-        issue = KNOWN_DEFECTS.get(name or message)
+        issue, applies_to = KNOWN_DEFECTS.get(name or message, (None, None))
+        if applies_to == "high_granularity" and not self.high_granularity:
+            issue = None
         if condition:
             self.passed += 1
         elif issue:
@@ -108,7 +113,7 @@ def load(path: str, tree: str | None = None) -> Data:
     if tree == "High_Tree" and "Low_Tree" in names:
         # High_Tree cells point into the particle_* and conv_el_* tables of Low_Tree.
         low = f["Low_Tree"]
-        for table, branch in (("particle", "particle_pdgid"), ("conv_el", "conv_el_q")):
+        for table, branch in (("particle", "particle_pdgid"), ("conv_el", "conv_el_q"), ("track", "track_d0")):
             if branch in low.keys():
                 companion[table] = ak.num(low[branch].array(library="ak"), axis=1)
     return Data(path, tree, t.arrays(library="ak"), run_level["RunInfo"], run_level["Materials"], run_level["Volumes"],
@@ -127,14 +132,21 @@ def table_branches(keys: list[str], table: str) -> list[str]:
 
 
 def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
+    """Every value is a whole number in [lower, target_length) of its event.
+
+    Some index branches are stored as floats (cell_parent_list, supercluster_topos,
+    particle_to_node_idx), so whole-number values are required explicitly.
+    """
     if len(index) == 0:
         return True
     flat_ok = ak.all((index >= lower) & (index < target_length), axis=None)
-    return bool(flat_ok)
+    values = np.asarray(ak.flatten(index, axis=None))
+    integral = not np.issubdtype(values.dtype, np.floating) or bool(np.all(values == np.floor(values)))
+    return bool(flat_ok) and integral
 
 
 def run_checks(d: Data) -> Checker:
-    c = Checker()
+    c = Checker(high_granularity=d.tree in ("Low_Tree", "High_Tree"))
     a, keys = d.a, d.keys
     n_events = len(a)
     print(f"{d.path} [{d.tree}]: {n_events} events, {len(keys)} branches")
@@ -240,6 +252,8 @@ def run_checks(d: Data) -> Checker:
     print("Links")
     n_particle = rows("particle")
     n_cell, n_track, n_topo = rows("cell"), rows("track"), rows("topo")
+    # The high-granularity graph is built from the high cells and the tracks of Low_Tree.
+    n_graph_tracks = d.companion_rows.get("track", n_track)
     if "particle" in length:
         if "particle_track_idx" in keys and "track" in length:
             c.check(valid_index(a["particle_track_idx"], n_track), "particle_track_idx -> track_*")
@@ -306,7 +320,7 @@ def run_checks(d: Data) -> Checker:
         if "pflow" in length and "cell_pflow_object_idx" in keys:
             c.check(valid_index(a["cell_pflow_object_idx"], length["pflow"]), "cell_pflow_object_idx -> pflow_*")
         for start, end, first, second in (("cell_to_cell_edge_start", "cell_to_cell_edge_end", n_cell, n_cell),
-                                          ("track_to_cell_edge_start", "track_to_cell_edge_end", n_track, n_cell)):
+                                          ("track_to_cell_edge_start", "track_to_cell_edge_end", n_graph_tracks, n_cell)):
             if start in keys:
                 c.check(valid_index(a[start], first, 0) and valid_index(a[end], second, 0), f"{start}/{end} in range")
         if "low_cell_to_high_cell_edge" in keys:
@@ -321,7 +335,7 @@ def run_checks(d: Data) -> Checker:
             c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
     if "particle_to_node_idx" in keys and "cell" in length:
         # Graph nodes are the cells followed by the tracks.
-        c.check(valid_index(a["particle_to_node_idx"], n_cell + n_track, 0), "particle_to_node_idx -> graph nodes (cells, then tracks)")
+        c.check(valid_index(a["particle_to_node_idx"], n_cell + n_graph_tracks, 0), "particle_to_node_idx -> graph nodes (cells, then tracks)")
         weights = a["particle_to_node_weight"]
         c.check(bool(ak.all(weights >= 0)) and bool(ak.all(weights <= 1 + 1e-6)), "particle_to_node_weight in [0, 1]")
     for jet, constituents in JETS.items():
@@ -342,6 +356,13 @@ def run_checks(d: Data) -> Checker:
     for column in ("particle_pt", "particle_phi", "particle_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
     c.check(bool(ak.all(abs(a["particle_phi"]) <= np.pi + 1e-6)), "particle_phi in [-pi, pi]")
+    # Pseudorapidity is undefined only along the beam axis (pT = 0).
+    c.check(bool(ak.all(np.isfinite(a["particle_eta"]) | (a["particle_pt"] == 0))), "particle_eta finite (except along the beam axis)")
+    if "node" in length:
+        c.check(bool(ak.all(np.isfinite(a["node_pt"]) & (a["node_pt"] >= 0))), "node_pt finite and >= 0")
+        c.check(bool(ak.all(np.isfinite(a["node_phi"]) & (abs(a["node_phi"]) <= np.pi + 1e-6))), "node_phi finite and in [-pi, pi]")
+        c.check(bool(ak.all(np.isfinite(a["node_eta"]) | (a["node_pt"] == 0))), "node_eta finite (except along the beam axis)")
+        c.check(bool(ak.all(np.isfinite(a["node_m"]))), "node_m finite")
     for column in ("conv_el_px", "conv_el_py", "conv_el_pz", "conv_el_e", "nucl_dau_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
     for vtx in ("conv_vtx", "nucl_vtx"):

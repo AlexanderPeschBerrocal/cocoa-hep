@@ -1,4 +1,6 @@
 #include "CSVReader.hh"
+
+#include <stdexcept>
 #include <string>
 #include <fstream>
 #include <sstream>
@@ -19,8 +21,9 @@ void CSVReader::read_record(TH1F &hist, std::string filename)
     fin.open(filename, std::ios::in);
     if (!fin)
     {
-        G4cout << "Error!!! There is no " << filename << G4endl;
-        exit(1);
+        // Reported by main() as "COCOA: fatal error", exit status 1.
+        throw std::runtime_error("cannot open " + filename +
+                                 " (COCOA reads it relative to the working directory; run from the build directory)");
     }
     std::string line, word;
     std::vector<std::vector<double>> value;
@@ -66,8 +69,9 @@ void CSVReader::read_record(TH3F &hist, std::string filename)
     fin.open(filename, std::ios::in);
     if (!fin)
     {
-        G4cout << "Error!!! There is no " << filename << G4endl;
-        exit(0);
+        // Reported by main() as "COCOA: fatal error", exit status 1.
+        throw std::runtime_error("cannot open " + filename +
+                                 " (COCOA reads it relative to the working directory; run from the build directory)");
     }
     std::string line, word;
     std::vector<std::vector<double>> value;

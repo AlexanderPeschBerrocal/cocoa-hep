@@ -8,6 +8,7 @@ With the same dependencies as the executable (plus uproot, awkward and numpy):
 python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
 python COCOA/tests/test_truth_record.py /path/to/build/COCOA
 python COCOA/tests/test_config_validation.py /path/to/build/COCOA
+python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -16,6 +17,14 @@ a section that is not an object and invalid JSON stop the run with exit status
 1 and a message naming the key, that every shipped `config/*.json` passes the
 key check, and that `RunInfo.macro_applied` records the `--seed`, `--input` and
 `--nEvents` overrides while `macro_text` stays verbatim.
+
+The run-failure suite (about 15 seconds) checks that failed runs exit with
+status 1 and a `COCOA: fatal error` message: an output path in a missing or
+read-only or non-searchable directory, a directory as output path or a read-only output file
+(all detected before the geometry is built), missing `tracking_configuration`
+or `pflow_configuration` tables in the working directory, and a ROOT write
+failure during the run (a file-size limit standing in for a full disk). A
+valid run must still exit with 0.
 
 The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
 from hand-written HepMC events through the detailed tracker without the

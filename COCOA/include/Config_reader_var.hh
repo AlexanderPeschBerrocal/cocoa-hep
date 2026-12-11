@@ -148,6 +148,8 @@ public:
     std::string config_json_text;
     std::string command_line;
     std::string macro_path_used;
+    // Macro commands as applied, after the --seed, --input and --nEvents overrides.
+    std::string macro_applied;
     long long   run_seed = 0;
     int         n_events_requested = -1;
 

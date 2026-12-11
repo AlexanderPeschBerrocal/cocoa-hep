@@ -7,8 +7,15 @@ With the same dependencies as the executable (plus uproot, awkward and numpy):
 ```bash
 python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
 python COCOA/tests/test_truth_record.py /path/to/build/COCOA
+python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
+
+The configuration suite (a few seconds) checks that unknown keys at any level,
+a section that is not an object and invalid JSON stop the run with exit status
+1 and a message naming the key, that every shipped `config/*.json` passes the
+key check, and that `RunInfo.macro_applied` records the `--seed`, `--input` and
+`--nEvents` overrides while `macro_text` stays verbatim.
 
 The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
 from hand-written HepMC events through the detailed tracker without the

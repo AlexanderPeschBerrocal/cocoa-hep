@@ -346,8 +346,9 @@ int main(int argc, char **argv)
 		// arguments, wrong state) only sets ApplyCommand's return value. In
 		// batch mode that must stop the run, not continue with the previous
 		// settings.
-		auto apply_command = [UImanager](const std::string &command)
+		auto apply_command = [UImanager, &config_var](const std::string &command)
 		{
+			config_var.macro_applied += command + "\n";
 			const G4int status = UImanager->ApplyCommand(G4String(command));
 			if (status == fCommandSucceeded)
 				return;
@@ -398,6 +399,7 @@ int main(int argc, char **argv)
 
 			if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
 			{
+				config_var.macro_applied += "/run/beamOn " + std::to_string(nEvents) + "\n";
 				runManager->BeamOn(nEvents);
 			}
 			else if ( (input_file_path != "") && (line.find("/generator/hepmcAscii/open") != std::string::npos) )

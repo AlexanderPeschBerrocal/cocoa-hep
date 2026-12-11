@@ -227,6 +227,7 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 | `command_line` | string | Full command line. |
 | `config_path`, `config_json` | string | Path and verbatim content of the JSON config. |
 | `macro_path`, `macro_text` | string | Path and verbatim content of the macro. |
+| `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. |
@@ -283,6 +284,13 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 ```
 
 The values shown for `Truth_record` are the defaults used when the block is absent.
+
+Every key of the run configuration is checked against the keys COCOA reads
+(`ConfigSchema` in `src/Config_reader_func.cc`). An unknown key, for example a
+typo such as `pt_min` for `pt_min_gev`, stops the run with
+`COCOA: fatal error: configuration ...: unknown key 'Fiducial_cuts.pt_min' (did you mean 'pt_min_gev'?)`
+instead of silently falling back to the default. Invalid JSON is reported the
+same way. The tracker geometry variation is validated by its own reader.
 
 ## Geometry export
 

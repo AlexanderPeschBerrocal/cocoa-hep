@@ -1,0 +1,210 @@
+"""Regressions for util/validate_output.py and util/compare_outputs.py.
+
+Run in the COCOA runtime: python COCOA/tests/test_output_tools.py EXECUTABLE
+Requires uproot, awkward and numpy. Retains artifacts in a temporary directory.
+
+Simulates one small sample with tracks, topo-clusters, particle flow,
+superclusters, jets, conversions, nuclear interactions and truth-graph edges.
+Then:
+- the validator passes on it (known defects allowed) and reports a new
+  failure for each deliberate corruption, applied in memory;
+- the comparator finds the file identical to itself and reports a difference
+  for a missing branch, a changed run-level tree, a duplicated or invalid
+  truth-graph edge and a changed branch type, but not for a new branch.
+"""
+
+import copy
+import importlib.util
+import json
+import math
+from pathlib import Path
+import random
+import resource
+import subprocess
+import sys
+import tempfile
+
+import awkward as ak
+import numpy as np
+
+
+def module(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[name] = loaded   # dataclasses look up their module while it executes
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def four_vector(mass, energy, eta, phi):
+    p = math.sqrt(energy * energy - mass * mass)
+    theta = 2.0 * math.atan(math.exp(-eta))
+    return np.array([energy, p * math.sin(theta) * math.cos(phi), p * math.sin(theta) * math.sin(phi), p * math.cos(theta)])
+
+
+def boost(rest, parent):
+    """Boost a rest-frame four-vector (E, px, py, pz) into the frame where the parent has four-momentum `parent`."""
+    m = math.sqrt(parent[0] ** 2 - np.dot(parent[1:], parent[1:]))
+    beta = parent[1:] / parent[0]
+    gamma = parent[0] / m
+    bp = np.dot(beta, rest[1:])
+    b2 = np.dot(beta, beta)
+    energy = gamma * (rest[0] + bp)
+    momentum = rest[1:] + ((gamma - 1.0) * bp / b2 + gamma * rest[0]) * beta
+    return np.array([energy, *momentum])
+
+
+def write_hepmc(path, n_events, seed):
+    """Per event: a pi0 decaying 0.1 mm from the origin (graph edges), a pi+, an e- and a photon."""
+    rng = random.Random(seed)
+    masses = {111: 134.9768, 211: 139.57039, 11: 0.51099895, 22: 0.0}
+
+    def line(barcode, pdg, p4, status, end_vertex=0):
+        mass = masses[pdg]
+        p = math.sqrt(np.dot(p4[1:], p4[1:]))
+        energy = math.sqrt(p * p + mass * mass)
+        return (f"P {barcode} {pdg} {p4[1]:.15e} {p4[2]:.15e} {p4[3]:.15e} {energy:.15e} {mass} {status} 0 0 {end_vertex} 0\n")
+
+    with open(path, "w") as f:
+        f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
+        for event in range(n_events):
+            direction = lambda: (rng.uniform(-2.0, 2.0), rng.uniform(0.0, 2.0 * math.pi))
+            pi0 = four_vector(masses[111], 10000.0, *direction())
+            cos_theta, phi = rng.uniform(-1, 1), rng.uniform(0, 2 * math.pi)
+            sin_theta = math.sqrt(1 - cos_theta ** 2)
+            half = masses[111] / 2
+            rest = np.array([half, half * sin_theta * math.cos(phi), half * sin_theta * math.sin(phi), half * cos_theta])
+            photon1 = boost(rest, pi0)
+            photon2 = boost(np.array([half, *(-rest[1:])]), pi0)
+            decay = 0.1 * pi0[1:] / math.sqrt(np.dot(pi0[1:], pi0[1:]))
+            f.write(f"E {event} -1 -1.0 -1.0 -1.0 0 0 2 0 0 0 0\nU MEV MM\n")
+            f.write("V -1 0 0 0 0 0 0 4 0\n")
+            f.write(line(1, 111, pi0, 2, -2))
+            f.write(line(2, 211, four_vector(masses[211], 10000.0, *direction()), 1))
+            f.write(line(3, 11, four_vector(masses[11], 5000.0, *direction()), 1))
+            f.write(line(4, 22, four_vector(0.0, 20000.0, *direction()), 1))
+            f.write(f"V -2 0 {decay[0]:.10e} {decay[1]:.10e} {decay[2]:.10e} 0 0 2 0\n")
+            f.write(line(5, 22, photon1, 1))
+            f.write(line(6, 22, photon2, 1))
+        f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+
+
+def set_value(arrays, branch, value, event=0, index=0):
+    values = ak.to_list(arrays[branch])
+    values[event][index] = value
+    return ak.with_field(arrays, ak.Array(values), branch)
+
+
+def main():
+    executable = Path(sys.argv[1]).resolve()
+    cocoa = Path(__file__).resolve().parents[1]
+    output = Path(tempfile.mkdtemp(prefix="cocoa-output-tools-"))
+    print(f"Artifacts: {output}", flush=True)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    validate = module(cocoa / "util/validate_output.py", "validate_output")
+    compare = module(cocoa / "util/compare_outputs.py", "compare_outputs")
+
+    # --- One sample with every table -------------------------------------------
+    config = json.loads((cocoa / "config/config_minbias.json").read_text())
+    geometry = config["Geometry_definition"]
+    geometry["Detector_granularity"]["Number_of_pixels_ECAL"] = [32, 32, 16]
+    geometry["Detector_granularity"]["Number_of_pixels_HCAL"] = [16, 16, 8]
+    config["Fiducial_cuts"].update({"pt_min_gev": 0.0, "eta_max": 4.0})
+    config["Particle_flow"] = json.loads((cocoa / "config/config_Wlep.json").read_text())["Particle_flow"]
+    config["Do_superclustering"] = True
+    config["Output_file_path"] = str(output / "unused.root")
+    for asset in ("tracking_configuration", "pflow_configuration"):
+        (output / asset).symlink_to(cocoa / asset, target_is_directory=True)
+    (output / "config.json").write_text(json.dumps(config))
+    write_hepmc(output / "events.hmc", 6, 7)
+    (output / "input.mac").write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n/run/beamOn 6\n")
+    sample = output / "events.root"
+    with (output / "run.log").open("w") as log:
+        result = subprocess.run([str(executable), "-c", str(output / "config.json"), "-m", str(output / "input.mac"),
+                                 "-s", "5", "-o", str(sample)], cwd=output, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+    assert result.returncode == 0, f"simulation failed, see {output / 'run.log'}"
+
+    data = validate.load(str(sample))
+    a = data.a
+    for branch in ("track_d0", "topo_e", "pflow_e", "supercluster_e", "node_edge_start", "conv_vtx_x", "nucl_vtx_x", "true_jet_pt"):
+        assert int(ak.sum(ak.num(a[branch], axis=1))) > 0, f"sample has no {branch} rows"
+    baseline = validate.run_checks(data)
+    assert not baseline.failures, f"validator fails on a valid sample: {baseline.failures}"
+    print(f"PASS validator: {baseline.passed} checks pass on the sample (known defects: {len(baseline.known)})", flush=True)
+
+    # --- Corruptions the validator must report -----------------------------------
+    first = lambda branch: next(i for i, n in enumerate(ak.to_list(ak.num(a[branch], axis=1))) if n)
+    corruptions = {
+        "truth-graph edge start out of range": lambda d: set_value(d, "node_edge_start", 99999, first("node_edge_start")),
+        "truth-graph edge end -1": lambda d: set_value(d, "node_edge_end", -1, first("node_edge_end")),
+        "cell_parent_idx out of range": lambda d: set_value(d, "cell_parent_idx", 99999, first("cell_parent_idx")),
+        "cell_conv_el_idx out of range": lambda d: set_value(d, "cell_conv_el_idx", 99999, first("cell_conv_el_idx")),
+        "track_parent_idx out of range": lambda d: set_value(d, "track_parent_idx", 99999, first("track_parent_idx")),
+        "cell_e row dropped": lambda d: ak.with_field(d, ak.Array([v[1:] if i == first("cell_e") else v
+                                                                  for i, v in enumerate(ak.to_list(d["cell_e"]))]), "cell_e"),
+        "track_d0 row dropped": lambda d: ak.with_field(d, ak.Array([v[1:] if i == first("track_d0") else v
+                                                                    for i, v in enumerate(ak.to_list(d["track_d0"]))]), "track_d0"),
+        "run_seed differs from RunInfo": lambda d: ak.with_field(d, d["run_seed"] + 1, "run_seed"),
+        "NaN particle_pt": lambda d: set_value(d, "particle_pt", float("nan"), first("particle_pt")),
+        "particle_phi + 2 pi": lambda d: set_value(d, "particle_phi", 4.0, first("particle_phi")),
+        "conv_el_pdgid 211": lambda d: set_value(d, "conv_el_pdgid", 211, first("conv_el_pdgid")),
+        "negative particle_lambda_tracker": lambda d: set_value(d, "particle_lambda_tracker", -5.0, first("particle_lambda_tracker")),
+        "nucl_dau_vtx_idx -1": lambda d: set_value(d, "nucl_dau_vtx_idx", -1, first("nucl_dau_vtx_idx")),
+        "supercluster_track out of range": lambda d: set_value(d, "supercluster_track", 99999, first("supercluster_track")),
+        "jet constituent index out of range": lambda d: set_value(d, "true_jet_constituents_jetIndex", 99999, first("true_jet_constituents_jetIndex")),
+        "cell-to-cell edge out of range": lambda d: set_value(d, "cell_to_cell_edge_end", 99999, first("cell_to_cell_edge_end")),
+        "graph node index out of range": lambda d: ak.with_field(d, ak.Array([[[99999.0] + row[1:] if row else row for row in ev]
+                                                                              for ev in ak.to_list(d["particle_to_node_idx"])]),
+                                                                 "particle_to_node_idx"),
+    }
+    not_reached = ak.to_list(a["conv_el_calo_reached"])
+    event, index = next((e, i) for e, row in enumerate(not_reached) for i, v in enumerate(row) if v == 0)
+    corruptions["calo_x set although not reached"] = lambda d: set_value(d, "conv_el_calo_x", 1.0, event, index)
+    for name, corrupt in corruptions.items():
+        broken = copy.copy(data)
+        broken.a = corrupt(a)
+        result = validate.run_checks(broken)
+        new = set(result.failures) - set(baseline.failures)
+        assert new, f"validator missed: {name}"
+        print(f"PASS validator detects {name}: {sorted(new)[0]}", flush=True)
+    broken = copy.copy(data)
+    broken.volumes = dict(data.volumes, material_idx=np.where(np.arange(len(data.volumes["material_idx"])) == 0, 99999,
+                                                             data.volumes["material_idx"]))
+    assert set(validate.run_checks(broken).failures) - set(baseline.failures), "validator missed: Volumes.material_idx out of range"
+    print("PASS validator detects Volumes.material_idx out of range", flush=True)
+
+    # --- Comparator ------------------------------------------------------------
+    reference = compare.load(str(sample), "Out_Tree")
+    assert compare.compare(reference, compare.load(str(sample), "Out_Tree"), set()) == [], "file differs from itself"
+    print("PASS comparator: identical to itself", flush=True)
+
+    def candidate(change_arrays=None, change_run_level=None):
+        new = compare.load(str(sample), "Out_Tree")
+        if change_arrays:
+            new.arrays = change_arrays(new.arrays)
+        if change_run_level:
+            change_run_level(new.run_level)
+        return new
+
+    edge_event = first("node_edge_start")
+    cases = {
+        "missing branch": (lambda d: d[[f for f in d.fields if f != "cell_conv_el_idx"]], None, True),
+        "all particle_* missing": (lambda d: d[[f for f in d.fields if not f.startswith("particle_")]], None, True),
+        "changed Volumes.material_idx": (None, lambda r: r["Volumes"].__setitem__("material_idx", r["Volumes"]["material_idx"][::-1].copy()), True),
+        "changed RunInfo.run_seed": (None, lambda r: r["RunInfo"].__setitem__("run_seed", r["RunInfo"]["run_seed"] + 1), True),
+        "duplicated truth-graph edge": (lambda d: ak.with_field(ak.with_field(
+            d, ak.Array([v + v[:1] if i == edge_event else v for i, v in enumerate(ak.to_list(d["node_edge_start"]))]), "node_edge_start"),
+            ak.Array([v + v[:1] if i == edge_event else v for i, v in enumerate(ak.to_list(d["node_edge_end"]))]), "node_edge_end"), None, True),
+        "truth-graph edge -1": (lambda d: set_value(d, "node_edge_end", -1, edge_event), None, True),
+        "branch type changed": (lambda d: ak.with_field(d, ak.values_astype(d["cell_layer"], np.float64), "cell_layer"), None, True),
+        "new branch only": (lambda d: ak.with_field(d, d["cell_e"], "cell_e_copy"), None, False),
+        "provenance only (host)": (None, lambda r: r["RunInfo"].__setitem__("host", np.array(["elsewhere"], dtype=object)), False),
+    }
+    for name, (arrays_change, run_level_change, expect_difference) in cases.items():
+        failures = compare.compare(reference, candidate(arrays_change, run_level_change), set())
+        assert bool(failures) == expect_difference, f"comparator {'missed' if expect_difference else 'falsely reported'}: {name} ({failures})"
+        print(f"PASS comparator {'detects' if expect_difference else 'accepts'} {name}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

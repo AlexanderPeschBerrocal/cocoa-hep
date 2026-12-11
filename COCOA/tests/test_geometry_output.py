@@ -71,17 +71,19 @@ def main():
         print(f"PASS {name}: output validated", flush=True)
         return folder
 
-    def compare(first, second):
+    def compare(first, second, ignore=()):
         with (second / "comparison.log").open("w") as log:
             subprocess.run([sys.executable, str(cocoa / "util/compare_outputs.py"),
-                            str(first / "events.root"), str(second / "events.root")],
+                            str(first / "events.root"), str(second / "events.root"), *(["--ignore", *ignore] if ignore else [])],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
 
     nominal = run("nominal")
     variants = {}
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)
-    compare(nominal, variants["B0_nominal"])
+    # Same geometry (the fingerprint is compared), different variation label.
+    compare(nominal, variants["B0_nominal"],
+            ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json"])
 
     precision = run("density_precision", {"name": "precision", "density_scale": {
         "layer_backing": 1.10001, "id_support": 1.10002}})

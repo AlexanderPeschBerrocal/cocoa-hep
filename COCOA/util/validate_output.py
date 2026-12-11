@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Check a COCOA output file against output schema version 2.
 
-Checks the structure (table lengths, links, run-level trees) and the physics
-consistency of the truth record described in docs/output_schema.md, and prints
-a short summary of its content. Exits with status 1 if any check fails.
+Checks every table of the event tree (equal lengths within each table, every
+index branch in range), the run-level trees, and the physics consistency of
+the truth record described in docs/output_schema.md, then prints a short
+summary of the content.
+
+Checks that fail because of a defect with an open issue (KNOWN_DEFECTS) are
+reported as "KNOWN" with the issue number and do not change the exit status,
+unless --strict is given. Most of these defects only show up in some files
+(e.g. events without tracks, high granularity), so a passing known check says
+nothing about the issue; remove the entry when the issue is fixed. Exits with
+status 1 if any other check fails.
 
 Usage:
-    python3 util/validate_output.py OUTPUT.root [--tree Out_Tree]
+    python3 util/validate_output.py OUTPUT.root [--tree Out_Tree] [--strict]
 
 Requires uproot, awkward and numpy (all available in the LCG views).
 """
@@ -17,66 +25,132 @@ import argparse
 import json
 import sys
 from collections import Counter
+from dataclasses import dataclass, field
 
 import awkward as ak
 import numpy as np
 import uproot
 
-TABLES = ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau", "node")
+TRUTH_TABLES = ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau", "node")
+
+# Table name -> branch prefix and branches that are not columns of the table.
+# particle_to_node_* has one row per particle but nested contents; it is
+# checked separately.
+TABLE_EXCLUDE = {
+    "node": ("node_edge_",),
+    "particle": ("particle_to_node_",),
+    "cell": ("cell_to_cell_edge_", "cell_pflow_object_idx"),
+    "track": ("track_to_cell_edge_",),
+    "topo": ("topo_jet_", "topo_number_of_clusters"),
+    "pflow": ("pflow_jet_",),
+}
+# Jet tables: <prefix>_jet_{pt,eta,phi,m} and the constituent table they index.
+JETS = {"true": "particle", "topo": "topo", "pflow": "pflow"}
+
+# Check name -> open issue. These checks are expected to fail until the issue is fixed.
+KNOWN_DEFECTS = {
+    "cell_pflow_object_idx has one row per cell": "#37",
+    "supercluster_topos has one row per supercluster": "#26",
+    "supercluster_conv_track -> track_*": "#25",
+    "track_{x,y,z}_layer_* have one row per track": "#8",
+    "topo_* has one row per cell_topo_idx label": "#15",
+    "topo_jet_constituents_jetIndex has one row per topo_* row": "#15",
+}
 
 
 class Checker:
     def __init__(self) -> None:
         self.failures: list[str] = []
+        self.known: list[str] = []
         self.passed = 0
 
-    def check(self, condition: bool, message: str) -> None:
+    def check(self, condition: bool, message: str, name: str | None = None) -> None:
+        issue = KNOWN_DEFECTS.get(name or message)
         if condition:
             self.passed += 1
+        elif issue:
+            self.known.append(f"{message} ({issue})")
+            print(f"  KNOWN ({issue}): {message}")
         else:
             self.failures.append(message)
             print(f"  FAIL: {message}")
 
 
+@dataclass
+class Data:
+    """Everything the checks read; tests modify it in memory."""
+    path: str
+    tree: str
+    a: ak.Array
+    run_info: dict
+    materials: dict
+    volumes: dict
+    n_high_cells: ak.Array | None = None     # cells per event in High_Tree, if present
+    keys: list = field(default_factory=list)
+    companion_rows: dict = field(default_factory=dict)  # tables stored in the other tree (High_Tree -> Low_Tree)
+
+
+def load(path: str, tree: str | None = None) -> Data:
+    # Read local files directly. The default fsspec source can hang on basket
+    # reads in the LCG runtime even though opening the file succeeds.
+    f = uproot.open(path, handler=uproot.source.file.MultithreadedFileSource)
+    names = [k.split(";")[0] for k in f.keys()]
+    if tree is None:
+        tree = "Out_Tree" if "Out_Tree" in names else "Low_Tree"
+    t = f[tree]
+    run_level = {}
+    for name in ("RunInfo", "Materials", "Volumes"):
+        run_level[name] = f[name].arrays(library="np") if name in names else {}
+    n_high = None
+    if tree == "Low_Tree" and "High_Tree" in names and "cell_e" in f["High_Tree"].keys():
+        n_high = ak.num(f["High_Tree"]["cell_e"].array(library="ak"), axis=1)
+    companion = {}
+    if tree == "High_Tree" and "Low_Tree" in names:
+        # High_Tree cells point into the particle_* and conv_el_* tables of Low_Tree.
+        low = f["Low_Tree"]
+        for table, branch in (("particle", "particle_pdgid"), ("conv_el", "conv_el_q")):
+            if branch in low.keys():
+                companion[table] = ak.num(low[branch].array(library="ak"), axis=1)
+    return Data(path, tree, t.arrays(library="ak"), run_level["RunInfo"], run_level["Materials"], run_level["Volumes"],
+                n_high, list(t.keys()), companion)
+
+
 def table_branches(keys: list[str], table: str) -> list[str]:
-    branches = [k for k in keys if k.startswith(table + "_")]
-    if table == "particle":
-        # particle_* also matches no other table prefix.
-        return branches
+    exclude = TABLE_EXCLUDE.get(table, ())
+    branches = [k for k in keys if k.startswith(table + "_") and not k.startswith(exclude)]
+    if table == "track":
+        # track_{x,y,z}_layer_<i> are checked separately (#8).
+        branches = [k for k in branches if "_layer_" not in k]
+    if table == "topo":
+        branches = [k for k in branches if not k.startswith("topo_jet")]
     return branches
 
 
-def valid_index(index: ak.Array, target_length: ak.Array, allow_minus_one: bool = True) -> bool:
-    lower = -1 if allow_minus_one else 0
+def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
+    if len(index) == 0:
+        return True
     flat_ok = ak.all((index >= lower) & (index < target_length), axis=None)
-    return bool(flat_ok) if len(index) else True
+    return bool(flat_ok)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("file")
-    parser.add_argument("--tree", default="Out_Tree")
-    args = parser.parse_args()
-
+def run_checks(d: Data) -> Checker:
     c = Checker()
-    # Read local files directly. The default fsspec source can hang on basket
-    # reads in the LCG runtime even though opening the file succeeds.
-    f = uproot.open(args.file, handler=uproot.source.file.MultithreadedFileSource)
-    tree = f[args.tree]
-    keys = list(tree.keys())
-    a = tree.arrays(library="ak")
-    n_events = tree.num_entries
-    print(f"{args.file}: {n_events} events, {len(keys)} branches")
+    a, keys = d.a, d.keys
+    n_events = len(a)
+    print(f"{d.path} [{d.tree}]: {n_events} events, {len(keys)} branches")
 
     # ---- Run-level trees ----------------------------------------------------
     print("Run-level trees")
-    for name in ("RunInfo", "Materials", "Volumes"):
-        c.check(name in [k.split(";")[0] for k in f.keys()], f"tree {name} present")
-    run_info = f["RunInfo"].arrays(library="np")
+    for name, content in (("RunInfo", d.run_info), ("Materials", d.materials), ("Volumes", d.volumes)):
+        c.check(bool(content), f"tree {name} present")
+    run_info, materials, volumes = d.run_info, d.materials, d.volumes
+    if not (run_info and materials and volumes):
+        return c
     c.check(int(run_info["schema_version"][0]) == 2, "RunInfo.schema_version == 2")
     c.check(int(run_info["n_events_processed"][0]) == n_events, "RunInfo.n_events_processed equals the number of entries")
     c.check(len(str(run_info["geometry_fingerprint"][0])) == 32, "RunInfo.geometry_fingerprint is an MD5 hex digest")
-    c.check(str(run_info["cocoa_git_commit"][0]) != "unknown", "RunInfo.cocoa_git_commit known")
+    if str(run_info["cocoa_git_commit"][0]) == "unknown":
+        print("  note: RunInfo.cocoa_git_commit is 'unknown' (built outside a git checkout)")
     variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
     has_variation = all(k in run_info for k in variation_keys)
     c.check(has_variation, "RunInfo.geometry_variation_* present")
@@ -84,12 +158,13 @@ def main() -> int:
         variation_json = str(run_info["geometry_variation_json"][0])
         c.check(variation_json == "" or json.loads(variation_json).get("name") == str(run_info["geometry_variation_name"][0]),
                 "RunInfo.geometry_variation_json matches geometry_variation_name")
-    materials = f["Materials"].arrays(library="np")
-    volumes = f["Volumes"].arrays(library="np")
-    c.check(np.array_equal(materials["material_idx"], np.arange(len(materials["material_idx"]))), "Materials.material_idx is 0..N-1")
-    c.check(np.array_equal(volumes["volume_idx"], np.arange(len(volumes["volume_idx"]))), "Volumes.volume_idx is 0..N-1")
     n_materials = len(materials["material_idx"])
     n_volumes = len(volumes["volume_idx"])
+    c.check(np.array_equal(materials["material_idx"], np.arange(n_materials)), "Materials.material_idx is 0..N-1")
+    c.check(np.array_equal(volumes["volume_idx"], np.arange(n_volumes)), "Volumes.volume_idx is 0..N-1")
+    c.check(bool(np.all((volumes["material_idx"] >= 0) & (volumes["material_idx"] < n_materials))), "Volumes.material_idx -> Materials")
+    for column in ("density_g_cm3", "x0_mm", "lambda_mm"):
+        c.check(bool(np.all(np.isfinite(materials[column]) & (materials[column] > 0))), f"Materials.{column} finite and > 0")
     r_max = float(run_info["tracker_region_r_max_mm"][0])
     z_max = float(run_info["tracker_region_abs_z_max_mm"][0])
     print(f"  commit {run_info['cocoa_git_describe'][0]} (dirty={run_info['cocoa_git_dirty'][0]}), "
@@ -97,18 +172,26 @@ def main() -> int:
 
     # ---- Event-level and table structure --------------------------------------
     print("Structure")
-    c.check("event_id" in keys and "run_seed" in keys, "event_id and run_seed present")
-    if "event_id" in keys:
-        c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
+    if d.tree != "High_Tree":
+        c.check("event_id" in keys and "run_seed" in keys, "event_id and run_seed present")
+        if "event_id" in keys:
+            c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
+        if "run_seed" in keys:
+            c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == int(run_info["run_seed"][0]))), "run_seed equals RunInfo.run_seed in every event")
     removed = [k for k in keys if k.startswith(("primary_photon_", "nucl_int_")) or k in ("conv_el_primary_photon_idx", "conv_el_prod_x")]
     c.check(not removed, f"schema-1 branches removed (found: {removed[:3]})")
+
     length = {}
-    for table in TABLES:
+    tables = TRUTH_TABLES + ("cell", "track", "topo", "pflow", "supercluster") + tuple(f"{j}_jet" for j in JETS)
+    for table in tables:
         branches = table_branches(keys, table)
-        if table == "node":
-            branches = [b for b in branches if not b.startswith("node_edge_")]
+        if table.endswith("_jet"):
+            branches = [b for b in branches if b != f"{table}_constituents_jetIndex"]
+        if table == "supercluster":
+            branches = [b for b in branches if b != "supercluster_topos"]
         if not branches:
-            c.check(table == "node", f"table {table}_* present")
+            if table in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau") and d.tree != "High_Tree":
+                c.check(False, f"table {table}_* present")
             continue
         counts = {b: ak.to_numpy(ak.num(a[b], axis=1)) for b in branches}
         reference = next(iter(counts.values()))
@@ -116,48 +199,151 @@ def main() -> int:
         c.check(not mismatched, f"{table}_* branches have equal lengths (mismatch: {mismatched[:3]})")
         length[table] = ak.num(a[branches[0]], axis=1)
 
+    def rows(table):
+        if table in length:
+            return length[table]
+        return d.companion_rows.get(table, np.zeros(n_events, dtype=np.int64))
+
+    if "cell" in length:
+        if "cell_pflow_object_idx" in keys:
+            c.check(np.array_equal(ak.to_numpy(ak.num(a["cell_pflow_object_idx"], axis=1)), ak.to_numpy(length["cell"])),
+                    "cell_pflow_object_idx has one row per cell")
+        for nested in ("cell_parent_list", "cell_parent_energy"):
+            if nested in keys:
+                c.check(bool(ak.all(ak.num(a[nested], axis=2) == ak.num(a["cell_parent_list"], axis=2))),
+                        f"{nested} entries align with cell_parent_list")
+    if "track" in length:
+        layers = [k for k in keys if k.startswith("track_") and "_layer_" in k]
+        ok = all(np.array_equal(ak.to_numpy(ak.num(a[k], axis=1)), ak.to_numpy(length["track"])) for k in layers)
+        c.check(ok, "track_{x,y,z}_layer_* have one row per track", "track_{x,y,z}_layer_* have one row per track")
+    if "supercluster" in length and "supercluster_topos" in keys:
+        c.check(np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"])),
+                "supercluster_topos has one row per supercluster")
+    if "particle_to_node_idx" in keys and "particle" in length:
+        c.check(np.array_equal(ak.to_numpy(ak.num(a["particle_to_node_idx"], axis=1)), ak.to_numpy(length["particle"])),
+                "particle_to_node_idx has one row per particle")
+        c.check(bool(ak.all(ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2))),
+                "particle_to_node_weight entries align with particle_to_node_idx")
+    for jet, constituents in JETS.items():
+        branch = f"{jet}_jet_constituents_jetIndex"
+        if branch in keys and constituents in length:
+            c.check(np.array_equal(ak.to_numpy(ak.num(a[branch], axis=1)), ak.to_numpy(length[constituents])),
+                    f"{branch} has one row per {constituents}_* row")
+    for start, end in (("node_edge_start", "node_edge_end"), ("cell_to_cell_edge_start", "cell_to_cell_edge_end"),
+                       ("track_to_cell_edge_start", "track_to_cell_edge_end"),
+                       ("low_cell_to_high_cell_edge", "high_cell_to_low_cell_edge")):
+        if start in keys and end in keys:
+            c.check(np.array_equal(ak.to_numpy(ak.num(a[start], axis=1)), ak.to_numpy(ak.num(a[end], axis=1))),
+                    f"{start} and {end} have equal lengths")
+
     # ---- Links ------------------------------------------------------------------
     print("Links")
-    n_particle = length["particle"]
-    c.check(valid_index(a["particle_track_idx"], ak.num(a["track_pdgid"], axis=1)), "particle_track_idx -> track_*")
-    c.check(valid_index(a["particle_end_material_idx"], n_materials), "particle_end_material_idx -> Materials")
-    c.check(valid_index(a["particle_end_volume_idx"], n_volumes), "particle_end_volume_idx -> Volumes")
-    if "node" in length:
+    n_particle = rows("particle")
+    n_cell, n_track, n_topo = rows("cell"), rows("track"), rows("topo")
+    if "particle" in length:
+        if "particle_track_idx" in keys and "track" in length:
+            c.check(valid_index(a["particle_track_idx"], n_track), "particle_track_idx -> track_*")
+        c.check(valid_index(a["particle_end_material_idx"], n_materials), "particle_end_material_idx -> Materials")
+        c.check(valid_index(a["particle_end_volume_idx"], n_volumes), "particle_end_volume_idx -> Volumes")
+    if "node" in length and "particle" in length:
         c.check(valid_index(a["particle_truth_node_idx"], length["node"]), "particle_truth_node_idx -> node_*")
         c.check(valid_index(a["node_final_state_idx"], n_particle), "node_final_state_idx -> particle_*")
-        fs = a["node_final_state_idx"]
-        # Only linked nodes: an event can have nodes but an empty particle_* table
-        # (e.g. only neutrinos), so -1 must not be used as an index.
-        linked = fs >= 0
-        back = a["particle_truth_node_idx"][fs[linked]]
-        c.check(bool(ak.all(back == ak.local_index(fs)[linked])), "node_final_state_idx and particle_truth_node_idx are inverse")
-        pdg_match = a["node_pdg_id"][fs >= 0] == a["particle_pdgid"][fs[fs >= 0]]
-        c.check(bool(ak.all(pdg_match)), "linked node and particle have the same PDG ID")
+        if valid_index(a["particle_truth_node_idx"], length["node"]) and valid_index(a["node_final_state_idx"], n_particle):
+            fs = a["node_final_state_idx"]
+            # Only linked nodes: an event can have nodes but an empty particle_* table
+            # (e.g. only neutrinos), so -1 must not be used as an index.
+            linked = fs >= 0
+            back = a["particle_truth_node_idx"][fs[linked]]
+            tn = a["particle_truth_node_idx"]
+            forward = a["node_final_state_idx"][tn[tn >= 0]]
+            c.check(bool(ak.all(back == ak.local_index(fs)[linked])) and bool(ak.all(forward == ak.local_index(tn)[tn >= 0])),
+                    "node_final_state_idx and particle_truth_node_idx are inverse (both directions)")
+            pdg_match = a["node_pdg_id"][linked] == a["particle_pdgid"][fs[linked]]
+            c.check(bool(ak.all(pdg_match)), "linked node and particle have the same PDG ID")
+        for side in ("node_edge_start", "node_edge_end"):
+            c.check(valid_index(a[side], length["node"], 0), f"{side} -> node_*")
         edges = list(zip(ak.to_list(a["node_edge_start"]), ak.to_list(a["node_edge_end"])))
         duplicates = sum(len(s) - len(set(zip(s, e))) for s, e in edges)
         c.check(duplicates == 0, f"truth-graph edges unique ({duplicates} duplicates)")
+        self_edges = sum(sum(1 for x, y in zip(s, e) if x == y) for s, e in edges)
+        c.check(self_edges == 0, f"no truth-graph self-edges ({self_edges})")
 
     for vtx, out, legs in (("conv_vtx", "conv_el", True), ("nucl_vtx", "nucl_dau", False)):
+        if vtx not in length:
+            continue
         c.check(valid_index(a[f"{vtx}_in_particle_idx"], n_particle), f"{vtx}_in_particle_idx -> particle_*")
         c.check(valid_index(a[f"{vtx}_in_ancestor_idx"], n_particle), f"{vtx}_in_ancestor_idx -> particle_*")
-        c.check(valid_index(a[f"{vtx}_material_idx"], n_materials, False), f"{vtx}_material_idx -> Materials")
-        c.check(valid_index(a[f"{vtx}_volume_idx"], n_volumes, False), f"{vtx}_volume_idx -> Volumes")
-        c.check(valid_index(a[f"{out}_vtx_idx"], length[vtx], False), f"{out}_vtx_idx -> {vtx}_*")
+        c.check(valid_index(a[f"{vtx}_material_idx"], n_materials, 0), f"{vtx}_material_idx -> Materials")
+        c.check(valid_index(a[f"{vtx}_volume_idx"], n_volumes, 0), f"{vtx}_volume_idx -> Volumes")
+        c.check(valid_index(a[f"{out}_vtx_idx"], length[vtx], 0), f"{out}_vtx_idx -> {vtx}_*")
         primary = a[f"{vtx}_in_particle_idx"]
         is_primary = primary >= 0
-        c.check(bool(ak.all(a["particle_pdgid"][primary[is_primary]] == a[f"{vtx}_in_pdgid"][is_primary])),
-                f"{vtx}_in_pdgid equals the PDG ID of the linked primary")
-        c.check(bool(ak.all(a[f"{vtx}_in_ancestor_idx"][is_primary] == primary[is_primary])),
-                f"{vtx}_in_ancestor_idx of a primary is the primary itself")
+        if valid_index(primary, n_particle):
+            c.check(bool(ak.all(a["particle_pdgid"][primary[is_primary]] == a[f"{vtx}_in_pdgid"][is_primary])),
+                    f"{vtx}_in_pdgid equals the PDG ID of the linked primary")
+            c.check(bool(ak.all(a[f"{vtx}_in_ancestor_idx"][is_primary] == primary[is_primary])),
+                    f"{vtx}_in_ancestor_idx of a primary is the primary itself")
         if legs:
             for leg, sign in (("ep", 1), ("em", -1)):
                 idx = a[f"conv_vtx_{leg}_idx"]
-                c.check(valid_index(idx, length["conv_el"], False), f"conv_vtx_{leg}_idx -> conv_el_* (always set)")
-                c.check(bool(ak.all(a["conv_el_vtx_idx"][idx] == ak.local_index(idx))), f"conv_el_vtx_idx[conv_vtx_{leg}_idx] points back")
-                c.check(bool(ak.all(np.sign(a["conv_el_q"][idx]) == sign)), f"conv_vtx_{leg}_idx has charge {sign:+d}")
+                ok = valid_index(idx, length["conv_el"], 0)
+                c.check(ok, f"conv_vtx_{leg}_idx -> conv_el_* (always set)")
+                if ok:
+                    c.check(bool(ak.all(a["conv_el_vtx_idx"][idx] == ak.local_index(idx))), f"conv_el_vtx_idx[conv_vtx_{leg}_idx] points back")
+                    c.check(bool(ak.all(np.sign(a["conv_el_q"][idx]) == sign)), f"conv_vtx_{leg}_idx has charge {sign:+d}")
+            c.check(bool(ak.all(abs(a["conv_el_pdgid"]) == 11)) and bool(ak.all(a["conv_el_pdgid"] * a["conv_el_q"] == -11)),
+                    "conv_el_pdgid is ±11 and matches conv_el_q")
+
+    if "cell" in length:
+        c.check(valid_index(a["cell_parent_idx"], n_particle), "cell_parent_idx -> particle_*")
+        if "conv_el" in length or "conv_el" in d.companion_rows:
+            c.check(valid_index(a["cell_conv_el_idx"], rows("conv_el")), "cell_conv_el_idx -> conv_el_*")
+        c.check(valid_index(a["cell_parent_list"], n_particle, 0), "cell_parent_list -> particle_*")
+        c.check(valid_index(a["cell_layer"], 64, 0), "cell_layer >= 0")
+        if "topo" in length and d.tree != "High_Tree":
+            # cell_topo_idx is the 1-based topo-cluster label (topo row + 1).
+            c.check(valid_index(a["cell_topo_idx"], n_topo + 1, 1), "topo_* has one row per cell_topo_idx label")
+        if "pflow" in length and "cell_pflow_object_idx" in keys:
+            c.check(valid_index(a["cell_pflow_object_idx"], length["pflow"]), "cell_pflow_object_idx -> pflow_*")
+        for start, end, first, second in (("cell_to_cell_edge_start", "cell_to_cell_edge_end", n_cell, n_cell),
+                                          ("track_to_cell_edge_start", "track_to_cell_edge_end", n_track, n_cell)):
+            if start in keys:
+                c.check(valid_index(a[start], first, 0) and valid_index(a[end], second, 0), f"{start}/{end} in range")
+        if "low_cell_to_high_cell_edge" in keys:
+            c.check(valid_index(a["low_cell_to_high_cell_edge"], n_cell, 0), "low_cell_to_high_cell_edge -> cell_* of Low_Tree")
+            if d.n_high_cells is not None:
+                c.check(valid_index(a["high_cell_to_low_cell_edge"], d.n_high_cells, 0), "high_cell_to_low_cell_edge -> cell_* of High_Tree")
+    if "track" in length:
+        n_legs = rows("conv_el")
+        # Conversion-leg tracks (superclustering) have track_parent_idx = n_particle + conv_el row.
+        c.check(valid_index(a["track_parent_idx"], n_particle + n_legs, 0), "track_parent_idx -> particle_* (+ conv_el_* legs)")
+        if "pflow" in length and "track_pflow_object_idx" in keys:
+            c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
+    if "particle_to_node_idx" in keys and "cell" in length:
+        # Graph nodes are the cells followed by the tracks.
+        c.check(valid_index(a["particle_to_node_idx"], n_cell + n_track, 0), "particle_to_node_idx -> graph nodes (cells, then tracks)")
+        weights = a["particle_to_node_weight"]
+        c.check(bool(ak.all(weights >= 0)) and bool(ak.all(weights <= 1 + 1e-6)), "particle_to_node_weight in [0, 1]")
+    for jet, constituents in JETS.items():
+        branch = f"{jet}_jet_constituents_jetIndex"
+        if branch in keys and f"{jet}_jet" in length:
+            c.check(valid_index(a[branch], length[f"{jet}_jet"]), f"{branch} -> {jet}_jet_*")
+    if "supercluster" in length:
+        if "supercluster_topos" in keys and "topo" in length:
+            c.check(valid_index(a["supercluster_topos"], n_topo, 0), "supercluster_topos -> topo_* rows")
+        if "track" in length:
+            c.check(valid_index(a["supercluster_track"], n_track), "supercluster_track -> track_*")
+            c.check(valid_index(a["supercluster_conv_track"], n_track), "supercluster_conv_track -> track_*")
 
     # ---- Physics consistency ---------------------------------------------------
+    if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):
+        return c
     print("Physics consistency")
+    for column in ("particle_pt", "particle_phi", "particle_e"):
+        c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
+    c.check(bool(ak.all(abs(a["particle_phi"]) <= np.pi + 1e-6)), "particle_phi in [-pi, pi]")
+    for column in ("conv_el_px", "conv_el_py", "conv_el_pz", "conv_el_e", "nucl_dau_e"):
+        c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
     for vtx in ("conv_vtx", "nucl_vtx"):
         r = np.hypot(a[f"{vtx}_x"], a[f"{vtx}_y"])
         c.check(bool(ak.all((r <= r_max + 1e-3) & (abs(a[f"{vtx}_z"]) <= z_max + 1e-3))), f"{vtx} inside the tracker region")
@@ -166,34 +352,41 @@ def main() -> int:
     secondary = a["conv_vtx_in_particle_idx"] < 0
     e_min = float(run_info["truth_record_conversion_secondary_photon_e_min_mev"][0])
     c.check(bool(ak.all(a["conv_vtx_in_e"][secondary] >= e_min * (1 - 1e-6))), "secondary conversions above the recording threshold")
-    # Energy balance over all legs of a vertex. A pair conversion has two legs
-    # summing to the photon energy; a triplet conversion (γ e⁻ → e⁺ e⁻ e⁻) has a
-    # third leg, the recoil electron, and the total energies sum to E_γ + m_e
-    # because the target electron was at rest.
-    electron_mass = 0.51099895  # MeV
-    rel_max, n_triplet = 0.0, 0
-    for vtx_idx, e, e_in in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"]):
-        vtx_idx, e, e_in = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in)
-        if not len(e_in):
-            continue
-        n_legs = np.bincount(vtx_idx, minlength=len(e_in))
-        legs_e = np.bincount(vtx_idx, weights=e, minlength=len(e_in))
-        expected = e_in + np.maximum(n_legs - 2, 0) * electron_mass
-        rel_max = max(rel_max, float(np.max(abs(legs_e - expected) / e_in)))
-        n_triplet += int(np.sum(n_legs > 2))
-    c.check(rel_max < 1e-3, f"leg energies sum to the photon energy (+ m_e per extra leg; {n_triplet} vertices with extra legs; "
-                            f"max rel. diff {rel_max:.2e})")
+
+    leg_links_valid = valid_index(a["conv_el_vtx_idx"], length["conv_vtx"], 0)
+    if leg_links_valid:
+        # Energy balance over all legs of a vertex. A pair conversion has two legs
+        # summing to the photon energy; a triplet conversion (γ e⁻ → e⁺ e⁻ e⁻) has a
+        # third leg, the recoil electron, and the total energies sum to E_γ + m_e
+        # because the target electron was at rest.
+        electron_mass = 0.51099895  # MeV
+        rel_max, n_triplet, too_few = 0.0, 0, 0
+        for vtx_idx, e, e_in in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"]):
+            vtx_idx, e, e_in = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in)
+            if not len(e_in):
+                continue
+            n_legs = np.bincount(vtx_idx, minlength=len(e_in))
+            legs_e = np.bincount(vtx_idx, weights=e, minlength=len(e_in))
+            too_few += int(np.sum(n_legs < 2))
+            expected = e_in + np.maximum(n_legs - 2, 0) * electron_mass
+            rel_max = max(rel_max, float(np.max(abs(legs_e - expected) / e_in)))
+            n_triplet += int(np.sum(n_legs > 2))
+        c.check(too_few == 0, f"every conversion vertex has at least two legs ({too_few} with fewer)")
+        c.check(rel_max < 1e-3, f"leg energies sum to the photon energy (+ m_e per extra leg; {n_triplet} vertices with extra legs; "
+                                f"max rel. diff {rel_max:.2e})")
 
     # Primary photons that converted inside the tracker: particle_end_* is the vertex.
     p = a["conv_vtx_in_particle_idx"]
     prim = p >= 0
-    for axis in "xyz":
-        diff = ak.flatten(abs(a[f"particle_end_{axis}"][p[prim]] - a[f"conv_vtx_{axis}"][prim]))
-        c.check(bool(ak.all(diff < 1e-3)), f"particle_end_{axis} equals conv_vtx_{axis} for primary photons")
-    diff = ak.flatten(abs(a["particle_end_e"][p[prim]] - a["conv_vtx_in_e"][prim]))
-    c.check(bool(ak.all(diff < 1e-3)), "particle_end_e equals conv_vtx_in_e for primary photons")
+    if valid_index(p, n_particle):
+        for axis in "xyz":
+            diff = ak.flatten(abs(a[f"particle_end_{axis}"][p[prim]] - a[f"conv_vtx_{axis}"][prim]))
+            c.check(bool(ak.all(diff < 1e-3)), f"particle_end_{axis} equals conv_vtx_{axis} for primary photons")
+        diff = ak.flatten(abs(a["particle_end_e"][p[prim]] - a["conv_vtx_in_e"][prim]))
+        c.check(bool(ak.all(diff < 1e-3)), "particle_end_e equals conv_vtx_in_e for primary photons")
     converted = (a["particle_pdgid"] == 22) & (a["particle_end_process_type"] == 2) & (a["particle_end_process_subtype"] == 14) & (a["particle_end_in_tracker"] == 1)
-    c.check(int(ak.sum(converted)) == int(ak.sum(prim)), "every primary photon converting in the tracker has one conv_vtx row")
+    c.check(bool(np.array_equal(ak.to_numpy(ak.sum(converted, axis=1)), ak.to_numpy(ak.sum(prim, axis=1)))),
+            "every primary photon converting in the tracker has one conv_vtx row (per event)")
     photon = a["particle_pdgid"] == 22
     c.check(bool(ak.all(a["particle_end_e"][photon] <= a["particle_e"][photon] * (1 + 1e-6))), "photon energy at its end <= production energy")
     # particle_n_scatters_tracker counts scatters inside the tracker only. A photon that
@@ -201,36 +394,40 @@ def main() -> int:
     straight = photon & (a["particle_n_scatters_tracker"] == 0) & (a["particle_end_in_tracker"] == 1)
     c.check(bool(ak.all(abs(a["particle_end_e"][straight] - a["particle_e"][straight]) <= 1e-3 * a["particle_e"][straight])),
             "photons ending in the tracker without scatters keep their energy")
-    c.check(bool(ak.all(a["particle_x0_tracker"] >= 0)), "particle_x0_tracker >= 0")
+    for column in ("particle_x0_tracker", "particle_lambda_tracker", "particle_n_scatters_tracker"):
+        c.check(bool(ak.all(a[column] >= 0)), f"{column} >= 0")
 
     for out in ("conv_el", "nucl_dau"):
         reached = a[f"{out}_calo_reached"] == 1
+        c.check(bool(ak.all((a[f"{out}_calo_reached"] == 0) | reached)), f"{out}_calo_reached is 0 or 1")
         r = np.hypot(a[f"{out}_calo_x"][reached], a[f"{out}_calo_y"][reached])
         on_boundary = (abs(r - r_max) < 1e-2) | (abs(abs(a[f"{out}_calo_z"][reached]) - z_max) < 1e-2)
         c.check(bool(ak.all(on_boundary)), f"{out}_calo_* lies on the tracker-region boundary")
-        c.check(bool(ak.all(np.isnan(a[f"{out}_calo_e"][~reached]))), f"{out}_calo_e is NaN when not reached")
+        not_reached = all(bool(ak.all(np.isnan(a[f"{out}_calo_{q}"][~reached]))) for q in ("e", "x", "y", "z"))
+        c.check(not_reached, f"{out}_calo_e/x/y/z are NaN when not reached")
         c.check(bool(ak.all(a[f"{out}_calo_e"][reached] <= a[f"{out}_e"][reached] * (1 + 1e-6))), f"{out}_calo_e <= production energy")
         if "calorimeter_max_abs_eta" in run_info:
             # Leaving through the |eta| > max opening into the hall is not reaching the calorimeter.
             eta_max = float(run_info["calorimeter_max_abs_eta"][0])
             eta = np.arcsinh(a[f"{out}_calo_z"][reached] / r)
             c.check(bool(ak.all(abs(eta) <= eta_max + 1e-3)), f"{out}_calo_* lies within the calorimeter acceptance |eta| <= {eta_max:g}")
-    n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])
-    c.check(bool(ak.all(n_stored <= a["nucl_vtx_n_dau_total"])), "stored daughters <= nucl_vtx_n_dau_total")
+    if valid_index(a["nucl_dau_vtx_idx"], length["nucl_vtx"], 0):
+        n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])
+        c.check(bool(ak.all(n_stored <= a["nucl_vtx_n_dau_total"])), "stored daughters <= nucl_vtx_n_dau_total")
     c.check(bool(ak.all(a["nucl_vtx_n_dau_total"] >= 1)), "every nuclear vertex has at least one daughter")
+    c.check(bool(ak.all(a["nucl_vtx_n_dau_charged"] <= a["nucl_vtx_n_dau_total"])), "nucl_vtx_n_dau_charged <= nucl_vtx_n_dau_total")
 
-    # conv_vtx_ep_idx / conv_vtx_em_idx point to the most energetic leg of their charge.
-    links_ok = True
-    for vtx_idx, q, e, ep, em in zip(a["conv_el_vtx_idx"], a["conv_el_q"], a["conv_el_e"], a["conv_vtx_ep_idx"], a["conv_vtx_em_idx"]):
-        vtx_idx, q, e = ak.to_numpy(vtx_idx), ak.to_numpy(q), ak.to_numpy(e)
-        for v, (ip, im) in enumerate(zip(ak.to_numpy(ep), ak.to_numpy(em))):
-            for link, sign in ((ip, 1), (im, -1)):
-                legs = (vtx_idx == v) & (np.sign(q) == sign)
-                if link < 0 or not legs[link] or e[link] < e[legs].max():
-                    links_ok = False
-    c.check(links_ok, "conv_vtx_ep/em_idx point to the most energetic leg of each charge")
-    hadron_ekin_min = float(run_info["truth_record_nuclear_secondary_hadron_ekin_min_mev"][0])
-    del hadron_ekin_min  # kinetic energy is not stored; threshold checked in C++ only
+    if leg_links_valid and valid_index(a["conv_vtx_ep_idx"], length["conv_el"], 0) and valid_index(a["conv_vtx_em_idx"], length["conv_el"], 0):
+        # conv_vtx_ep_idx / conv_vtx_em_idx point to the most energetic leg of their charge.
+        links_ok = True
+        for vtx_idx, q, e, ep, em in zip(a["conv_el_vtx_idx"], a["conv_el_q"], a["conv_el_e"], a["conv_vtx_ep_idx"], a["conv_vtx_em_idx"]):
+            vtx_idx, q, e = ak.to_numpy(vtx_idx), ak.to_numpy(q), ak.to_numpy(e)
+            for v, (ip, im) in enumerate(zip(ak.to_numpy(ep), ak.to_numpy(em))):
+                for link, sign in ((ip, 1), (im, -1)):
+                    legs = (vtx_idx == v) & (np.sign(q) == sign)
+                    if not legs[link] or e[link] < e[legs].max():
+                        links_ok = False
+        c.check(links_ok, "conv_vtx_ep/em_idx point to the most energetic leg of each charge")
 
     # ---- Summary ---------------------------------------------------------------
     def total(branch):
@@ -245,9 +442,22 @@ def main() -> int:
     nprim = int(ak.sum(a["nucl_vtx_in_particle_idx"] >= 0))
     print(f"  nuclear interactions {total('nucl_vtx_x')} (primary hadrons {nprim}), daughters {total('nucl_dau_q')}")
     print(f"  legs reaching the calorimeter {int(ak.sum(a['conv_el_calo_reached']))} / {total('conv_el_q')}")
+    for table in ("cell", "track", "topo", "pflow", "supercluster"):
+        if table in length:
+            print(f"  {table}_* rows {int(ak.sum(length[table]))}")
+    return c
 
-    print(f"\n{c.passed} checks passed, {len(c.failures)} failed")
-    return 1 if c.failures else 0
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("file")
+    parser.add_argument("--tree", default=None, help="event tree (default: Out_Tree, or Low_Tree for high granularity)")
+    parser.add_argument("--strict", action="store_true", help="known defects (KNOWN_DEFECTS) also fail")
+    args = parser.parse_args()
+    c = run_checks(load(args.file, args.tree))
+    known = f", {len(c.known)} known defects ({', '.join(sorted({k.rsplit('(', 1)[1][:-1] for k in c.known}))})" if c.known else ""
+    print(f"\n{c.passed} checks passed, {len(c.failures)} failed{known}")
+    return 1 if c.failures or (args.strict and c.known) else 0
 
 
 if __name__ == "__main__":

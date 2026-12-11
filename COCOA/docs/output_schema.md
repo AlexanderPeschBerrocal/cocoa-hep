@@ -362,17 +362,44 @@ Mapping of the former photon branches:
 
 ## Validation tools
 
-- `util/validate_output.py FILE.root` checks a file against this document:
-  table lengths, every link, the run-level trees, and physics consistency of
-  the truth record (e.g. e⁺ + e⁻ energy equals the photon energy at the
-  conversion, the conversion point of a primary photon equals its
-  `particle_end_*`, calorimeter-face points lie on the tracker-region boundary).
-- `util/compare_outputs.py REFERENCE.root CANDIDATE.root` compares two files made
-  with the same configuration and seed, branch by branch. Against a schema-1
-  reference it also checks the former `primary_photon_*` and `conv_el_*` branches
-  against their schema-2 replacements, and that a cell with a schema-1
-  `cell_conv_el_idx` keeps it or now points to a secondary-photon leg. Expected
-  differences between schema 1 and 2 for the same seed: `conv_el_*`
-  (additional legs of secondary photons) and `cell_conv_el_idx` (cells that
-  were −1, or where a secondary-photon shower now outweighs the primary-photon
-  leg); pass them with `--ignore`.
+- `util/validate_output.py FILE.root [--tree TREE] [--strict]` checks a file
+  against this document:
+  - every table of the event tree (`particle`, `conv_*`, `nucl_*`, `node`,
+    `cell`, `track` incl. `track_{x,y,z}_layer_<i>`, `topo`, `pflow`,
+    `supercluster`, the jet tables) has equal lengths within the table, and
+    every index branch is in range: links between truth tables, `cell_*` →
+    `particle_*`/`conv_el_*`/`pflow_*`, `cell_topo_idx` (1-based topo label),
+    `track_parent_idx` (→ `particle_*`, plus conversion legs), graph edges,
+    `particle_to_node_idx` (graph nodes: cells, then tracks), jet constituents,
+    supercluster members, and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
+  - the run-level trees, and `run_seed` of every event against `RunInfo`;
+  - physics consistency of the truth record, e.g. leg energies sum to the
+    photon energy, the conversion point of a primary photon equals its
+    `particle_end_*`, calorimeter-face points lie on the tracker-region
+    boundary and within the calorimeter acceptance, finite kinematics.
+  
+  Checks that fail because of a defect with an open issue (`KNOWN_DEFECTS`) are
+  reported as `KNOWN (#issue)` and do not change the exit status unless
+  `--strict` is given. The default tree is `Out_Tree`, or `Low_Tree` for high
+  granularity; `--tree High_Tree` checks the high-granularity tree against the
+  tables of `Low_Tree`.
+- `util/compare_outputs.py REFERENCE.root CANDIDATE.root [--ignore NAME ...]`
+  compares two files made with the same configuration and seed (`--ignore`
+  names event-tree branches or `RunInfo` fields that are not compared):
+  - common branches event by event, including their type; a branch of the
+    reference missing in the candidate is a difference, a new branch is
+    reported;
+  - truth-graph edges per event as multisets, after checking the endpoints;
+  - `Materials` and `Volumes` completely, and `RunInfo` except for provenance
+    (host, times, paths, git commit, command line) and the output paths in the
+    configuration.
+  
+  Against a schema-1 reference it also checks the former `primary_photon_*`
+  and `conv_el_*` branches against their schema-2 replacements. It checks that
+  a cell with a schema-1 `cell_conv_el_idx` keeps it or now points to a
+  secondary-photon leg, and that a newly attributed cell points to a
+  secondary-photon leg. It compares edges as sets (schema 1 stored
+  duplicates) and skips events in which schema 1 linked a node outside the
+  particle table. The branches schema 2 changed or removed on purpose are
+  handled by this mapping; `--ignore` also skips the mapping check of an
+  ignored branch.

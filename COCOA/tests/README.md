@@ -9,6 +9,7 @@ python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
 python COCOA/tests/test_truth_record.py /path/to/build/COCOA
 python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_run_failures.py /path/to/build/COCOA
+python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -25,6 +26,17 @@ read-only or non-searchable directory, a directory as output path or a read-only
 or `pflow_configuration` tables in the working directory, and a ROOT write
 failure during the run (a file-size limit standing in for a full disk). A
 valid run must still exit with 0.
+
+The output-tools suite (about 30 seconds) simulates one small sample with
+every table (tracks, topo-clusters, particle flow, superclusters, jets,
+conversions, nuclear interactions, truth-graph edges). It requires
+`util/validate_output.py` to pass on it and to report each of 18 deliberate
+corruptions, applied in memory (out-of-range indices, dropped rows, NaN or
+out-of-range values, a wrong seed, a wrong leg PDG ID, `Volumes.material_idx`).
+It requires `util/compare_outputs.py` to find the file identical to itself, to
+report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
+invalid edge and a changed branch type, and to accept a new branch and a
+different host.
 
 The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
 from hand-written HepMC events through the detailed tracker without the

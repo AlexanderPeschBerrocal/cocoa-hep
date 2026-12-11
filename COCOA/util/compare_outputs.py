@@ -1,25 +1,40 @@
 #!/usr/bin/env python3
 """Compare two COCOA output files produced with the same configuration and seed.
 
-Regression check for code changes: branches present in both files must agree
-event by event (floats exactly, NaN == NaN). Truth-graph edges are compared as
-sets. If the reference file uses output schema version 1 (primary_photon_*
-branches) and the candidate uses version 2, the former photon branches are
-also compared with the corresponding particle_* columns, and the former
-conversion legs with the primary-photon legs of conv_el_*. Common branches that
-schema 2 changes on purpose (LEGACY_REMAPPED) are then checked only through
-this mapping, so that a correct schema-2 file compares as identical.
+Regression check for code changes:
+- Branches present in both event trees must agree event by event (floats
+  exactly, NaN == NaN) and have the same type. A branch of the reference that
+  is missing in the candidate is a difference; a branch that is new in the
+  candidate is reported.
+- Truth-graph edges are compared per event as multisets (duplicates count),
+  after checking that every endpoint is a valid node row. Against a schema-1
+  reference they are compared as sets, because schema 1 stored duplicates.
+- The run-level trees are compared: Materials and Volumes completely, RunInfo
+  except for provenance that differs by nature (PROVENANCE: host, times,
+  paths, git commit, command line). The configuration is compared without its
+  output paths. Fields new in the candidate are reported.
+- If the reference uses output schema version 1 (primary_photon_* branches)
+  and the candidate version 2, the former photon branches are compared with
+  the corresponding particle_* columns, and the former conversion legs with
+  the primary-photon legs of conv_el_*. Branches that schema 2 changes on
+  purpose (LEGACY_REMAPPED) are then checked only through this mapping, and
+  the branches schema 2 removed (LEGACY_REMOVED) are not reported as missing.
 
 Usage:
-    python3 util/compare_outputs.py REFERENCE.root CANDIDATE.root [--tree Out_Tree] [--ignore BRANCH ...]
+    python3 util/compare_outputs.py REFERENCE.root CANDIDATE.root [--tree Out_Tree] [--ignore NAME ...]
 
-Exits with status 1 if a compared quantity differs.
+--ignore names event-tree branches or RunInfo fields that are not compared.
+
+Exits with status 1 if a compared quantity differs, 2 for invalid input.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from collections import Counter
+from dataclasses import dataclass
 
 import awkward as ak
 import numpy as np
@@ -44,7 +59,7 @@ LEGACY_PHOTON_MAP = {
 
 # Common branches that schema 2 changes on purpose (docs/output_schema.md,
 # "Changes from schema version 1"). Against a schema-1 reference they are
-# checked by the mapping in main() instead of being compared raw.
+# checked by the mapping in compare() instead of being compared raw.
 LEGACY_REMAPPED = {
     # conv_el_* also holds secondary-photon legs; compared via the primary-photon legs.
     "conv_el_q", "conv_el_px", "conv_el_py", "conv_el_pz",
@@ -55,6 +70,33 @@ LEGACY_REMAPPED = {
     # Schema 1 computed the azimuth with atan(py/px) (fixed: atan2).
     "particle_isIso",
 }
+
+# Schema-1 branches that schema 2 removed (replaced as documented).
+def legacy_removed(branch: str) -> bool:
+    return branch.startswith(("primary_photon_", "nucl_int_")) or branch in (
+        "conv_el_primary_photon_idx", "conv_el_prod_x", "conv_el_prod_y", "conv_el_prod_z")
+
+# RunInfo fields that differ between two runs of the same configuration and seed.
+PROVENANCE = {"command_line", "config_path", "output_path", "macro_path", "start_time_utc", "end_time_utc", "host",
+              "cocoa_git_commit", "cocoa_git_describe", "cocoa_git_dirty"}
+# Configuration keys that only name output files.
+CONFIG_PATH_KEYS = ("Output_file_path", "Geometry_json_path", "Geometry_gdml_path")
+
+
+@dataclass
+class Output:
+    path: str
+    arrays: ak.Array
+    run_level: dict          # tree name -> {branch: numpy array}, empty if absent
+
+
+def load(path: str, tree: str) -> Output:
+    # Avoid the default asynchronous fsspec source for these local files.
+    f = uproot.open(path, handler=uproot.source.file.MultithreadedFileSource)
+    names = [k.split(";")[0] for k in f.keys()]
+    run_level = {name: f[name].arrays(library="np") for name in ("RunInfo", "Materials", "Volumes") if name in names}
+    t = f[tree]
+    return Output(path, t.arrays(library="ak"), run_level)
 
 
 def equal(x: ak.Array, y: ak.Array) -> bool:
@@ -75,20 +117,284 @@ def equal(x: ak.Array, y: ak.Array) -> bool:
     return bool(np.all(same))
 
 
-def edge_sets(arrays: ak.Array, via_node_idx: bool = False) -> list[set]:
-    """Per event, the set of (start, end) edges.
+def leaf_dtype(array: ak.Array) -> str:
+    return str(ak.flatten(array, axis=None).layout.dtype) if array.ndim > 1 else str(np.asarray(array).dtype)
+
+
+def edge_multisets(arrays: ak.Array, via_node_idx: bool = False) -> tuple[list[Counter], int]:
+    """Per event, the multiset of (start, end) edges, and the number of invalid endpoints.
 
     Schema 1 stored the endpoints as positions in the internal list of
     interesting particles, schema 2 stores node_* rows. With via_node_idx, the
     node rows are mapped through node_idx (the interesting-particle position of
-    each node row) into the schema-1 numbering.
+    each node row) into the schema-1 numbering. An endpoint outside the node
+    table (including -1) is counted as invalid and never mapped.
     """
     starts = ak.to_list(arrays["node_edge_start"])
     ends = ak.to_list(arrays["node_edge_end"])
-    if not via_node_idx:
-        return [set(zip(s, e)) for s, e in zip(starts, ends)]
-    node_idx = ak.to_list(arrays["node_idx"])
-    return [{(n[a], n[b]) for a, b in zip(s, e)} for s, e, n in zip(starts, ends, node_idx)]
+    n_nodes = ak.to_list(ak.num(arrays["node_pdg_id"], axis=1)) if "node_pdg_id" in arrays.fields else [None] * len(starts)
+    node_idx = ak.to_list(arrays["node_idx"]) if via_node_idx else None
+    result, invalid = [], 0
+    for i, (s, e) in enumerate(zip(starts, ends)):
+        edges = Counter()
+        # Unequal start/end lengths: the unmatched endpoints are invalid.
+        invalid += abs(len(s) - len(e))
+        for x, y in zip(s, e):
+            if n_nodes[i] is not None and not (0 <= x < n_nodes[i] and 0 <= y < n_nodes[i]):
+                invalid += 1
+                continue
+            edges[(node_idx[i][x], node_idx[i][y]) if via_node_idx else (x, y)] += 1
+        result.append(edges)
+    return result, invalid
+
+
+def normalized_config(text: str):
+    try:
+        config = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return text
+    for key in CONFIG_PATH_KEYS:
+        config.pop(key, None)
+    return config
+
+
+def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = frozenset()) -> None:
+    print("Run-level trees")
+    if not ref.run_level:
+        print("  reference has no run-level trees (schema 1): not compared")
+        return
+    for name in ("Materials", "Volumes"):
+        r, n = ref.run_level.get(name), new.run_level.get(name)
+        if r is None or n is None:
+            print(f"  {name} missing in the {'candidate' if n is None else 'reference'}")
+            failures.append(name)
+            continue
+        differing = [k for k in r if k not in n or r[k].dtype != n[k].dtype or len(r[k]) != len(n[k])
+                     or not np.array_equal(r[k], n[k])]
+        differing += [k for k in n if k not in r]
+        print(f"  {name}: {len(r[next(iter(r))]) if r else 0} rows, {'identical' if not differing else 'differs in ' + ', '.join(differing)}")
+        failures += [f"{name}.{k}" for k in differing]
+    r, n = ref.run_level.get("RunInfo"), new.run_level.get("RunInfo")
+    if r is None or n is None:
+        print(f"  RunInfo missing in the {'candidate' if n is None else 'reference'}")
+        failures.append("RunInfo")
+        return
+    differing, missing = [], []
+    for k in sorted(r):
+        if k in PROVENANCE or k in ignore:
+            continue
+        if k not in n:
+            missing.append(k)
+            continue
+        if r[k].dtype != n[k].dtype:
+            same = False
+        elif k == "config_json":
+            same = normalized_config(str(r[k][0])) == normalized_config(str(n[k][0]))
+        else:
+            same = np.array_equal(r[k], n[k])
+        if not same:
+            differing.append(k)
+    new_fields = sorted(set(n) - set(r))
+    print(f"  RunInfo: {len(set(r) - PROVENANCE - set(ignore))} fields compared (provenance{' and --ignore' if set(r) & set(ignore) else ''} skipped), "
+          f"{'identical' if not differing else 'differs in ' + ', '.join(differing)}")
+    if missing:
+        print(f"  RunInfo fields missing in the candidate: {', '.join(missing)}")
+    if new_fields:
+        print(f"  RunInfo fields new in the candidate: {', '.join(new_fields)}")
+    failures += [f"RunInfo.{k}" for k in differing + missing]
+
+
+def compare(ref: Output, new: Output, ignore: set) -> list[str]:
+    failures: list[str] = []
+    ref_keys, new_keys = set(ref.arrays.fields), set(new.arrays.fields)
+    r, n = ref.arrays, new.arrays
+
+    if len(r) != len(n):
+        print(f"Different number of events: {len(r)} vs {len(n)}")
+        return ["number of events"]
+
+    legacy = "primary_photon_particle_idx" in ref_keys and "particle_end_x" in new_keys
+
+    common = sorted((ref_keys & new_keys) - ignore)
+    edges = [k for k in common if k.startswith("node_edge_")]
+    # Schema 1 -> 2: branches whose rows or meaning changed on purpose are not
+    # compared raw. They are checked through the mapping below instead.
+    remapped = [k for k in common if legacy and k in LEGACY_REMAPPED]
+    compared = [k for k in common if k not in edges and k not in remapped]
+    differing, retyped = [], []
+    for k in compared:
+        if leaf_dtype(r[k]) != leaf_dtype(n[k]):
+            retyped.append(k)
+        elif not equal(r[k], n[k]):
+            differing.append(k)
+    print(f"{len(compared)} common branches compared, {len(compared) - len(differing) - len(retyped)} identical")
+    for k in differing:
+        print(f"  differs: {k}")
+    for k in retyped:
+        print(f"  type changed: {k} ({leaf_dtype(r[k])} -> {leaf_dtype(n[k])})")
+    failures += differing + retyped
+    if remapped:
+        print(f"{len(remapped)} branches changed by schema 2, checked below: {', '.join(remapped)}")
+
+    missing = sorted(k for k in ref_keys - new_keys - ignore if not (legacy and legacy_removed(k)))
+    added = sorted(new_keys - ref_keys - ignore)
+    if missing:
+        print(f"{len(missing)} branches of the reference missing in the candidate: {', '.join(missing[:12])}"
+              + (" ..." if len(missing) > 12 else ""))
+        failures += [f"missing: {k}" for k in missing]
+    if added:
+        print(f"{len(added)} branches new in the candidate: {', '.join(added[:12])}" + (" ..." if len(added) > 12 else ""))
+
+    if len(edges) == 2:
+        # Against a schema-1 reference, bring the candidate's node-row endpoints
+        # into the schema-1 numbering first (node_idx is compared raw above).
+        normalize = legacy and "node_idx" in n.fields
+        ref_edges, ref_invalid = edge_multisets(r)
+        new_edges, new_invalid = edge_multisets(n, via_node_idx=normalize)
+        if legacy:
+            # Schema 1 stored duplicate edges (docs/output_schema.md); compare as sets.
+            ref_edges = [set(e) for e in ref_edges]
+            new_edges = [set(e) for e in new_edges]
+        same_edges = ref_edges == new_edges and ref_invalid == 0 and new_invalid == 0
+        n_ref = int(ak.sum(ak.num(r["node_edge_start"])))
+        n_new = int(ak.sum(ak.num(n["node_edge_start"])))
+        numbering = ", candidate mapped through node_idx" if normalize else ""
+        print(f"truth-graph edges identical ({'as sets' if legacy else 'as multisets'}): {same_edges} ({n_ref} vs {n_new} stored edges{numbering}; "
+              f"invalid endpoints {ref_invalid} vs {new_invalid})")
+        if not same_edges:
+            failures.append("node_edge_*")
+
+    compare_run_level(ref, new, failures, ignore)
+
+    if legacy:
+        print("Schema 1 -> 2 mapping")
+
+        def usable(old_names, new_names):
+            """A mapping is checked unless one of its names is ignored. Missing columns are differences."""
+            if (set(old_names) | set(new_names)) & ignore:
+                return False
+            absent = [k for k in old_names if k not in ref_keys] + [k for k in new_names if k not in new_keys]
+            if absent:
+                print(f"  missing for the schema-1 mapping: {', '.join(absent)}")
+                failures.extend(f"missing: {k}" for k in absent if f"missing: {k}" not in failures)
+                return False
+            return True
+
+        idx = r["primary_photon_particle_idx"]
+        for old, column in LEGACY_PHOTON_MAP.items():
+            if not usable(["primary_photon_" + old], [column]):
+                continue
+            ok = equal(r["primary_photon_" + old], n[column][idx])
+            print(f"  primary_photon_{old} == {column}: {ok}")
+            if not ok:
+                failures.append(f"primary_photon_{old}")
+        if usable(["primary_photon_converted"], ["particle_end_process_type", "particle_end_process_subtype"]):
+            converted = (n["particle_end_process_type"][idx] == 2) & (n["particle_end_process_subtype"][idx] == 14)
+            ok = equal(r["primary_photon_converted"], ak.values_astype(converted, np.int32))
+            print(f"  primary_photon_converted == ended by conversion: {ok}")
+            if not ok:
+                failures.append("primary_photon_converted")
+
+        leg_columns = ["conv_vtx_in_particle_idx", "conv_el_vtx_idx"]
+        primary_leg = None
+        if not [k for k in leg_columns if k not in new_keys]:
+            primary_leg = n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
+        for c in ("q", "px", "py", "pz"):
+            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns):
+                continue
+            ok = equal(r["conv_el_" + c], n["conv_el_" + c][primary_leg])
+            print(f"  conv_el_{c} == primary-photon legs: {ok}")
+            if not ok:
+                failures.append(f"conv_el_{c} (legacy)")
+        if usable(["conv_el_primary_photon_idx"], leg_columns):
+            ok = equal(r["conv_el_primary_photon_idx"], n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg])
+            print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
+            if not ok:
+                failures.append("conv_el_primary_photon_idx (legacy)")
+        for c in "xyz":
+            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns):
+                continue
+            ok = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg])
+            print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok}")
+            if not ok:
+                failures.append(f"conv_el_prod_{c} (legacy)")
+
+        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore and primary_leg is not None:
+            # Schema-1 leg k is the k-th primary-photon leg in schema 2. The energy
+            # attributed to primary-photon legs is unchanged, so a cell that had a
+            # value keeps it unless the shower of a secondary-photon leg (absent in
+            # schema 1) deposits more in the cell. It can neither become -1 nor
+            # move to another primary-photon leg. A cell without a schema-1 value
+            # can only gain a secondary-photon leg.
+            leg_rows = ak.local_index(n["conv_el_vtx_idx"])[primary_leg]
+            ref_cell = r["cell_conv_el_idx"]
+            new_cell = n["cell_conv_el_idx"]
+            ok = bool(ak.all(ak.num(ref_cell) == ak.num(new_cell)))
+            n_had = kept = to_secondary = gained = gained_primary = 0
+            for is_primary, rows, rc, nc in zip(primary_leg, leg_rows, ref_cell, new_cell) if ok else ():
+                is_primary, rows, rc, nc = np.asarray(is_primary), np.asarray(rows), np.asarray(rc), np.asarray(nc)
+                had = rc >= 0
+                n_had += int(had.sum())
+                new_value = (~had) & (nc >= 0)
+                gained += int(new_value.sum())
+                if new_value.any():
+                    if nc[new_value].max() >= len(is_primary):
+                        ok = False
+                        continue
+                    gained_primary += int(is_primary[nc[new_value]].sum())
+                if not had.any():
+                    continue
+                if rc[had].max() >= len(rows) or (nc[had] < 0).any() or nc[had].max() >= len(is_primary):
+                    ok = False
+                    continue
+                same = nc[had] == rows[rc[had]]
+                secondary = ~is_primary[nc[had]]
+                kept += int(same.sum())
+                to_secondary += int(secondary.sum())
+                if not np.all(same | secondary):
+                    ok = False
+            ok = ok and gained_primary == 0
+            print(f"  cell_conv_el_idx consistent with schema 1: {ok} ({n_had} cells with a value: "
+                  f"{kept} unchanged, {to_secondary} now a secondary-photon leg; "
+                  f"{gained} cells newly attributed, {gained_primary} of them to a primary-photon leg)")
+            if not ok:
+                failures.append("cell_conv_el_idx (legacy)")
+
+        if "node_final_state_idx" in r.fields and "node_final_state_idx" in n.fields and "node_final_state_idx" not in ignore:
+            # Same nodes linked, each to a particle_* row of its own PDG ID. The
+            # row itself may differ where schema 1 relied on the tracking order.
+            # Schema 1 could store links outside the particle table when a
+            # generator particle had no Geant4 primary; its other links in that
+            # event are then shifted as well. Such events are skipped (counted).
+            ref_fs, new_fs = r["node_final_state_idx"], n["node_final_state_idx"]
+            ok = bool(ak.all(ak.num(ref_fs) == ak.num(new_fs)))
+            n_skipped = 0
+            n_moved = -1
+            if ok:
+                n_particles = ak.num(n["particle_pdgid"], axis=1)
+                broken = ak.any(ref_fs >= n_particles, axis=1)
+                n_skipped = int(ak.sum(broken))
+                ref_ok, new_ok = ref_fs[~broken], new_fs[~broken]
+                linked = new_ok >= 0
+                ok = (bool(ak.all((ref_ok >= 0) == linked))
+                      and bool(ak.all((new_fs >= -1) & (new_fs < n_particles)))
+                      and bool(ak.all(n["node_pdg_id"][~broken][linked] == n["particle_pdgid"][~broken][new_ok[linked]])))
+                n_moved = int(ak.sum((ref_ok != new_ok) & linked)) if ok else -1
+            print(f"  node_final_state_idx links the same nodes to particles of the same PDG ID: {ok} "
+                  f"({n_moved} links to another particle row; {n_skipped} events skipped because schema 1 "
+                  f"linked outside the particle table)")
+            if not ok:
+                failures.append("node_final_state_idx (legacy)")
+
+        if "particle_isIso" in r.fields and "particle_isIso" in n.fields and "particle_isIso" not in ignore:
+            # Intended change (atan2 fix); reported, not a failure.
+            ok = bool(ak.all(ak.num(r["particle_isIso"]) == ak.num(n["particle_isIso"])))
+            n_changed = int(ak.sum(r["particle_isIso"] != n["particle_isIso"])) if ok else -1
+            n_total = int(ak.sum(ak.num(n["particle_isIso"])))
+            print(f"  particle_isIso same rows: {ok} ({n_changed} of {n_total} values changed by the atan2 fix)")
+            if not ok:
+                failures.append("particle_isIso (legacy)")
+    return failures
 
 
 def main() -> int:
@@ -96,140 +402,15 @@ def main() -> int:
     parser.add_argument("reference")
     parser.add_argument("candidate")
     parser.add_argument("--tree", default="Out_Tree")
-    parser.add_argument("--ignore", nargs="*", default=[], help="branches not to compare")
+    parser.add_argument("--ignore", nargs="*", default=[],
+                        help="event-tree branches or RunInfo fields not to compare (also skips their legacy checks)")
     args = parser.parse_args()
 
-    # Avoid the default asynchronous fsspec source for these local files.
-    source = uproot.source.file.MultithreadedFileSource
-    ref_tree = uproot.open(args.reference, handler=source)[args.tree]
-    new_tree = uproot.open(args.candidate, handler=source)[args.tree]
-    ref = ref_tree.arrays(library="ak")
-    new = new_tree.arrays(library="ak")
-    failures = []
-
-    if ref_tree.num_entries != new_tree.num_entries:
-        print(f"Different number of events: {ref_tree.num_entries} vs {new_tree.num_entries}")
-        return 1
-
-    legacy = "primary_photon_particle_idx" in ref_tree.keys() and "particle_end_x" in new_tree.keys()
-
-    common = sorted(set(ref_tree.keys()) & set(new_tree.keys()) - set(args.ignore))
-    edges = [k for k in common if k.startswith("node_edge_")]
-    # Schema 1 -> 2: branches whose rows or meaning changed on purpose are not
-    # compared raw. They are checked through the mapping below instead.
-    remapped = [k for k in common if legacy and k in LEGACY_REMAPPED]
-    compared = [k for k in common if k not in edges and k not in remapped]
-    differing = [k for k in compared if not equal(ref[k], new[k])]
-    print(f"{len(compared)} common branches compared, {len(compared) - len(differing)} identical")
-    for k in differing:
-        print(f"  differs: {k}")
-    failures += differing
-    if remapped:
-        print(f"{len(remapped)} branches changed by schema 2, checked below: {', '.join(remapped)}")
-
-    if len(edges) == 2:
-        # Against a schema-1 reference, bring the candidate's node-row endpoints
-        # into the schema-1 numbering first (node_idx is compared raw above).
-        normalize = legacy and "node_idx" in new.fields
-        same_edges = edge_sets(ref) == edge_sets(new, via_node_idx=normalize)
-        n_ref = int(ak.sum(ak.num(ref["node_edge_start"])))
-        n_new = int(ak.sum(ak.num(new["node_edge_start"])))
-        numbering = ", candidate mapped through node_idx" if normalize else ""
-        print(f"truth-graph edge sets identical: {same_edges} ({n_ref} vs {n_new} stored edges{numbering})")
-        if not same_edges:
-            failures.append("node_edge_*")
-
-    only_ref = sorted(set(ref_tree.keys()) - set(new_tree.keys()))
-    only_new = sorted(set(new_tree.keys()) - set(ref_tree.keys()))
-    print(f"{len(only_ref)} branches only in the reference, {len(only_new)} only in the candidate")
-
-    if legacy:
-        print("Schema 1 -> 2 mapping")
-        idx = ref["primary_photon_particle_idx"]
-        for old, column in LEGACY_PHOTON_MAP.items():
-            ok = equal(ref["primary_photon_" + old], new[column][idx])
-            print(f"  primary_photon_{old} == {column}: {ok}")
-            if not ok:
-                failures.append(f"primary_photon_{old}")
-        converted = (new["particle_end_process_type"][idx] == 2) & (new["particle_end_process_subtype"][idx] == 14)
-        ok = equal(ref["primary_photon_converted"], ak.values_astype(converted, np.int32))
-        print(f"  primary_photon_converted == ended by conversion: {ok}")
-        if not ok:
-            failures.append("primary_photon_converted")
-
-        primary_leg = new["conv_vtx_in_particle_idx"][new["conv_el_vtx_idx"]] >= 0
-        for c in ("q", "px", "py", "pz"):
-            ok = equal(ref["conv_el_" + c], new["conv_el_" + c][primary_leg])
-            print(f"  conv_el_{c} == primary-photon legs: {ok}")
-            if not ok:
-                failures.append(f"conv_el_{c} (legacy)")
-        ok = equal(ref["conv_el_primary_photon_idx"],
-                   new["conv_vtx_in_particle_idx"][new["conv_el_vtx_idx"]][primary_leg])
-        print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
-        for c in "xyz":
-            ok_c = equal(ref[f"conv_el_prod_{c}"], new[f"conv_vtx_{c}"][new["conv_el_vtx_idx"]][primary_leg])
-            print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok_c}")
-            ok = ok and ok_c
-        if not ok:
-            failures.append("conversion vertex (legacy)")
-
-        if "cell_conv_el_idx" in ref.fields and "cell_conv_el_idx" in new.fields:
-            # Schema-1 leg k is the k-th primary-photon leg in schema 2. The energy
-            # attributed to primary-photon legs is unchanged, so a cell that had a
-            # value keeps it unless the shower of a secondary-photon leg (absent in
-            # schema 1) deposits more in the cell. It can neither become -1 nor
-            # move to another primary-photon leg.
-            leg_rows = ak.local_index(new["conv_el_vtx_idx"])[primary_leg]
-            ref_cell = ref["cell_conv_el_idx"]
-            new_cell = new["cell_conv_el_idx"]
-            ok = bool(ak.all(ak.num(ref_cell) == ak.num(new_cell)))
-            n_had = kept = to_secondary = gained = 0
-            for is_primary, rows, r, c in zip(primary_leg, leg_rows, ref_cell, new_cell) if ok else ():
-                is_primary, rows, r, c = np.asarray(is_primary), np.asarray(rows), np.asarray(r), np.asarray(c)
-                had = r >= 0
-                n_had += int(had.sum())
-                gained += int(((~had) & (c >= 0)).sum())
-                if not had.any():
-                    continue
-                if r[had].max() >= len(rows) or (c[had] < 0).any():
-                    ok = False
-                    continue
-                same = c[had] == rows[r[had]]
-                secondary = ~is_primary[c[had]]
-                kept += int(same.sum())
-                to_secondary += int(secondary.sum())
-                if not np.all(same | secondary):
-                    ok = False
-            print(f"  cell_conv_el_idx consistent with schema 1: {ok} ({n_had} cells with a value: "
-                  f"{kept} unchanged, {to_secondary} now a secondary-photon leg; "
-                  f"{gained} cells newly attributed)")
-            if not ok:
-                failures.append("cell_conv_el_idx (legacy)")
-
-        if "node_final_state_idx" in ref.fields and "node_final_state_idx" in new.fields:
-            # Same nodes linked, each to a particle_* row of its own PDG ID. The
-            # row itself may differ where schema 1 relied on the tracking order.
-            ref_fs, new_fs = ref["node_final_state_idx"], new["node_final_state_idx"]
-            ok = bool(ak.all(ak.num(ref_fs) == ak.num(new_fs)))
-            if ok:
-                linked = new_fs >= 0
-                ok = bool(ak.all((ref_fs >= 0) == linked)) and bool(
-                    ak.all(new["node_pdg_id"][linked] == new["particle_pdgid"][new_fs[linked]]))
-            n_moved = int(ak.sum(ref_fs != new_fs)) if ok else -1
-            print(f"  node_final_state_idx links the same nodes to particles of the same PDG ID: {ok} "
-                  f"({n_moved} links to a different row)")
-            if not ok:
-                failures.append("node_final_state_idx (legacy)")
-
-        if "particle_isIso" in ref.fields and "particle_isIso" in new.fields:
-            # Intended change (atan2 fix); reported, not a failure.
-            ok = bool(ak.all(ak.num(ref["particle_isIso"]) == ak.num(new["particle_isIso"])))
-            n_changed = int(ak.sum(ref["particle_isIso"] != new["particle_isIso"])) if ok else -1
-            n_total = int(ak.sum(ak.num(new["particle_isIso"])))
-            print(f"  particle_isIso same rows: {ok} ({n_changed} of {n_total} values changed by the atan2 fix)")
-            if not ok:
-                failures.append("particle_isIso (legacy)")
-
+    ref, new = load(args.reference, args.tree), load(args.candidate, args.tree)
+    if "primary_photon_particle_idx" in new.arrays.fields and "particle_end_x" in ref.arrays.fields:
+        print("The candidate uses output schema 1 and the reference schema 2: pass the schema-1 file as REFERENCE.")
+        return 2
+    failures = compare(ref, new, set(args.ignore))
     print("\nRESULT:", "identical" if not failures else f"{len(failures)} differences")
     return 1 if failures else 0
 

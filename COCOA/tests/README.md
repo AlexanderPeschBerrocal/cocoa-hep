@@ -1,5 +1,30 @@
 # HepMC conversion regressions
 
+## Geometry, output and viewer regressions
+
+With the same dependencies as the executable (plus uproot, awkward and numpy):
+
+```bash
+python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
+python COCOA/tests/test_gdml_viewers.py
+```
+
+The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
+directory. It checks B0–B4 and the no-services example, exact density scaling,
+geometry fingerprints and variation metadata, output-path overrides, beamspot
+smearing and repeatability, truth-output consistency, superclustering, high
+granularity, ttbar and photon+jet smoke runs, and rejection of invalid or
+overlapping variations. It uses reduced calorimeter segmentation and small
+samples; it does not establish calibrated detector response or validate track
+extrapolation. Each executable run has a 240-second timeout (1200 seconds
+for the ttbar and photon+jet runs).
+
+The viewer tests use only the Python standard library. They cover inline and
+named GDML frame transforms in both viewers, unresolved references, and safe
+embedding of GDML text in the standalone HTML.
+
+## Generator converter suite
+
 From the repository root, with COCOA's dependencies available:
 
 ```bash

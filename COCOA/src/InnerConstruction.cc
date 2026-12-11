@@ -505,17 +505,35 @@ G4Material* InnerConstruction::NistMaterial(const std::string& name)
 
 G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
 {
-    if (std::abs(scale - 1.0) < 1e-12)
+    if (scale == 1.0)
         return base;
-    // e.g. G4_C_x1p100 for G4_C with 110 % of its density.
-    char factor[32];
-    std::snprintf(factor, sizeof(factor), "%.4f", scale);
-    std::string tag(factor);
-    std::replace(tag.begin(), tag.end(), '.', 'p');
-    const std::string name = base->GetName() + "_x" + tag;
+    // The name is also the cache key, e.g. G4_C_x1p1000 for G4_C at 110 %.
+    // Four decimals keep names short and stable (they enter the geometry
+    // fingerprint and the Materials tree). A material of that name is reused
+    // only if its density matches; two scales that merely round alike (e.g.
+    // 1.10001 and 1.10002) get a full-precision name instead of silently
+    // sharing the first density.
+    const double density = base->GetDensity() * scale;
+    auto make_name = [&](const char* format) {
+        char factor[32];
+        std::snprintf(factor, sizeof(factor), format, scale);
+        std::string tag(factor);
+        std::replace(tag.begin(), tag.end(), '.', 'p');
+        return base->GetName() + "_x" + tag;
+    };
+    auto matches = [density](const G4Material* material) {
+        return std::abs(material->GetDensity() - density) <= 1e-9 * density;
+    };
+    std::string name = make_name("%.4f");
     if (auto* existing = G4Material::GetMaterial(name, false))
-        return existing;
-    return new G4Material(name, base->GetDensity() * scale, base, base->GetState(),
+    {
+        if (matches(existing))
+            return existing;
+        name = make_name("%.17g");
+        if (auto* precise = G4Material::GetMaterial(name, false))
+            return precise;
+    }
+    return new G4Material(name, density, base, base->GetState(),
                           base->GetTemperature(), base->GetPressure());
 }
 

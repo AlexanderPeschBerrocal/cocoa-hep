@@ -59,7 +59,9 @@ def main() -> int:
     args = parser.parse_args()
 
     c = Checker()
-    f = uproot.open(args.file)
+    # Read local files directly. The default fsspec source can hang on basket
+    # reads in the LCG runtime even though opening the file succeeds.
+    f = uproot.open(args.file, handler=uproot.source.file.MultithreadedFileSource)
     tree = f[args.tree]
     keys = list(tree.keys())
     a = tree.arrays(library="ak")

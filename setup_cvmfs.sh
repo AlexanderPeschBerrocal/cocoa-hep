@@ -5,11 +5,9 @@ source ${LCG_109_VIEW}/setup.sh
 
 # Keep the legacy variables used by COCOA's CMake files while letting the
 # LCG view provide the full, internally consistent runtime environment.
-export GCC_HOME=/cvmfs/sft.cern.ch/lcg/releases/LCG_109/gcc/14.3.0/x86_64-el9
-export PATH=${GCC_HOME}/bin:${PATH}
-export LD_LIBRARY_PATH=${GCC_HOME}/lib64:${GCC_HOME}/lib:${LD_LIBRARY_PATH}
-export CC=${GCC_HOME}/bin/gcc
-export CXX=${GCC_HOME}/bin/g++
+# The view sets CC/CXX and the matching compiler runtime. Keep that toolchain:
+# overriding it with GCC 14 mixes it with ROOT and dependencies built by GCC 13.
+export GCC_HOME=$(dirname "$(dirname "${CC}")")
 export ROOT_DIR=${ROOTSYS}/cmake
 export GEANT4_HOME=${LCG_109_VIEW}
 export GEANT4_DIR=${GEANT4_HOME}/lib64/cmake/Geant4

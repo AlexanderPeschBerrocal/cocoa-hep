@@ -11,10 +11,31 @@ import resource
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 import awkward as ak
 import numpy as np
 import uproot
+
+
+def check_endcap_silicon(gdml):
+    """Endcap silicon disks use the declared thicknesses: 150 um pixels, 320 um strips (#40)."""
+    root = ET.parse(gdml).getroot()
+    solids = {s.get("name"): s for s in root.find("solids")}
+    thickness = {"pixel": [], "strip": []}
+    for volume in root.find("structure").iter("volume"):
+        if not volume.get("name").startswith("Inner_Cone_Gap"):
+            continue
+        tube = solids[volume.find("solidref").get("ref")]
+        assert tube.tag == "tube" and tube.get("lunit") == "mm", volume.get("name")
+        # Strip disks start at r_inn_trkStr0 = 405 mm, pixel disks at <= 271 mm.
+        kind = "strip" if float(tube.get("rmin")) >= 405 else "pixel"
+        thickness[kind].append(float(tube.get("z")))  # GDML z is the full length
+    assert len(thickness["pixel"]) == 20 and len(thickness["strip"]) == 10, \
+        {kind: len(values) for kind, values in thickness.items()}
+    assert np.allclose(thickness["pixel"], 0.150, rtol=0, atol=1e-9), thickness["pixel"]
+    assert np.allclose(thickness["strip"], 0.320, rtol=0, atol=1e-9), thickness["strip"]
+    print("PASS endcap silicon: 20 pixel disks 150 um, 10 strip disks 320 um", flush=True)
 
 
 def main():
@@ -78,6 +99,7 @@ def main():
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
 
     nominal = run("nominal")
+    check_endcap_silicon(nominal / "events.geometry.gdml")
     variants = {}
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)

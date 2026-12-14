@@ -727,51 +727,51 @@ void InnerConstruction::EndCap_Inner()
 
     if ( config_obj.use_inner_detector ) {
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix0,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix0,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix0,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix0,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix1,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix1,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix1,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix1,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix2,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix2,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix2,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix2,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix3,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix3,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix3,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix3,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix4,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix4,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix4,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix4,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix5,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix5,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix5,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix5,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix6,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix6,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix6,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix6,Pix_VisAtt,-1);
 
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix7,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix7,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix7,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix7,Pix_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix8,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix8,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix8,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix8,Pix_VisAtt,-1);
 
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix9,Pix_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkPix9,Pix_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix9,Pix_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkPix2,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix9,Pix_VisAtt,-1);
 	
 	
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr0,Str_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr0,Str_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr0,Str_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr0,Str_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr1,Str_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr1,Str_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr1,Str_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr1,Str_VisAtt,-1);
 	
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr2,Str_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr2,Str_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr2,Str_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr2,Str_VisAtt,-1);
 
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr3,Str_VisAtt, 1);
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr3,Str_VisAtt,-1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr3,Str_VisAtt, 1);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr3,Str_VisAtt,-1);
 
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr4,Str_VisAtt, 1, true);
-	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,r_out_trkPix0-r_inn_trkPix0,pos_EndCap_trkStr4,Str_VisAtt,-1, true);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr4,Str_VisAtt, 1, true);
+	PixelTrk_EndCap(r_inn_trkStr0,r_out_trkStr3,thiknesStr,pos_EndCap_trkStr4,Str_VisAtt,-1, true);
 
     }
     

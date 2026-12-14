@@ -56,6 +56,7 @@ using namespace std;
 #include "G4PrimaryParticle.hh"
 #include "PrimaryParticleInformation.hh"
 #include "Truth_record_data.hh"
+#include "Track_profiler.hh"
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 TrackingAction::TrackingAction()
@@ -66,6 +67,7 @@ TrackingAction::TrackingAction()
 
 void TrackingAction::PreUserTrackingAction(const G4Track*aTrack) 
 {
+	TrackProfiler::BeginTrack(aTrack);
 	Full_trajectory_info_data &trajectories = Full_trajectory_info_data::GetInstance();
 	Truth_record_data &truth = Truth_record_data::GetInstance();
 	G4int ParentID = aTrack->GetParentID();
@@ -198,6 +200,7 @@ void TrackingAction::PreUserTrackingAction(const G4Track*aTrack)
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 void TrackingAction::PostUserTrackingAction(const G4Track* aTrack)
 {
+	TrackProfiler::EndTrack(aTrack);
 	if (!aTrack || aTrack->GetParentID() != 0)
 		return;
 

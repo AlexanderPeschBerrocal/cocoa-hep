@@ -24,6 +24,7 @@
 // ********************************************************************
 
 // #include "OutputRunAction.hh"
+#include "Track_profiler.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4ParticleTypes.hh"
 #include "G4SteppingManager.hh"
@@ -145,6 +146,8 @@ int *SteppingAction::CellIndex(const char* cellName, double XPos, double YPos, d
 
 void SteppingAction::UserSteppingAction(const G4Step *astep)
 {
+	TrackProfiler::SteppingTimer profile_timer;
+	TrackProfiler::Step(astep);
 	// Truth record: material traversed, interaction vertices, exits from the
 	// tracker region (docs/output_schema.md).
 	Truth_record_data::GetInstance().Step(astep);

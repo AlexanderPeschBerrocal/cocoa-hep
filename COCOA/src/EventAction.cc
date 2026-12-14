@@ -27,6 +27,7 @@
 /// \brief Implementation of the EventAction class
 //
 //
+#include "Track_profiler.hh"
 #include "OutputRunAction.hh"
 #include "G4Event.hh"
 #include "G4UnitsTable.hh"
@@ -61,6 +62,7 @@ EventAction::~EventAction()
 
 void EventAction::BeginOfEventAction(const G4Event *anEvent) //const G4Event* anEvent
 {
+	TrackProfiler::BeginEvent();
 	tracks_list_low.Clear();
 	cells_data_low.clear();
 	cells_data_high.clear();
@@ -97,6 +99,7 @@ void EventAction::BeginOfEventAction(const G4Event *anEvent) //const G4Event* an
 
 void EventAction::EndOfEventAction(const G4Event *evt)
 {
+	TrackProfiler::EndTransport();
 	(void)evt;
 
 	Config_reader_var &config_var = Config_reader_var::GetInstance();

@@ -27,6 +27,8 @@
 /// \file OutputRunAction.cc
 /// \brief Implementation of the OutputRunAction class
 
+#include "Track_profiler.hh"
+#include "G4ParticleTable.hh"
 #include "OutputRunAction.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4Electron.hh"
@@ -83,6 +85,31 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 
 	Run_metadata::BeginRun();
 	ChangeLooperParameters(G4Electron::Definition());
+	if (TrackProfiler::Enabled())
+	{
+		// Which transportation instance does each charged particle use, and
+		// which looper thresholds does it carry (issue #90)?
+		for (const char *name : {"e-", "e+", "mu-", "pi+", "pi-", "kaon+", "proton", "anti_proton"})
+		{
+			const G4ParticleDefinition *def = G4ParticleTable::GetParticleTable()->FindParticle(name);
+			if (def == nullptr) continue;
+			auto pair = findTransportation(def, false);
+			G4cout << "COCOA_PROFILE transport particle=" << name;
+			if (pair.first)
+				G4cout << " process=" << pair.first->GetProcessName() << " instance=" << (const void *)pair.first
+				       << " warning_mev=" << pair.first->GetThresholdWarningEnergy() / MeV
+				       << " important_mev=" << pair.first->GetThresholdImportantEnergy() / MeV
+				       << " trials=" << pair.first->GetThresholdTrials();
+			else if (pair.second)
+				G4cout << " process=" << pair.second->GetProcessName() << " instance=" << (const void *)pair.second
+				       << " warning_mev=" << pair.second->GetThresholdWarningEnergy() / MeV
+				       << " important_mev=" << pair.second->GetThresholdImportantEnergy() / MeV
+				       << " trials=" << pair.second->GetThresholdTrials();
+			else
+				G4cout << " process=none";
+			G4cout << G4endl;
+		}
+	}
 	// Get analysis manager
 	// auto analysisManager = G4AnalysisManager::Instance();
 	CSVReader &InitCSV = InitCSV.GetInstance();

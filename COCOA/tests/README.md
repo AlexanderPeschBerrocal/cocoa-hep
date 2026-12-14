@@ -10,6 +10,7 @@ python COCOA/tests/test_truth_record.py /path/to/build/COCOA
 python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_output_tools.py /path/to/build/COCOA
+python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -37,6 +38,15 @@ It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
 different host.
+
+The transport-limit suite (about 3 minutes) follows a 2 MeV electron produced
+at the origin without longitudinal momentum, which circles in the vacuum of the
+field volume and never reaches material. With the default
+`Max_charged_track_length_in_field_mm` (1 km) it must be killed after just over
+1 km and counted in `RunInfo`, while a 1 GeV pi+ in the same run is not
+affected. With the limit set to 0 the 100000-step limit must kill it instead,
+counted separately. A negative or non-numeric limit must stop the run with
+status 1.
 
 The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
 from hand-written HepMC events through the detailed tracker without the

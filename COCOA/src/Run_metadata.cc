@@ -2,6 +2,7 @@
 
 #include "CocoaVersion.hh" // generated at build time, see cmake/CocoaGitVersion.cmake
 #include "Config_reader_var.hh"
+#include "Track_limits.hh"
 #include "GeometryMaterialWriter.hh"
 #include "Truth_record_data.hh"
 
@@ -150,6 +151,7 @@ private:
 
 void Run_metadata::BeginRun()
 {
+    Track_limits::Get().Reset();
     g_start_time_utc = NowUtc();
 }
 
@@ -210,6 +212,12 @@ void Run_metadata::Write(int n_events_processed)
     float fiducial_eta_max = config.fiducial_cuts.eta_max;
     float fiducial_dr_cut = config.fiducial_cuts.dR_cut;
     float magnetic_field = config.fieldValue / tesla;
+    const Track_limits &limits = Track_limits::Get();
+    float max_charged_track_length_in_field = config.max_charged_track_length_in_field / mm;
+    Long64_t n_field_length_kills = limits.field_length_kills;
+    float field_length_kill_ekin = limits.field_length_kill_ekin;
+    Long64_t n_step_limit_kills = limits.step_limit_kills;
+    float step_limit_kill_ekin = limits.step_limit_kill_ekin;
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
     std::string geometry_variation_name = config.tracker_variation.name;
@@ -254,6 +262,11 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("fiducial_eta_max", &fiducial_eta_max, "fiducial_eta_max/F");
     run_info.Branch("fiducial_dr_cut", &fiducial_dr_cut, "fiducial_dr_cut/F");
     run_info.Branch("magnetic_field_tesla", &magnetic_field, "magnetic_field_tesla/F");
+    run_info.Branch("max_charged_track_length_in_field_mm", &max_charged_track_length_in_field, "max_charged_track_length_in_field_mm/F");
+    run_info.Branch("n_tracks_killed_field_length", &n_field_length_kills, "n_tracks_killed_field_length/L");
+    run_info.Branch("killed_field_length_ekin_mev", &field_length_kill_ekin, "killed_field_length_ekin_mev/F");
+    run_info.Branch("n_tracks_killed_step_limit", &n_step_limit_kills, "n_tracks_killed_step_limit/L");
+    run_info.Branch("killed_step_limit_ekin_mev", &step_limit_kill_ekin, "killed_step_limit_ekin_mev/F");
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
     run_info.Branch("geometry_variation_name", &geometry_variation_name);

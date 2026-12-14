@@ -3,8 +3,10 @@
 
 // Opt-in transport profiling (issue #90). Enabled by the environment variable
 // COCOA_PROFILE_TRACKS=<seconds>: every track that takes longer than <seconds>
-// of wall time (default 0.5) or more than 20000 steps, and every event, is
-// printed as a "COCOA_PROFILE" key=value line. No effect on the output file.
+// of wall time (default 0.5), takes more than 20000 steps or (if charged)
+// travels more than 5 m inside the field volume, every track killed by a
+// transport limit, and every event, is printed as a "COCOA_PROFILE" key=value
+// line. No effect on the output file.
 
 #include <chrono>
 #include <cmath>
@@ -122,7 +124,8 @@ inline void EndTrack(const G4Track *track) {
         e.slowest_s = elapsed;
         e.slowest_pdg = pdg;
     }
-    if (elapsed < Threshold() && t.steps <= 20000) return;
+    const bool long_charged = track->GetDefinition()->GetPDGCharge() != 0 && t.field_length > 5 * m;
+    if (elapsed < Threshold() && t.steps <= 20000 && !long_charged) return;
     ++e.slow_tracks;
     const G4VProcess *creator = track->GetCreatorProcess();
     const G4StepPoint *last = track->GetStep() ? track->GetStep()->GetPostStepPoint() : nullptr;
@@ -144,6 +147,26 @@ inline void EndTrack(const G4Track *track) {
            << " length_mm=" << track->GetTrackLength() / mm
            << " field_length_mm=" << t.field_length / mm
            << " time_s=" << elapsed << " stepping_action_s=" << t.stepping_s << G4endl;
+}
+
+// One line per track killed by a transport limit (reason: field_length or step_limit).
+inline void Kill(const G4Track *track, const char *reason, double field_length) {
+    if (!Enabled()) return;
+    const G4VProcess *creator = track->GetCreatorProcess();
+    const G4ThreeVector v = track->GetVertexPosition(), x = track->GetPosition();
+    G4cout << "COCOA_PROFILE kill event=" << EventID() << " reason=" << reason
+           << " track_id=" << track->GetTrackID() << " parent_id=" << track->GetParentID()
+           << " pdg=" << track->GetDefinition()->GetPDGEncoding()
+           << " creator=" << (creator ? creator->GetProcessName() : G4String("primary"))
+           << " ekin0_mev=" << track->GetVertexKineticEnergy() / MeV
+           << " ekin_mev=" << track->GetKineticEnergy() / MeV
+           << " pt_mev=" << track->GetMomentum().perp() / MeV
+           << " pz_mev=" << track->GetMomentum().z() / MeV
+           << " vtx_r_mm=" << v.perp() / mm << " vtx_z_mm=" << v.z() / mm
+           << " r_mm=" << x.perp() / mm << " z_mm=" << x.z() / mm
+           << " steps=" << track->GetCurrentStepNumber()
+           << " field_length_mm=" << field_length / mm
+           << " volume=" << (track->GetVolume() ? track->GetVolume()->GetName() : G4String("none")) << G4endl;
 }
 
 // Adds the lifetime of the object to the current track's stepping-action time.

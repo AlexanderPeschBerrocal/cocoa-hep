@@ -2,6 +2,7 @@
 #include "OutputRunAction.hh"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <limits>
 #include <map>
@@ -122,6 +123,20 @@ void TruthRecordGraph::add_to_vector(HepMC::GenParticle *to_add, std::vector<Hep
 	}
 }
 
+bool TruthRecordGraph::is_beam(const HepMC::GenParticle *particle)
+{
+	// Incoming beam particles: HepMC status 4, or a particle without parents.
+	// With Beams:allowVertexSpread Pythia gives the beams a production vertex
+	// at the smeared collision point, so "no production vertex" alone does not
+	// identify them (issue #57).
+	if (!particle)
+		return false;
+	if (particle->status() == 4)
+		return true;
+	const HepMC::GenVertex *vertex = particle->production_vertex();
+	return !vertex || vertex->particles_in_size() == 0;
+}
+
 bool TruthRecordGraph::is_parent_same(HepMC::GenParticle *particle)
 {
 
@@ -157,9 +172,11 @@ HepMC::GenParticle *TruthRecordGraph::find_next_level_parent(HepMC::GenParticle 
 			 parent = particle->production_vertex()->particles_begin(HepMC::parents);
 		 parent != particle->production_vertex()->particles_end(HepMC::parents); ++parent)
 	{
-		// Incoming beam particles may legitimately have no production vertex.
-		// They cannot supply a Geant4 origin; keep searching other parents.
-		if (!(*parent)->production_vertex())
+		// Incoming beam particles (status 4, with or without a production
+		// vertex) cannot supply a Geant4 origin; keep searching other parents.
+		// A parentless particle with a production vertex in a hand-written
+		// event can.
+		if (!(*parent)->production_vertex() || (*parent)->status() == 4)
 			continue;
 
 		float r = prod_radius(*parent);
@@ -240,7 +257,9 @@ void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::v
 			}
 		}
 
-		if (!((*parent)->production_vertex()))
+		// Beams are the roots of the graph, also when the beam spot gives them
+		// a production vertex.
+		if (is_beam(*parent))
 		{
 			add_to_vector(*parent, add_to);
 		}
@@ -382,94 +401,71 @@ void TruthRecordGraph::fill_truth_graph()
 		}
 	}
 
+	// Every interesting particle is a node, also without edges: every particle
+	// passed to Geant4 has one (issue #57). Node rows are therefore the
+	// positions in m_interesting_particles, and so are the edge indices.
 	for (size_t part_i = 0; part_i < n_particles; part_i++)
 	{
+		node_idx.push_back(part_i);
+		HepMC::GenParticle *particle = m_interesting_particles.at(part_i);
 
-		bool has_mothers_or_daughters = false;
+		// Position in m_final_state_particles (the generator index attached
+		// to the Geant4 primary). Turned into a particle_* row index by
+		// link_to_particles() once the event has been tracked.
+		int node_final_state_idx = -1;
 
-		std::vector<int>::iterator it = std::find(edge_start.begin(), edge_start.end(), part_i);
-		if (it != edge_start.end())
+		std::vector<HepMC::GenParticle *>::iterator find_it = std::find(m_final_state_particles.begin(), m_final_state_particles.end(), particle);
+		if (find_it != m_final_state_particles.end())
 		{
-			has_mothers_or_daughters = true;
+			node_final_state_idx = std::distance(m_final_state_particles.begin(), find_it);
 		}
-		it = std::find(edge_end.begin(), edge_end.end(), part_i);
-		if (it != edge_end.end())
+
+		node_pdg_id.push_back(particle->pdg_id());
+		node_phi.push_back(particle->momentum().phi());
+		// The schema writes NaN, not +-inf, along the beam axis.
+		const double eta = particle->momentum().perp() > 0 ? particle->momentum().eta()
+			: std::numeric_limits<double>::quiet_NaN();
+		node_eta.push_back(std::isfinite(eta) ? eta : std::numeric_limits<double>::quiet_NaN());
+		node_pt.push_back(particle->momentum().perp());
+		node_m.push_back(particle->momentum().m());
+		node_isfinal.push_back(particle->status());
+		final_idx.push_back(node_final_state_idx);
+
+		const float missing_position =
+			std::numeric_limits<float>::quiet_NaN();
+
+		const HepMC::GenVertex *production_vertex =
+			particle->production_vertex();
+		if (production_vertex)
 		{
-			has_mothers_or_daughters = true;
+			const HepMC::FourVector &position =
+				production_vertex->position();
+			node_prodx.push_back(position.x());
+			node_prody.push_back(position.y());
+			node_prodz.push_back(position.z());
+		}
+		else
+		{
+			node_prodx.push_back(missing_position);
+			node_prody.push_back(missing_position);
+			node_prodz.push_back(missing_position);
 		}
 
-		if (has_mothers_or_daughters)
+		const HepMC::GenVertex *decay_vertex = particle->end_vertex();
+		if (decay_vertex)
 		{
-
-			node_idx.push_back(part_i);
-			HepMC::GenParticle *particle = m_interesting_particles.at(part_i);
-
-			// Position in m_final_state_particles (the generator index attached
-			// to the Geant4 primary). Turned into a particle_* row index by
-			// link_to_particles() once the event has been tracked.
-			int node_final_state_idx = -1;
-
-			std::vector<HepMC::GenParticle *>::iterator find_it = std::find(m_final_state_particles.begin(), m_final_state_particles.end(), particle);
-			if (find_it != m_final_state_particles.end())
-			{
-				node_final_state_idx = std::distance(m_final_state_particles.begin(), find_it);
-			}
-
-			node_pdg_id.push_back(particle->pdg_id());
-			node_phi.push_back(particle->momentum().phi());
-			node_eta.push_back(particle->momentum().eta());
-			node_pt.push_back(particle->momentum().perp());
-			node_m.push_back(particle->momentum().m());
-			node_isfinal.push_back(particle->status());
-			final_idx.push_back(node_final_state_idx);
-
-			const float missing_position =
-				std::numeric_limits<float>::quiet_NaN();
-
-			const HepMC::GenVertex *production_vertex =
-				particle->production_vertex();
-			if (production_vertex)
-			{
-				const HepMC::FourVector &position =
-					production_vertex->position();
-				node_prodx.push_back(position.x());
-				node_prody.push_back(position.y());
-				node_prodz.push_back(position.z());
-			}
-			else
-			{
-				node_prodx.push_back(missing_position);
-				node_prody.push_back(missing_position);
-				node_prodz.push_back(missing_position);
-			}
-
-			const HepMC::GenVertex *decay_vertex = particle->end_vertex();
-			if (decay_vertex)
-			{
-				const HepMC::FourVector &position = decay_vertex->position();
-				node_decx.push_back(position.x());
-				node_decy.push_back(position.y());
-				node_decz.push_back(position.z());
-			}
-			else
-			{
-				node_decx.push_back(missing_position);
-				node_decy.push_back(missing_position);
-				node_decz.push_back(missing_position);
-			}
+			const HepMC::FourVector &position = decay_vertex->position();
+			node_decx.push_back(position.x());
+			node_decy.push_back(position.y());
+			node_decz.push_back(position.z());
+		}
+		else
+		{
+			node_decx.push_back(missing_position);
+			node_decy.push_back(missing_position);
+			node_decz.push_back(missing_position);
 		}
 	}
-
-	// Edges were built between positions in m_interesting_particles; express
-	// them as node_* rows. Only interesting particles with edges become nodes,
-	// so the two numberings differ as soon as one of them has no edge.
-	std::vector<int> node_row(n_particles, -1);
-	for (size_t row = 0; row < node_idx.size(); ++row)
-		node_row[node_idx[row]] = static_cast<int>(row);
-	for (int &index : edge_start)
-		index = node_row[index];
-	for (int &index : edge_end)
-		index = node_row[index];
 }
 
 void TruthRecordGraph::link_to_particles(const std::vector<int> &particle_generator_idx,

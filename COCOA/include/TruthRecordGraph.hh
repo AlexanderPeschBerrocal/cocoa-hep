@@ -41,6 +41,7 @@ public:
     bool isBottomHadron(int pdgid);
     void add_to_vector(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to);
     void add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to);
+    static bool is_beam(const HepMC::GenParticle *particle);
     bool is_parent_same(HepMC::GenParticle *particle);
     bool is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child);
     void clean_daugthers(   std::vector<HepMC::GenParticle *> &interesting_particles,

@@ -48,7 +48,8 @@ calorimeter-acceptance invariants).
 
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
 directory. It checks B0–B4 and the no-services example, exact density scaling,
-geometry fingerprints and variation metadata, output-path overrides, beamspot
+geometry fingerprints and variation metadata, endcap silicon thicknesses in the
+exported GDML (150 µm pixel, 320 µm strip disks), output-path overrides, beamspot
 smearing and repeatability, truth-output consistency, superclustering, high
 granularity, ttbar and photon+jet smoke runs, and rejection of invalid or
 overlapping variations. It uses reduced calorimeter segmentation and small

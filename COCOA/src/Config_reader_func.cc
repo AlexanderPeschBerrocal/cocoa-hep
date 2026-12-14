@@ -31,7 +31,7 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
               "Graph_construction", "TopoClustering", "Particle_flow", "Jet_parameters", "Fiducial_cuts",
               "Truth_record", "run_hadron_test", "run_piZero_test", "run_jets_test"}},
         {"Geometry_definition",
-         {"Inner_calorimeter_layer", "Layer_gap", "Magnetic_field", "Max_eta_of_barrel_region",
+         {"Inner_calorimeter_layer", "Layer_gap", "Magnetic_field", "Max_charged_track_length_in_field_mm", "Max_eta_of_barrel_region",
           "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
           "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
           "Detector_granularity", "High_Granularity_detector", "SamplingFraction_ECAL", "SamplingFraction_HCAL",
@@ -180,6 +180,16 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.r_inn_calo = configs["Geometry_definition"]["Inner_calorimeter_layer"].asDouble();
     config_var.Layer_gap = configs["Geometry_definition"]["Layer_gap"].asDouble();
     config_var.fieldValue = configs["Geometry_definition"]["Magnetic_field"].asDouble() * tesla;
+    {
+        // Charged tracks are killed after this path length inside the field
+        // volume (loopers, issue #90); 0 disables the limit. Default 1 km:
+        // in minimum bias, curling tracks that end physically stay below a
+        // few hundred metres, vacuum loopers reach ~90 km.
+        const Json::Value &limit = configs["Geometry_definition"]["Max_charged_track_length_in_field_mm"];
+        if ( !limit.isNull() && ( !limit.isNumeric() || limit.asDouble() < 0 ) )
+            ConfigFatal( path, "Geometry_definition.Max_charged_track_length_in_field_mm must be a number >= 0 (0 disables the limit)" );
+        config_var.max_charged_track_length_in_field = ( limit.isNull() ? 1.0e6 : limit.asDouble() ) * mm;
+    }
     config_var.max_eta_barrel = configs["Geometry_definition"]["Max_eta_of_barrel_region"].asDouble();
     config_var.max_eta_endcap = configs["Geometry_definition"]["Max_eta_of_endcap_region"].asDouble();
     config_var.max_phi = 2. * M_PI * rad;

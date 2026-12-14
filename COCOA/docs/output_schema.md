@@ -240,6 +240,9 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 | `truth_record_secondary_nuclear`, `truth_record_nuclear_secondary_hadron_ekin_min_mev`, `truth_record_nuclear_daughter_ekin_min_mev` | int, float, float | Effective nuclear-interaction recording settings. |
 | `fiducial_pt_min_gev`, `fiducial_e_min_gev`, `fiducial_eta_max`, `fiducial_dr_cut` | float | Effective generator-level fiducial cuts. |
 | `magnetic_field_tesla` | float | Solenoid field. |
+| `max_charged_track_length_in_field_mm` | float | `Geometry_definition.Max_charged_track_length_in_field_mm` (default 1000000, i.e. 1 km; 0 = no limit): a charged track is killed once its path inside the field volume exceeds this length. This stops low-momentum loopers, which otherwise circle for tens of kilometres in the vacuum of the tracker. Curling tracks that end physically (decay, capture, absorption) stay below a few hundred metres in minimum-bias events. |
+| `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, float | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill. |
+| `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, float | The same for the 100000-step limit, which applies to every track. |
 | `use_inner_detector`, `use_detailed_tracker_material` | int | Geometry switches. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
 | `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |

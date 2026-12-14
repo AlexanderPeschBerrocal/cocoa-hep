@@ -27,6 +27,7 @@ Config_reader_var::Config_reader_var()  :
     r_inn_calo = 1500;
     Layer_gap = 8;
     fieldValue = 0.0;
+    max_charged_track_length_in_field = 1.0e6;
     Material_ECAL = NULL;
     Material_HCAL = NULL;
 }

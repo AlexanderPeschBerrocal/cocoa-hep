@@ -126,6 +126,7 @@ public:
     long double r_inn_calo;
     long double Layer_gap;
     long double fieldValue;
+    double max_charged_track_length_in_field; // 0: no limit
     long double max_eta_barrel;
     long double max_eta_endcap;
     long double max_phi;

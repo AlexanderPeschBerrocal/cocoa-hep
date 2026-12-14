@@ -24,6 +24,8 @@
 // ********************************************************************
 
 // #include "OutputRunAction.hh"
+#include "Track_profiler.hh"
+#include "Track_limits.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4ParticleTypes.hh"
 #include "G4SteppingManager.hh"
@@ -145,15 +147,45 @@ int *SteppingAction::CellIndex(const char* cellName, double XPos, double YPos, d
 
 void SteppingAction::UserSteppingAction(const G4Step *astep)
 {
+	TrackProfiler::SteppingTimer profile_timer;
+	TrackProfiler::Step(astep);
 	// Truth record: material traversed, interaction vertices, exits from the
 	// tracker region (docs/output_schema.md).
 	Truth_record_data::GetInstance().Step(astep);
 
 	G4Track *aTrack = astep->GetTrack();
 	
-	// prevent infinite loops
-	if ( aTrack->GetCurrentStepNumber() > 1e5 )
+	// Bound the transport time of loopers (issue #90). Low-momentum charged
+	// particles can circle for tens of kilometres in the vacuum of the field
+	// volume. Kill a charged track once its path inside the field volume
+	// exceeds Max_charged_track_length_in_field_mm, and any track after
+	// Track_limits::kMaxSteps steps. Both are counted in RunInfo.
+	Track_limits &limits = Track_limits::Get();
+	if ( aTrack->GetCurrentStepNumber() == 1 )
+	    m_field_length = 0;
+	const G4VPhysicalVolume *pre_volume = astep->GetPreStepPoint()->GetPhysicalVolume();
+	if ( config_json_var.max_charged_track_length_in_field > 0 &&
+	     aTrack->GetDefinition()->GetPDGCharge() != 0 &&
+	     pre_volume && pre_volume->GetLogicalVolume()->GetFieldManager() )
+	{
+	    m_field_length += astep->GetStepLength();
+	    if ( m_field_length > config_json_var.max_charged_track_length_in_field &&
+	         aTrack->GetTrackStatus() != fStopAndKill )
+	    {
+		aTrack->SetTrackStatus( fStopAndKill );
+		++limits.field_length_kills;
+		limits.field_length_kill_ekin += aTrack->GetKineticEnergy() / MeV;
+		TrackProfiler::Kill( aTrack, "field_length", m_field_length );
+	    }
+	}
+	if ( aTrack->GetCurrentStepNumber() > Track_limits::kMaxSteps &&
+	     aTrack->GetTrackStatus() != fStopAndKill )
+	{
 	    aTrack->SetTrackStatus( fStopAndKill );
+	    ++limits.step_limit_kills;
+	    limits.step_limit_kill_ekin += aTrack->GetKineticEnergy() / MeV;
+	    TrackProfiler::Kill( aTrack, "step_limit", m_field_length );
+	}
 	
 	auto edep = astep->GetTotalEnergyDeposit();
 	Full_trajectory_info_data &trajectories = Full_trajectory_info_data::GetInstance();

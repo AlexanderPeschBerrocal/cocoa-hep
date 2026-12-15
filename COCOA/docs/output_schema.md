@@ -189,9 +189,11 @@ Used by `conv_el_*` and `nucl_dau_*`.
 ## `node_*`: generator truth graph
 
 Written when `Save_truth_particle_graph` is true; otherwise the branches are
-present but empty and `particle_truth_node_idx` is -1. One row per generator
+present but empty and `particle_truth_node_idx` is -1. The graph is built for
+events from the HepMC converter (Pythia8 or HepMC input); particle-gun events
+have no graph, so their `particle_*` rows have no node. One row per generator
 particle of interest: every particle passed to Geant4 (so every `particle_*` row
-has a node), the incoming beams as roots (HepMC status 4 or no parents, also
+of a HepMC event has a node), the incoming beams as roots (HepMC status 4 or no parents, also
 when the beam spot gives them a production vertex), and the ancestors that
 flew a non-zero distance, charm and bottom hadrons, and top quarks and W bosons.
 A node can have no edge, e.g. a particle without parents in a hand-written

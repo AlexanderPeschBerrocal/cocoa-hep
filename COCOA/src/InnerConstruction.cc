@@ -228,8 +228,8 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
     for (std::size_t layerIndex = 0; layerIndex < barrelLayers.size(); ++layerIndex) {
         const auto& layer = barrelLayers[layerIndex];
         const std::string suffix = std::to_string(layerIndex);
-        // Radial shift of this layer's carbon support, cooling pipes and the
-        // outer edge of its front-end boards (B2-type "displaced support").
+        // Radial shift of this layer's carbon support and cooling pipes
+        // (barrel_service_dr_mm); the front-end boards stay in place (#41).
         const auto shift = variation.barrel_service_dr.find(static_cast<int>(layerIndex));
         const G4double dr = shift == variation.barrel_service_dr.end() ? 0. : shift->second;
         const bool shifted = dr != 0.;

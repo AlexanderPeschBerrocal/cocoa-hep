@@ -112,6 +112,11 @@ void Full_trajectory_info_data::fill_var(){
         particle_x0_tracker.push_back(trajectory.fX0Tracker);
         particle_lambda_tracker.push_back(trajectory.fLambdaTracker);
         particle_n_scatters_tracker.push_back(trajectory.fNScattersTracker);
+        particle_calo_reached.push_back(trajectory.fCaloReached);
+        particle_calo_e.push_back(trajectory.fCaloEnergy);
+        particle_calo_x.push_back(trajectory.fCaloPosition.x());
+        particle_calo_y.push_back(trajectory.fCaloPosition.y());
+        particle_calo_z.push_back(trajectory.fCaloPosition.z());
 
         caloExtrapolEta.push_back(trajectory.caloExtrapolEta);
         caloExtrapolPhi.push_back(trajectory.caloExtrapolPhi);
@@ -142,13 +147,14 @@ void Full_trajectory_info_data::clear()
     for (auto *v : {&particle_pdgid, &particleisIso, &particle_g4_track_id, &particle_truth_node_idx,
                     &particle_end_process_type, &particle_end_process_subtype, &particle_end_in_tracker,
                     &particle_end_material_idx, &particle_end_volume_idx, &particle_n_scatters_tracker,
-                    &particle_to_track})
+                    &particle_calo_reached, &particle_to_track})
         v->clear();
     for (auto *v : {&particle_pt, &particle_eta, &particle_phi, &particle_e,
                     &particle_prod_x, &particle_prod_y, &particle_prod_z, &particle_q,
                     &particle_end_x, &particle_end_y, &particle_end_z, &particle_end_e,
                     &particle_end_px, &particle_end_py, &particle_end_pz,
                     &particle_track_length, &particle_x0_tracker, &particle_lambda_tracker,
+                    &particle_calo_e, &particle_calo_x, &particle_calo_y, &particle_calo_z,
                     &caloExtrapolEta, &caloExtrapolPhi, &idExtrapolEta, &idExtrapolPhi,
                     &particle_dep_energy})
         v->clear();
@@ -192,6 +198,11 @@ void Full_trajectory_info_data::set_tree_branches(TTree *outTree)
     outTree->Branch("particle_x0_tracker",          "vector<float>", &particle_x0_tracker);
     outTree->Branch("particle_lambda_tracker",      "vector<float>", &particle_lambda_tracker);
     outTree->Branch("particle_n_scatters_tracker",  "vector<int>",   &particle_n_scatters_tracker);
+    outTree->Branch("particle_calo_reached",        "vector<int>",   &particle_calo_reached);
+    outTree->Branch("particle_calo_e",              "vector<float>", &particle_calo_e);
+    outTree->Branch("particle_calo_x",              "vector<float>", &particle_calo_x);
+    outTree->Branch("particle_calo_y",              "vector<float>", &particle_calo_y);
+    outTree->Branch("particle_calo_z",              "vector<float>", &particle_calo_z);
 }
 
 void Full_trajectory_info_data::SetParticleDepEnergy( const std::vector<float> &_particle_dep_energies) {

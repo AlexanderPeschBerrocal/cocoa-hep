@@ -80,12 +80,14 @@ parents must be a node without edges. With `Save_truth_particle_graph` false
 the `node_*` branches must be empty, `particle_truth_node_idx` -1 and the
 `particle_*` rows unchanged.
 
-The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
+The truth-record suite (about 3 minutes) shoots 10 GeV photons, protons and electrons
 from hand-written HepMC events through the detailed tracker without the
 ID-support iron. It checks that conversion legs leaving through the
 |η| > `Max_eta_of_endcap_region` opening are not flagged as reaching the
 calorimeter while endcap legs are, that no nuclear vertex without daughters is
-recorded, and that `util/validate_output.py` passes (including the leg-link and
+recorded, that primary 10 GeV electrons inside the calorimeter acceptance reach
+it with 0 < `particle_calo_e` <= `particle_e` while those beyond it do not, and
+that `util/validate_output.py` passes (including the leg-link and
 calorimeter-acceptance invariants).
 
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch

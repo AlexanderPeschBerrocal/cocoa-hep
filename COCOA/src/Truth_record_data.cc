@@ -307,6 +307,7 @@ int Truth_record_data::BeginTrack(const G4Track *track)
     m_lambda = 0.0;
     m_n_scatters = 0;
     m_left_tracker = false;
+    m_calo_reached = 0;
 
     int ancestor = -1;
     if (parent_id == 0)
@@ -420,8 +421,19 @@ void Truth_record_data::Step(const G4Step *step)
 
     if (!leaves_tracker)
         return;
-    if (track->GetTrackID() == m_current_track_id)
+    if (track->GetTrackID() == m_current_track_id && !m_left_tracker)
+    {
+        // Same definition as the outgoing-particle calo_* columns: the first
+        // exit reaches the calorimeter front face only if it enters a cell
+        // (particle_calo_* for primaries, issue #118).
+        if (IsCalorimeterCell(post_pv))
+        {
+            m_calo_reached = 1;
+            m_calo_e = post->GetTotalEnergy();
+            m_calo_position = post->GetPosition();
+        }
         m_left_tracker = true;
+    }
 
     // Outgoing particles at their first exit from the tracker region. They
     // reach the calorimeter front face only if that step enters a calorimeter
@@ -479,6 +491,12 @@ void Truth_record_data::EndPrimaryTrack(const G4Track *track, FullTrajectoryInfo
         primary.fX0Tracker = m_x0;
         primary.fLambdaTracker = m_lambda;
         primary.fNScattersTracker = m_n_scatters;
+        primary.fCaloReached = m_calo_reached;
+        if (m_calo_reached)
+        {
+            primary.fCaloEnergy = m_calo_e;
+            primary.fCaloPosition = m_calo_position;
+        }
     }
 }
 

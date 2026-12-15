@@ -1,6 +1,7 @@
 #ifndef __FULL_TRAJECTORY_INFO_VAR_H__
 #define __FULL_TRAJECTORY_INFO_VAR_H__
 
+#include <limits>
 #include "vector"
 #include "G4Types.hh"
 #include "G4ThreeVector.hh"
@@ -36,6 +37,13 @@ struct FullTrajectoryInfo {
 	G4double fX0Tracker = 0.0;
 	G4double fLambdaTracker = 0.0;
 	G4int fNScattersTracker = 0;
+	// At the first exit from the tracker region, if that step enters a
+	// calorimeter cell (particle_calo_*, issue #118).
+	G4int fCaloReached = 0;
+	G4double fCaloEnergy = std::numeric_limits<double>::quiet_NaN();
+	G4ThreeVector fCaloPosition = G4ThreeVector(std::numeric_limits<double>::quiet_NaN(),
+	                                            std::numeric_limits<double>::quiet_NaN(),
+	                                            std::numeric_limits<double>::quiet_NaN());
 
 	float caloExtrapolMaxEkin = 0.f;
 	float caloExtrapolEta = 0.f;
@@ -111,6 +119,11 @@ private:
     std::vector<float> particle_x0_tracker;
     std::vector<float> particle_lambda_tracker;
     std::vector<int>   particle_n_scatters_tracker;
+    std::vector<int>   particle_calo_reached;
+    std::vector<float> particle_calo_e;
+    std::vector<float> particle_calo_x;
+    std::vector<float> particle_calo_y;
+    std::vector<float> particle_calo_z;
 
     std::vector<float> caloExtrapolEta;     // pseudorapidity of the same-pdgid daughter track of maximum kinetic energy in the calorimeter
     std::vector<float> caloExtrapolPhi;     // phi of the same-pdgid daughter track of maximum kinetic energy in the calorimeter

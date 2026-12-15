@@ -423,7 +423,8 @@ def run_checks(d: Data) -> Checker:
     for column in ("particle_x0_tracker", "particle_lambda_tracker", "particle_n_scatters_tracker"):
         c.check(bool(ak.all(a[column] >= 0)), f"{column} >= 0")
 
-    for out in ("conv_el", "nucl_dau"):
+    # particle_calo_* (primaries, #118) has the same definition; older files lack it.
+    for out in [o for o in ("particle", "conv_el", "nucl_dau") if f"{o}_calo_reached" in keys]:
         reached = a[f"{out}_calo_reached"] == 1
         c.check(bool(ak.all((a[f"{out}_calo_reached"] == 0) | reached)), f"{out}_calo_reached is 0 or 1")
         r = np.hypot(a[f"{out}_calo_x"][reached], a[f"{out}_calo_y"][reached])

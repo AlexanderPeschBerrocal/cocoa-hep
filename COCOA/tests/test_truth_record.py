@@ -9,6 +9,9 @@ Checks:
   acceptance are;
 - no nuclear vertex without daughters (inelastic steps that leave the hadron
   untouched are not recorded);
+- primary electrons inside the calorimeter acceptance reach it with
+  0 < particle_calo_e <= particle_e, those beyond |eta| > max_eta_endcap do not
+  (particle_calo_*, NaN when not reached);
 - util/validate_output.py passes, including its link and acceptance invariants.
 """
 
@@ -30,7 +33,7 @@ import uproot
 def write_hepmc(path, pdg, energy, windows, n_events, n_per_event, seed):
     """HepMC2 events with n_per_event particles from the origin, directions uniform in (phi, eta) windows."""
     rng = random.Random(seed)
-    mass = {22: 0.0, 2212: 938.272088}[pdg]
+    mass = {22: 0.0, 11: 0.51099895, 2212: 938.272088}[pdg]
     momentum = math.sqrt(energy * energy - mass * mass)
     with open(path, "w") as f:
         f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
@@ -122,6 +125,30 @@ def main():
     assert n_vertices >= 50, f"too few nuclear vertices ({n_vertices})"
     assert int(ak.sum(n_dau == 0)) == 0, "nuclear vertex without daughters recorded"
     print(f"PASS nuclear vertices: {n_vertices} vertices, none without daughters", flush=True)
+
+    # --- Primary electrons at the calorimeter face (particle_calo_*, #118) ----
+    electrons = output / "electrons.hmc"
+    # Barrel and endcap electrons inside the calorimeter reach, forward ones beyond it.
+    write_hepmc(electrons, 11, 10000.0, [(0.2, 0.4), (-0.4, -0.2), (2.0, 2.5), (3.1, 3.6), (-3.6, -3.1)], 60, 5, 13)
+    f = run("electrons", electrons, 60, 23)
+    a = f["Out_Tree"].arrays(["particle_pdgid", "particle_eta", "particle_e", "particle_calo_reached",
+                              "particle_calo_e", "particle_calo_x", "particle_calo_y", "particle_calo_z"])
+    electron = a["particle_pdgid"] == 11
+    inside = electron & (abs(a["particle_eta"]) < 2.6)
+    beyond = electron & (abs(a["particle_eta"]) > eta_max + 0.05)
+    n_inside, n_beyond = int(ak.sum(inside)), int(ak.sum(beyond))
+    assert n_inside >= 150 and n_beyond >= 100, (n_inside, n_beyond)
+    reached = a["particle_calo_reached"][inside] == 1
+    fraction = float(ak.mean(reached))
+    assert fraction > 0.95, f"only {fraction:.3f} of electrons inside the acceptance reach the calorimeter"
+    e, calo_e = a["particle_e"][inside][reached], a["particle_calo_e"][inside][reached]
+    assert ak.all((calo_e > 0) & (calo_e <= e * (1 + 1e-6))), "particle_calo_e outside (0, particle_e]"
+    ratio = ak.to_numpy(ak.flatten(calo_e / e))
+    assert 0.5 < np.median(ratio) < 1.0, np.median(ratio)
+    assert int(ak.sum(a["particle_calo_reached"][beyond])) == 0, "electrons beyond the calorimeter reach flagged as reaching it"
+    assert ak.all(np.isnan(a["particle_calo_e"][beyond])), "particle_calo_e not NaN for electrons that did not reach"
+    print(f"PASS particle_calo_*: {fraction:.3f} of {n_inside} electrons inside the acceptance reach the calorimeter "
+          f"(median calo_e/e {np.median(ratio):.3f}), 0 of {n_beyond} beyond |eta| = {eta_max}", flush=True)
 
 
 if __name__ == "__main__":

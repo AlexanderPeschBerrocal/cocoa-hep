@@ -31,6 +31,8 @@
 #define H02_STEPPING_ACTION_H
 
 #include "G4UserSteppingAction.hh"
+#include <string>
+#include <unordered_map>
 #include "TRandom.h"
 #include "Config_reader_var.hh"
 #include "Cells_data.hh"
@@ -58,7 +60,7 @@ public:
 		long double theta_min;
 		Geometry_definition geometry;
 		double m_field_length = 0; // current track's path inside the field volume
-		char* Name_creation(char *name, int low_layer, int high_layer);
+		std::unordered_map<std::string, int> m_geantino_layers; // geantino scan: LV name -> layer index
                     
 };
 

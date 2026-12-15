@@ -66,9 +66,22 @@ PrimaryGeneratorAction::PrimaryGeneratorAction()
 	fMessenger = new PrimaryGeneratorMessenger(this);
 }
 
+void PrimaryGeneratorAction::SetGeantinoEtaRange(G4double eta_min, G4double eta_max)
+{
+	fGeantinoEtaMin = eta_min;
+	fGeantinoEtaMax = eta_max;
+}
+
+void PrimaryGeneratorAction::SetGeantinoPhiRange(G4double phi_min, G4double phi_max)
+{
+	fGeantinoPhiMin = phi_min;
+	fGeantinoPhiMax = phi_max;
+}
+
 PrimaryGeneratorAction::~PrimaryGeneratorAction()
 {
 	delete fMessenger;
+	delete fParticleGun_;
 }
 
 void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
@@ -79,20 +92,20 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
 		//* particleGun
 		if (fCurrentGeneratorName == "particleGun")
 		{
+			// Geantino material scan (issue #49): one geantino from the origin,
+			// eta and phi uniform in the ranges set by /generator/geantino/eta
+			// and /generator/geantino/phi. The direction actually used is
+			// written as geantino_init_eta / geantino_init_phi.
 			Detector_analysis_var &det_ana_obj = Detector_analysis_var::GetInstance();
-			G4double Phi0 = 0; //phi_fr + (phi_to - phi_fr) * G4UniformRand();
-			G4double eta1 = det_ana_obj.get_eta();//runAction->eta_step; //a + (b - a) * G4UniformRand();
+			const G4double eta = fGeantinoEtaMin + (fGeantinoEtaMax - fGeantinoEtaMin) * G4UniformRand();
+			const G4double phi = fGeantinoPhiMin + (fGeantinoPhiMax - fGeantinoPhiMin) * G4UniformRand();
+			det_ana_obj.set_direction(eta, phi);
 
-			double PtPi_P = 15 * GeV; //(10 + 5 * G4UniformRand())  * GeV;
-			double pxPi_P_init = PtPi_P * cos(Phi0);
-			double pyPi_P_init = PtPi_P * sin(Phi0);
-			double pzPi_P_init = PtPi_P * sinh(eta1);
-
-			fParticleGun_ = nullptr;
-			fParticleGun_ = new G4ParticleGun(1);
-			auto particleDefinition1 = G4ParticleTable::GetParticleTable()->FindParticle("geantino"); //"pi0"geantino#chargedgeantino
-			fParticleGun_->SetParticleDefinition(particleDefinition1);
-			fParticleGun_->SetParticleMomentum(G4ThreeVector(pxPi_P_init, pyPi_P_init, pzPi_P_init));
+			if (!fParticleGun_->GetParticleDefinition())
+				fParticleGun_->SetParticleDefinition(G4ParticleTable::GetParticleTable()->FindParticle("geantino"));
+			fParticleGun_->SetParticlePosition(G4ThreeVector());
+			fParticleGun_->SetParticleMomentumDirection(G4ThreeVector(cos(phi), sin(phi), sinh(eta)).unit());
+			fParticleGun_->SetParticleEnergy(15 * GeV * cosh(eta)); // irrelevant for a geantino
 			fParticleGun_->GeneratePrimaryVertex(anEvent);
 		}
 		//* particleGun end

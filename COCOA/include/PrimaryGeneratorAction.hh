@@ -52,6 +52,14 @@ public:
   G4VPrimaryGenerator* GetGenerator() const;
   G4String GetGeneratorName() const;
 
+  // Direction ranges of the geantino scan (particleGun), uniform in eta and phi.
+  void SetGeantinoEtaRange(G4double eta_min, G4double eta_max);
+  void SetGeantinoPhiRange(G4double phi_min, G4double phi_max);
+  G4double GetGeantinoEtaMin() const { return fGeantinoEtaMin; }
+  G4double GetGeantinoEtaMax() const { return fGeantinoEtaMax; }
+  G4double GetGeantinoPhiMin() const { return fGeantinoPhiMin; }
+  G4double GetGeantinoPhiMax() const { return fGeantinoPhiMax; }
+
 private:
   G4VPrimaryGenerator* fParticleGun;
   G4VPrimaryGenerator* fPythiaGen;
@@ -63,6 +71,11 @@ private:
   std::map<G4String, G4VPrimaryGenerator*> fGentypeMap;
 
   PrimaryGeneratorMessenger* fMessenger;
+
+  G4double fGeantinoEtaMin = -3.0;
+  G4double fGeantinoEtaMax = 3.0;
+  G4double fGeantinoPhiMin = 0.0;
+  G4double fGeantinoPhiMax = 2.0 * M_PI;
 
 };
 

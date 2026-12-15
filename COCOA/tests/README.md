@@ -12,6 +12,7 @@ python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
 python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
+python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -48,6 +49,14 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The geantino-scan suite (about 2 minutes, needs PyROOT) runs both shipped
+scan configs with 300 geantinos at random eta and phi. Each scan config must
+build the same geometry (`RunInfo.geometry_fingerprint`) as its physics config,
+the directions must cover the requested ranges, and X0 and lambda per scan layer
+must agree with an independent TGeo ray trace through the exported GDML along
+the recorded direction (a label shifted by 0.001 in eta fails this). Invalid
+`/generator/geantino/eta|phi` ranges must stop the run with status 1.
 
 The truth-graph suite (about 2 minutes) writes p p -> pi+ pi0 K0S with
 pi0 -> gamma gamma and a displaced K0S -> pi+ pi- twice: with the beams as

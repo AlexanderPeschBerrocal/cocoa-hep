@@ -45,18 +45,35 @@
 #include <math.h>
 #include <string>
 #include <algorithm>
+#include <unordered_map>
 
-char* SteppingAction::Name_creation(char *name, int low_layer, int high_layer)
-{
-	name[4] = (low_layer+49);
-	name[6] = (high_layer+49);
-	return name;
-}
 SteppingAction::SteppingAction(Geometry_definition Geometry) : G4UserSteppingAction()
 {
 
 	geometry = Geometry;
 	theta_min = 2 * atan(exp(-1 * config_json_var.max_eta_barrel));
+
+	// Calorimeter layer volumes of the geantino scan -> index in the per-layer
+	// X0/lambda vectors (ECAL from 1, one slot for the iron gap, then HCAL),
+	// built once instead of composing the names on every step (issue #49).
+	int layer_index = 0;
+	for (const char *system : {"ECAL", "HCAL"})
+	{
+		const auto &pixels = std::string(system) == "ECAL" ? geometry.number_of_pixels_ECAL : geometry.number_of_pixels_HCAL;
+		for (size_t low = 0; low < pixels.size(); ++low)
+			for (size_t high = 0; high < pixels.at(low).size(); ++high)
+			{
+				for (const char *suffix : {"_forward_LV", "_back_LV", "_Endcap_forward_LV", "_Endcap_back_LV"})
+				{
+					std::string name = std::string(system) + "N_N" + suffix;
+					name[4] = (char)(low + 49);
+					name[6] = (char)(high + 49);
+					m_geantino_layers.emplace(name, layer_index + 1);
+				}
+				++layer_index;
+			}
+		++layer_index; // the iron gap follows the ECAL
+	}
 	cone_min_length_flatten = geometry.layer_inn_radius_flatten;
 	cone_max_length_flatten = geometry.layer_out_radius_flatten;
 	int nLow_Layers = geometry.layer_out_radius_flatten.size();
@@ -257,56 +274,21 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	G4ParticleDefinition* particle0 = aTrack->GetDefinition();
 	if (particle0 == G4Geantino::Geantino()&&lvol->GetName()!="EXP_HALL_LV")//G4ChargedGeantino::ChargedGeantino()
 	{
+		// X0 and lambda per layer of the material scan. Index 0: every volume
+		// that is neither a calorimeter layer nor an iron gap (tracker, services,
+		// supports); then the ECAL layers, the iron gap and the HCAL layers.
 		Detector_analysis_var &det_ana_obj = Detector_analysis_var::GetInstance();
-		G4double int_l  = lvol->GetMaterial()->GetNuclearInterLength();//GetNuclearInterLength()/cm;
-		G4double rad_l  = lvol->GetMaterial()->GetRadlen();//GetNuclearInterLength()/cm;
-		G4double step_l = astep->GetStepLength();
-		int lay_count = 0;
-		bool if_track = true;
-		int num_ecal_layers = geometry.number_of_pixels_ECAL.size();
-		for (int iecal_low = 0; iecal_low < num_ecal_layers; iecal_low++)
-		{
-			int num_sub_ecal_layrs = geometry.number_of_pixels_ECAL.at(iecal_low).size();
-			for (int iecal_high = 0; iecal_high < num_sub_ecal_layrs; iecal_high++)
-			{
-				if (lvol->GetName()==Name_creation(strdup("ECALN_N_forward_LV"),iecal_low,iecal_high)||
- 				lvol->GetName()==Name_creation(strdup("ECALN_N_back_LV"),iecal_low,iecal_high)||
-				lvol->GetName()==Name_creation(strdup("ECALN_N_Endcap_forward_LV"),iecal_low,iecal_high)||
-				lvol->GetName()==Name_creation(strdup("ECALN_N_Endcap_back_LV"),iecal_low,iecal_high))
-				{
-					det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l,lay_count + 1);
-					if_track = false;
-				}
-				lay_count++;
-			}
-		}
-		lay_count++;
-		int num_hcal_layers = geometry.number_of_pixels_HCAL.size();
-		for (int ihcal_low = 0; ihcal_low < num_hcal_layers; ihcal_low++)
-		{
-			int num_sub_hcal_layers = geometry.number_of_pixels_HCAL.at(ihcal_low).size();
-			for (int ihcal_high = 0; ihcal_high < num_sub_hcal_layers; ihcal_high++)
-			{
-				if (lvol->GetName()==Name_creation(strdup("HCALN_N_forward_LV"),ihcal_low,ihcal_high)||
-				lvol->GetName()==Name_creation(strdup("HCALN_N_back_LV"),ihcal_low,ihcal_high)||
-				lvol->GetName()==Name_creation(strdup("HCALN_N_Endcap_forward_LV"),ihcal_low,ihcal_high)||
-				lvol->GetName()==Name_creation(strdup("HCALN_N_Endcap_back_LV"),ihcal_low,ihcal_high))
-				{
-					det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l,lay_count + 1);
-					if_track = false;
-				}
-				lay_count++;
-			}
-		}
-		if (lvol->GetName().substr(3, 7) == "ironGap" )
-		{
-			lay_count = num_ecal_layers;
-			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l,lay_count + 1);
-		}
-		else if (if_track)
-		{
-			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l,0);
-		}
+		const G4double int_l  = lvol->GetMaterial()->GetNuclearInterLength();
+		const G4double rad_l  = lvol->GetMaterial()->GetRadlen();
+		const G4double step_l = astep->GetStepLength();
+		const G4String &name = lvol->GetName();
+		const auto layer = m_geantino_layers.find(name);
+		if (layer != m_geantino_layers.end())
+			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, layer->second);
+		else if (name.size() >= 10 && name.compare(3, 7, "ironGap") == 0)
+			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, (int)geometry.number_of_pixels_ECAL.size() + 1);
+		else
+			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, 0);
 	}
 
 	//* Geantino end

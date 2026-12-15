@@ -28,6 +28,13 @@
 #include "G4UIcmdWithAString.hh"
 #include "G4UIcmdWithoutParameter.hh"
 #include "G4UIcommand.hh"
+#include "G4UImanager.hh"
+#include "G4UIcommandStatus.hh"
+#include <cmath>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <algorithm>
 #include "G4UIdirectory.hh"
 #include "G4UIparameter.hh"
 #include "PrimaryGeneratorMessenger.hh"
@@ -52,11 +59,35 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger
   fSelect-> SetParameterName("generator_type", false, false);
   fSelect-> SetCandidates("particleGun pythia8 hepmcAscii");
   fSelect-> SetDefaultValue("particleGun");
+
+  // Geantino material scan (particleGun): uniform eta and phi ranges (issue #49).
+  fGeantinoDir = new G4UIdirectory("/generator/geantino/");
+  fGeantinoDir->SetGuidance("Direction ranges of the geantino material scan (particleGun)");
+  auto range_command = [this](const char* path, const char* guidance, const char* low, const char* high,
+                              double low_default, double high_default) {
+    auto* command = new G4UIcommand(path, this);
+    command->SetGuidance(guidance);
+    for (auto [name, value] : {std::pair<const char*, double>{low, low_default}, {high, high_default}}) {
+      auto* parameter = new G4UIparameter(name, 'd', false);
+      parameter->SetDefaultValue(value);
+      command->SetParameter(parameter);
+    }
+    return command;
+  };
+  fGeantinoEta = range_command("/generator/geantino/eta",
+                               "Pseudorapidity range; each geantino draws eta uniformly in [min, max].",
+                               "eta_min", "eta_max", -3.0, 3.0);
+  fGeantinoPhi = range_command("/generator/geantino/phi",
+                               "Azimuth range in rad; each geantino draws phi uniformly in [min, max].",
+                               "phi_min", "phi_max", 0.0, 2.0 * M_PI);
 }
 
 PrimaryGeneratorMessenger::~PrimaryGeneratorMessenger()
 {
   delete fSelect;
+  delete fGeantinoEta;
+  delete fGeantinoPhi;
+  delete fGeantinoDir;
 
   delete fDir;
 }
@@ -68,7 +99,27 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command,
     fPrimaryAction-> SetGenerator(newValues);
     G4cout << "current generator type: "
             << fPrimaryAction-> GetGeneratorName() << G4endl;
-  } else {
+  } else if ( command == fGeantinoEta || command == fGeantinoPhi ) {
+    std::istringstream values(newValues);
+    double low = 0, high = 0;
+    values >> low >> high;
+    const bool is_eta = command == fGeantinoEta;
+    // |eta| <= 10 and |phi| <= 2 pi: allows [0, 2 pi] and [-pi, pi], keeps the
+    // span finite and the recorded (float) direction precise.
+    const double limit = is_eta ? 10. : 2. * M_PI + 1e-9;
+    if ( !values || !std::isfinite(low) || !std::isfinite(high) || low > high ||
+         std::max(std::abs(low), std::abs(high)) > limit ) {
+      G4ExceptionDescription message;
+      message << command->GetCommandPath() << " needs two numbers min <= max"
+              << ( is_eta ? " with |eta| <= 10" : " with |phi| <= 2 pi" ) << ", got '" << newValues << "'";
+      // Reported as a failed command; COCOAMain stops the run with status 1.
+      command->CommandFailed(fParameterOutOfRange, message);
+      return;
+    }
+    if ( is_eta )
+      fPrimaryAction->SetGeantinoEtaRange(low, high);
+    else
+      fPrimaryAction->SetGeantinoPhiRange(low, high);
   }
 }
 
@@ -77,6 +128,10 @@ G4String PrimaryGeneratorMessenger::GetCurrentValue(G4UIcommand* command)
   G4String cv, st;
   if (command == fSelect) {
     cv= fPrimaryAction-> GetGeneratorName();
+  } else if (command == fGeantinoEta) {
+    cv = std::to_string(fPrimaryAction->GetGeantinoEtaMin()) + " " + std::to_string(fPrimaryAction->GetGeantinoEtaMax());
+  } else if (command == fGeantinoPhi) {
+    cv = std::to_string(fPrimaryAction->GetGeantinoPhiMin()) + " " + std::to_string(fPrimaryAction->GetGeantinoPhiMax());
   }
 
  return cv;

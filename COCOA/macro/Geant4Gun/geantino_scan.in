@@ -1,2 +1,7 @@
 /generator/select particleGun
-/run/beamOn 3005
+# Geantino material scan: one geantino per event from the origin, eta and phi
+# drawn uniformly in these ranges (phi in rad). Bin the output in
+# geantino_init_eta (and geantino_init_phi) to get phi-averaged X0 maps.
+/generator/geantino/eta -3 3
+/generator/geantino/phi 0 6.283185307179586
+/run/beamOn 30000

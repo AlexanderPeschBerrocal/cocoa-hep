@@ -221,6 +221,31 @@ With `Do_superclustering` enabled, conversion legs are also passed to the track
 emulation. Their tracks have `track_parent_idx ≥ len(particle_*)`; the leg's row
 in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 
+## Geantino material scan (`Type_of_running: Detector_Geantino`)
+
+With `/generator/select particleGun` (`macro/Geant4Gun/geantino_scan.in`), each
+event is one geantino from the origin. Its direction is drawn uniformly in
+
+```
+/generator/geantino/eta -3 3                    # default -3 3; |eta| <= 10
+/generator/geantino/phi 0 6.283185307179586     # rad, default 0 2*pi; |phi| <= 2*pi
+```
+
+using the run's random engine (reproducible with `--seed`). `phi 0 0` gives
+the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10, |phi| > 2π)
+stops the run with status 1. `Out_Tree` then holds only:
+
+| Branch | Type | Description |
+|---|---|---|
+| `geantino_init_eta`, `geantino_init_phi` | float | Direction of this event's geantino. |
+| `geantino_radiation_length_layers`, `geantino_interaction_length_layers` | vector<float> | X/X0 and X/λ traversed, per layer: index 0 = every volume that is neither a calorimeter layer nor an iron gap (tracker, services, ID support, beam pipe), then the ECAL layers, the iron gap and the HCAL layers. |
+
+Bin in `geantino_init_eta` to get φ-averaged maps. The tracker material is
+strongly φ-dependent (cooling pipes, staves): at φ = 0 the tracker X0 at
+|η| < 0.5 is 2.7× its φ average. The shipped scan configs
+(`config_geantino_scan.json`, `config_geantino_scan_minbias_geometry.json`)
+build the same geometry as `config_default.json` and `config_minbias.json`.
+
 ## Run-level trees
 
 ### `RunInfo` (one entry)

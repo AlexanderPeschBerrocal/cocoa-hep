@@ -55,6 +55,10 @@ private:
   G4UIdirectory* fDir;
   G4UIcmdWithAString* fSelect;
 
+  G4UIdirectory* fGeantinoDir;
+  G4UIcommand* fGeantinoEta;
+  G4UIcommand* fGeantinoPhi;
+
 };
 
 #endif

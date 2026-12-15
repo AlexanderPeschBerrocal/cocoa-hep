@@ -1,0 +1,184 @@
+"""Full-executable regressions for the geantino material scan (issue #49).
+
+Run in the COCOA runtime: python COCOA/tests/test_geantino_scan.py EXECUTABLE
+Requires uproot, awkward, numpy and PyROOT (TGeo). Retains artifacts in a
+temporary directory.
+
+Checks, for both shipped scan configs (config_geantino_scan.json and
+config_geantino_scan_minbias_geometry.json, with reduced calorimeter
+segmentation):
+- the scan builds the same geometry (RunInfo.geometry_fingerprint) as its
+  physics config (config_default.json, config_minbias.json);
+- geantino directions cover the requested eta and phi ranges, both signs of
+  eta and the full azimuth;
+- for every event, X0 and lambda per scan layer agree with an independent ray
+  trace through the exported GDML along the recorded (eta, phi). A label
+  shifted by 0.001 in eta (the old off-by-one) fails this comparison;
+- invalid /generator/geantino ranges stop the run with status 1.
+"""
+
+import copy
+import json
+import math
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+import uproot
+
+# Keys in which a scan config may differ from its physics config.
+RUN_SETTINGS = {"Type_of_running", "Macro_file_path", "Output_file_path", "Save_truth_particle_graph",
+                "Save_geometry_json", "Save_geometry_gdml", "Geometry_json_path", "Geometry_gdml_path",
+                "Truth_record", "Fiducial_cuts", "Graph_construction", "TopoClustering", "Particle_flow",
+                "Jet_parameters", "Skip_unuseable_tracks", "Do_superclustering"}
+PAIRS = (("config_geantino_scan.json", "config_default.json"),
+         ("config_geantino_scan_minbias_geometry.json", "config_minbias.json"))
+N_EVENTS = 300
+ETA_RANGE = (-2.8, 2.8)
+PHI_RANGE = (-math.pi, math.pi)
+
+
+def load_config(path):
+    """JSON with // comment lines, as accepted by COCOA."""
+    return json.loads(re.sub(r"^\s*//.*$", "", path.read_text(), flags=re.M))
+
+
+def geometry(config):
+    geometry = dict(config["Geometry_definition"])
+    if geometry.get("Tracker_geometry_variation", "") == "":
+        geometry.pop("Tracker_geometry_variation", None)
+    return geometry
+
+
+def scan_layers(config):
+    """Calorimeter layer LV name -> index in the per-layer vectors, as in SteppingAction."""
+    granularity = config["Geometry_definition"]["Detector_granularity"]
+    layers, index = {}, 0
+    for system in ("ECAL", "HCAL"):
+        # Standard granularity: one sublayer per layer (names ECAL<layer>_1_...).
+        for low in range(len(granularity[f"Number_of_pixels_{system}"])):
+            for suffix in ("_forward_LV", "_back_LV", "_Endcap_forward_LV", "_Endcap_back_LV"):
+                layers[f"{system}{low + 1}_1{suffix}"] = index + 1
+            index += 1
+        index += 1
+    return layers, len(granularity["Number_of_pixels_ECAL"]) + 1
+
+
+def trace_closure(root_file, gdml, layers, iron_gap_index):
+    """Largest relative difference per event between the scan and a TGeo ray trace."""
+    import ROOT
+    ROOT.gErrorIgnoreLevel = ROOT.kWarning
+    with uproot.open(root_file) as f:
+        materials = f["Materials"].arrays(library="np")
+        events = f["Out_Tree"].arrays(library="np")
+    x0 = dict(zip(materials["name"], materials["x0_mm"]))
+    lam = dict(zip(materials["name"], materials["lambda_mm"]))
+    geo = ROOT.TGeoManager.Import(str(gdml))
+    nav = geo.GetCurrentNavigator() or geo.AddNavigator()
+    strip = lambda name: re.sub(r"0x[0-9a-f]+$", "", name)
+    worst = []
+    for eta, phi, scan_x0, scan_lam in zip(events["geantino_init_eta"], events["geantino_init_phi"],
+                                           events["geantino_radiation_length_layers"],
+                                           events["geantino_interaction_length_layers"]):
+        theta = 2 * math.atan(math.exp(-eta))
+        nav.InitTrack(0, 0, 0, math.sin(theta) * math.cos(phi), math.sin(theta) * math.sin(phi), math.cos(theta))
+        traced_x0, traced_lam = np.zeros(len(scan_x0)), np.zeros(len(scan_x0))
+        for _ in range(1000000):
+            node = nav.GetCurrentNode()
+            if node is None:
+                break
+            volume = strip(node.GetVolume().GetName())
+            material = strip(node.GetVolume().GetMaterial().GetName())
+            nav.FindNextBoundaryAndStep()
+            step = nav.GetStep() * 10  # cm -> mm
+            if volume != "EXP_HALL_LV":
+                layer = layers.get(volume, iron_gap_index if volume[3:10] == "ironGap" else 0)
+                traced_x0[layer] += step / x0[material]
+                traced_lam[layer] += step / lam[material]
+            if nav.IsOutside():
+                break
+        scan_x0, scan_lam = np.asarray(scan_x0), np.asarray(scan_lam)
+        worst.append(max(np.max(np.abs(traced_x0 - scan_x0) / np.maximum(scan_x0, 1e-3)),
+                         np.max(np.abs(traced_lam - scan_lam) / np.maximum(scan_lam, 1e-3))))
+    return np.array(worst)
+
+
+def main():
+    executable = Path(sys.argv[1]).resolve()
+    cocoa = Path(__file__).resolve().parents[1]
+    output = Path(tempfile.mkdtemp(prefix="cocoa-geantino-scan-"))
+    print(f"Artifacts: {output}", flush=True)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    def run(name, config, macro_text, expected=0):
+        folder = output / name
+        folder.mkdir()
+        for asset in ("tracking_configuration", "pflow_configuration", "macro"):
+            (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
+        config = copy.deepcopy(config)
+        for system in ("ECAL", "HCAL"):
+            config["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [8, 8, 8]
+        config["Output_file_path"] = str(folder / "unused.root")
+        (folder / "config.json").write_text(json.dumps(config))
+        (folder / "input.mac").write_text(macro_text)
+        command = [str(executable), "-c", str(folder / "config.json"), "-m", str(folder / "input.mac"),
+                   "-s", "3", "-o", str(folder / "events.root")]
+        with (folder / "run.log").open("w") as log:
+            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+        if expected:
+            text = (folder / "run.log").read_text(errors="replace")
+            assert result.returncode == 1, f"{name}: exit {result.returncode}; see {folder}"
+            assert "COCOA: fatal error" in text and "/generator/geantino/" in text, name
+            print(f"PASS {name}: rejected", flush=True)
+            return None
+        assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
+        return folder
+
+    scan_macro = (f"/generator/select particleGun\n/generator/geantino/eta {ETA_RANGE[0]} {ETA_RANGE[1]}\n"
+                  f"/generator/geantino/phi {PHI_RANGE[0]} {PHI_RANGE[1]}\n/run/beamOn {N_EVENTS}\n")
+    physics_macro = (f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {cocoa / 'tests/fixtures/photon.hmc'}\n"
+                     "/run/beamOn 1\n")
+    for scan_name, physics_name in PAIRS:
+        scan_config = load_config(cocoa / "config" / scan_name)
+        physics_config = load_config(cocoa / "config" / physics_name)
+        different = sorted(k for k in set(scan_config) | set(physics_config)
+                           if k not in RUN_SETTINGS and k != "Geometry_definition"
+                           and scan_config.get(k) != physics_config.get(k))
+        assert not different, f"{scan_name} differs from {physics_name} in {different}"
+        assert geometry(scan_config) == geometry(physics_config), f"{scan_name}: Geometry_definition differs"
+
+        stem = scan_name.removesuffix(".json")
+        scan = run(stem, scan_config, scan_macro)
+        physics = run(stem + "_physics", physics_config, physics_macro)
+        with uproot.open(scan / "events.root") as f, uproot.open(physics / "events.root") as g:
+            assert f["RunInfo"]["geometry_fingerprint"].array(library="np")[0] == \
+                g["RunInfo"]["geometry_fingerprint"].array(library="np")[0], f"{scan_name}: geometry differs"
+            events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi"], library="np")
+        eta, phi = events["geantino_init_eta"], events["geantino_init_phi"]
+        assert len(eta) == N_EVENTS
+        assert ETA_RANGE[0] <= eta.min() < -2 and 2 < eta.max() <= ETA_RANGE[1], (eta.min(), eta.max())
+        assert PHI_RANGE[0] <= phi.min() < -2.8 and 2.8 < phi.max() <= PHI_RANGE[1], (phi.min(), phi.max())
+        assert len(np.unique(eta)) == N_EVENTS, "eta not drawn per event"
+        print(f"PASS {stem}: same geometry as {physics_name}; eta/phi cover the requested ranges", flush=True)
+
+        layers, iron_gap = scan_layers(scan_config)
+        worst = trace_closure(scan / "events.root", scan / "events.geometry.gdml", layers, iron_gap)
+        assert np.median(worst) < 1e-5 and np.mean(worst > 1e-4) <= 0.01, \
+            (np.median(worst), np.mean(worst > 1e-4), worst.max())
+        print(f"PASS {stem}: X0/lambda per layer match a GDML ray trace along the recorded direction "
+              f"(median {np.median(worst):.1e}, worst {worst.max():.1e})", flush=True)
+
+    base = load_config(cocoa / "config/config_geantino_scan.json")
+    run("bad_eta_order", base, "/generator/select particleGun\n/generator/geantino/eta 2 1\n/run/beamOn 1\n", expected=1)
+    run("bad_eta_large", base, "/generator/select particleGun\n/generator/geantino/eta -20 1\n/run/beamOn 1\n", expected=1)
+    run("bad_phi_large", base, "/generator/select particleGun\n/generator/geantino/phi -7 1\n/run/beamOn 1\n", expected=1)
+    run("bad_phi_text", base, "/generator/select particleGun\n/generator/geantino/phi abc 1\n/run/beamOn 1\n", expected=1)
+    print("PASS: geantino scan", flush=True)
+
+
+if __name__ == "__main__":
+    main()

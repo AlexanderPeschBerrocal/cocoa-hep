@@ -8,14 +8,10 @@ Detector_analysis_var::Detector_analysis_var()
     int_length.resize(Geometry.kNLayers + 2);
 }
 
-void Detector_analysis_var::set_eta(float Eta)
+void Detector_analysis_var::set_direction(float Eta, float Phi)
 {
     eta = Eta;
-}
-
-float Detector_analysis_var::get_eta()
-{
-    return eta;
+    phi = Phi;
 }
 
 void Detector_analysis_var::add_lengths(float x0, float lambda, int layer)
@@ -29,6 +25,7 @@ void Detector_analysis_var::set_tree_branches(TTree *outTree, std::string type_o
     if (type_of_running == "Detector_Geantino")
     {
         outTree->Branch("geantino_init_eta", &eta);
+        outTree->Branch("geantino_init_phi", &phi);
         outTree->Branch("geantino_radiation_length_layers", "vector<float>", &rad_length);
         outTree->Branch("geantino_interaction_length_layers", "vector<float>", &int_length);
     }
@@ -65,7 +62,7 @@ void Detector_analysis_var::clear()
     int_length.clear();
     rad_length.resize(Geometry.kNLayers + 2);
     int_length.resize(Geometry.kNLayers + 2);
-    eta += 0.001;
+    // eta and phi are set by the generator, which runs before this clear().
     charge_transverse_energy = 0;
     neutral_transverse_energy = 0;
     charge_energy  = 0;

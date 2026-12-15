@@ -176,16 +176,28 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 
 			if ((*vpitr)->status() != 1)
 				continue;
+			// The eta cut defines the acceptance. Inside it, count the
+			// generator final-state particles and those removed by the
+			// remaining fiducial cuts (gen_* branches, issue #47). Neutrinos
+			// are never simulated and are not counted; the selection itself is
+			// unchanged (a neutrino can still promote its ancestor below).
+			if (fabs((*vpitr)->momentum().eta()) > config_json_var.fiducial_cuts.eta_max)
+			{
+				continue;
+			}
+			const int abs_pdg = std::abs((*vpitr)->pdg_id());
+			const bool counted = abs_pdg != 12 && abs_pdg != 14 && abs_pdg != 16;
+			const double energy = (*vpitr)->momentum().e();
+			if (counted)
+				m_truthrecordgraph.CountGenerated(energy);
 			if ((*vpitr)->momentum().perp() < 1000.*config_json_var.fiducial_cuts.pt_min)
 			{
+				if (counted) m_truthrecordgraph.CountDropped(energy);
 				continue;
 			}
 			if ((*vpitr)->momentum().e() < 1000.*config_json_var.fiducial_cuts.e_min)
 			{
-				continue;
-			}
-			if (fabs((*vpitr)->momentum().eta()) > config_json_var.fiducial_cuts.eta_max)
-			{
+				if (counted) m_truthrecordgraph.CountDropped(energy);
 				continue;
 			}
 
@@ -198,7 +210,10 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 				float deta = eta_cut-eta_primary;
 				float dR = sqrt(dphi*dphi+deta*deta);
 				if(dR > config_json_var.fiducial_cuts.dR_cut)
+				{
+					if (counted) m_truthrecordgraph.CountDropped(energy);
 					continue;
+				}
 			}
 
 			// if the particle decayed "too far" into the detector, replace it with its parent. otherwise this function just returns the original particle.

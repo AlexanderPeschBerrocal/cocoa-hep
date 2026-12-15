@@ -40,12 +40,23 @@ and are only listed briefly.
 |---|---|---|
 | `event_id` | int | Geant4 event ID within the run (0, 1, ...). |
 | `run_seed` | int64 | Random seed of the run (`--seed`, or the time-based default). Together with `event_id` this identifies an event uniquely across merged files. |
+| `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. |
+| `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but are rejected for a production vertex outside the world are not counted. |
 
 ## `particle_*`: Geant4 primary particles
 
 One row per Geant4 primary track, i.e. per generator particle passed to Geant4
 after the fiducial cuts (`Fiducial_cuts`). Only primaries appear in this table,
 independent of any other configuration option.
+
+The fiducial cuts are applied to the generator's stable final-state particles.
+A particle that passes them but was produced beyond the calorimeter inner radius
+is replaced by its nearest ancestor produced inside it, and that ancestor is
+passed to Geant4 whatever its own pT, energy or η. A row can therefore be below
+the configured cuts: for example, a K⁰L with pT = 0.99 GeV decaying at r = 1.5 m
+into a photon pair enters the table with `pt_min_gev = 1` if one of its photons
+has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
+`gen_e_dropped` record what the cuts removed.
 
 | Branch | Type | Description |
 |---|---|---|
@@ -307,8 +318,8 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 
 ```jsonc
 "Fiducial_cuts": {
-    "pt_min_gev": 0.5,   // generator particles below this pT are not simulated
-    "e_min_gev": 0.0,    // generator particles below this energy are not simulated
+    "pt_min_gev": 0.5,   // stable generator particles below this pT are not simulated
+    "e_min_gev": 0.0,    // stable generator particles below this energy are not simulated
     "eta_max": 3.0,
     "dR_cut": -1
 },
@@ -322,6 +333,15 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 ```
 
 The values shown for `Truth_record` are the defaults used when the block is absent.
+
+The fiducial cuts act on the generator's stable final-state particles, not on
+the ancestors that replace particles produced beyond the calorimeter (see
+`particle_*`). They remove a large part of a minimum-bias event: at
+`pt_min_gev = 0.5`, 73 % of the final-state particles and 38 % of their energy
+at |η| < 3, and about 85 % of the primary-photon conversions in the tracker
+(1.7 instead of 10.8 per event at r ≤ 1100 mm; issue #47). Without the cut the
+simulation takes about 2.2 times as long per event. The per-event `gen_*`
+branches record the removed fraction.
 
 ### Tracker iron and layer backing (issue #82)
 

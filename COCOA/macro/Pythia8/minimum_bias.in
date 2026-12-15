@@ -7,8 +7,13 @@
 /generator/pythia8/read Beams:idA = 2212
 /generator/pythia8/read Beams:idB = 2212
 
-# Inclusive inelastic minimum-bias processes. This keeps the sample broad and
-# representative for overlay / detector-response studies.
+# Inclusive non-diffractive minimum-bias events. Only generator particles that
+# pass the configuration's Fiducial_cuts are simulated: with
+# config_minbias.json (pt_min_gev = 0.5) about 73 % of the final-state particles
+# and 38 % of their energy at |eta| < 3 are dropped (issue #47), so the sample
+# is not representative of the full soft component. The per-event gen_n_dropped
+# and gen_e_dropped branches record what was removed; set pt_min_gev = 0 for an
+# unbiased sample.
 /generator/pythia8/read SoftQCD:nonDiffractive = on
 # Some documentation can be found at https://pythia.org/latest-manual/QCDSoftProcesses.html
 /generator/pythia8/read Next:numberShowInfo = 0

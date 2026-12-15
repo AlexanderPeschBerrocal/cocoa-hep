@@ -357,6 +357,12 @@ def run_checks(d: Data) -> Checker:
     if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):
         return c
     print("Physics consistency")
+    if all(f"gen_{q}" in keys for q in ("n_final", "e_final", "n_dropped", "e_dropped")):
+        # Generator particles removed by the fiducial cuts (#47).
+        c.check(bool(np.all((ak.to_numpy(a["gen_n_dropped"]) >= 0) & (a["gen_n_dropped"] <= a["gen_n_final"]))),
+                "0 <= gen_n_dropped <= gen_n_final")
+        c.check(bool(np.all((ak.to_numpy(a["gen_e_dropped"]) >= 0) & (a["gen_e_dropped"] <= a["gen_e_final"] * (1 + 1e-6) + 1e-3))),
+                "0 <= gen_e_dropped <= gen_e_final")
     for column in ("particle_pt", "particle_phi", "particle_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
     c.check(bool(ak.all(abs(a["particle_phi"]) <= np.pi + 1e-6)), "particle_phi in [-pi, pi]")

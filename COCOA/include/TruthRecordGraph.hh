@@ -30,6 +30,11 @@ public:
     static constexpr std::size_t max_ancestry_depth = 256;
     static void validate_event(const HepMC::GenEvent& event);
     void fill_truth_graph();
+    // Generator final-state particles (no neutrinos) inside |eta| <= eta_max,
+    // and those removed by the pT, energy or dR cut before Geant4 (gen_*
+    // branches, issue #47).
+    void CountGenerated(double energy) { ++gen_n_final; gen_e_final += energy; }
+    void CountDropped(double energy) { ++gen_n_dropped; gen_e_dropped += energy; }
     void set_tree_branches(TTree *outTree);
     // Converts node_final_state_idx from generator indices into particle_* row
     // indices and returns, per particle_* row, its node row (-1 if none).
@@ -65,5 +70,7 @@ private:
     std::vector<int> node_isfinal;
     std::vector<int> edge_start, edge_end;
     std::vector<int> final_idx;
+    int gen_n_final = 0, gen_n_dropped = 0;
+    float gen_e_final = 0, gen_e_dropped = 0;
 };
 #endif // __TRUTHRECORDGRAPH_H__

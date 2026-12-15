@@ -14,6 +14,7 @@ python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
 python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
 python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
+python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -50,6 +51,13 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The fiducial-cuts suite (about 3 minutes) checks the cut policy: a K0L with
+pT = 990 MeV decaying beyond the calorimeter inner radius into a photon pair is
+passed to Geant4 with `pt_min_gev = 1` because its forward photon passes, and
+the other photon is counted in `gen_n_dropped`/`gen_e_dropped`. In minimum bias
+with `config_minbias.json` a large fraction of the generator particles must be
+counted as dropped, with all cuts opened none.
 
 The tracker-backing suite (about 2 minutes) checks the paper-1 geometry of
 `config_minbias.json`: no ID-support iron, and 39 backing volumes (9 barrel

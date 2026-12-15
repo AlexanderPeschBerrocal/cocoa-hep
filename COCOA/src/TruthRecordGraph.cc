@@ -92,6 +92,8 @@ void TruthRecordGraph::clear()
 	node_decz.clear();
 	edge_start.clear();
 	edge_end.clear();
+	gen_n_final = gen_n_dropped = 0;
+	gen_e_final = gen_e_dropped = 0;
 }
 
 bool TruthRecordGraph::isCharmHadron(int pdgid)
@@ -510,4 +512,9 @@ void TruthRecordGraph::set_tree_branches(TTree *outTree)
 	outTree->Branch("node_decz", &node_decz);
 	outTree->Branch("node_edge_start", &edge_start);
 	outTree->Branch("node_edge_end", &edge_end);
+	// Event-level generator bookkeeping, written also without a truth graph.
+	outTree->Branch("gen_n_final", &gen_n_final, "gen_n_final/I");
+	outTree->Branch("gen_e_final", &gen_e_final, "gen_e_final/F");
+	outTree->Branch("gen_n_dropped", &gen_n_dropped, "gen_n_dropped/I");
+	outTree->Branch("gen_e_dropped", &gen_e_dropped, "gen_e_dropped/F");
 }

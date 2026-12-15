@@ -31,6 +31,7 @@
 #define H02_STEPPING_ACTION_H
 
 #include "G4UserSteppingAction.hh"
+#include "G4Region.hh"
 #include <string>
 #include <unordered_map>
 #include "TRandom.h"
@@ -60,6 +61,8 @@ public:
 		long double theta_min;
 		Geometry_definition geometry;
 		double m_field_length = 0; // current track's path inside the field volume
+		const G4Region *m_tracker_region = nullptr; // see the calorimeter transport cuts
+		bool m_tracker_region_looked_up = false;
 		std::unordered_map<std::string, int> m_geantino_layers; // geantino scan: LV name -> layer index
                     
 };

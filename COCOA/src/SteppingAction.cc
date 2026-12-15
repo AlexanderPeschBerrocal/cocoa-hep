@@ -26,6 +26,8 @@
 // #include "OutputRunAction.hh"
 #include "Track_profiler.hh"
 #include "Track_limits.hh"
+#include "G4Region.hh"
+#include "G4RegionStore.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4ParticleTypes.hh"
 #include "G4SteppingManager.hh"
@@ -202,6 +204,37 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	    ++limits.step_limit_kills;
 	    limits.step_limit_kill_ekin += aTrack->GetKineticEnergy() / MeV;
 	    TrackProfiler::Kill( aTrack, "step_limit", m_field_length );
+	}
+
+	// Calorimeter transport cuts (docs/output_schema.md, Configuration keys).
+	// They act outside the tracker region only, after the truth record has
+	// seen the step, so the tracker truth and the calorimeter-face columns
+	// are unaffected.
+	if ( aTrack->GetTrackStatus() != fStopAndKill )
+	{
+	    if ( !m_tracker_region_looked_up ) {
+		// Regions exist only after the run manager is initialised.
+		m_tracker_region = G4RegionStore::GetInstance()->GetRegion( "TrackerRegion", false );
+		m_tracker_region_looked_up = true;
+	    }
+	    const G4StepPoint *pre_point = astep->GetPreStepPoint();
+	    const bool outside_tracker = pre_point->GetPhysicalVolume()->GetLogicalVolume()->GetRegion() != m_tracker_region;
+	    auto kill = [&]( long &count, double &ekin, const char *reason ) {
+		aTrack->SetTrackStatus( fStopAndKill );
+		++count;
+		ekin += aTrack->GetKineticEnergy() / MeV;
+		TrackProfiler::Kill( aTrack, reason, m_field_length );
+	    };
+	    if ( config_json_var.kill_particles_entering_calorimeter &&
+		 Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() ) )
+		kill( limits.calorimeter_entry_kills, limits.calorimeter_entry_kill_ekin, "calorimeter_entry" );
+	    else if ( outside_tracker && config_json_var.calorimeter_neutron_ekin_cut > 0 &&
+		      aTrack->GetDefinition() == G4Neutron::Definition() &&
+		      aTrack->GetKineticEnergy() < config_json_var.calorimeter_neutron_ekin_cut )
+		kill( limits.neutron_ekin_kills, limits.neutron_ekin_kill_ekin, "neutron_ekin" );
+	    else if ( outside_tracker && config_json_var.calorimeter_time_cut > 0 &&
+		      aTrack->GetGlobalTime() > config_json_var.calorimeter_time_cut )
+		kill( limits.time_kills, limits.time_kill_ekin, "time" );
 	}
 	
 	auto edep = astep->GetTotalEnergyDeposit();

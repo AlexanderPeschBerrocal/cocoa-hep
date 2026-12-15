@@ -33,6 +33,8 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
               "Truth_record", "run_hadron_test", "run_piZero_test", "run_jets_test"}},
         {"Geometry_definition",
          {"Inner_calorimeter_layer", "Layer_gap", "Magnetic_field", "Max_charged_track_length_in_field_mm", "Max_eta_of_barrel_region",
+          "Calorimeter_cell_volumes", "Calorimeter_neutron_ekin_cut_mev", "Calorimeter_time_cut_ns",
+          "Kill_particles_entering_calorimeter",
           "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
           "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
           "Layer_backing_material", "Layer_backing_thickness_mm",
@@ -191,6 +193,28 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
         if ( !limit.isNull() && ( !limit.isNumeric() || limit.asDouble() < 0 ) )
             ConfigFatal( path, "Geometry_definition.Max_charged_track_length_in_field_mm must be a number >= 0 (0 disables the limit)" );
         config_var.max_charged_track_length_in_field = ( limit.isNull() ? 1.0e6 : limit.asDouble() ) * mm;
+    }
+    {
+        // Calorimeter geometry and transport cuts (docs/output_schema.md).
+        const Json::Value &geometry = configs["Geometry_definition"];
+        auto boolean = [&]( const char *key, bool fallback ) {
+            const Json::Value &value = geometry[key];
+            if ( value.isNull() )
+                return fallback;
+            if ( !value.isBool() )
+                ConfigFatal( path, std::string( "Geometry_definition." ) + key + " must be true or false" );
+            return value.asBool();
+        };
+        auto cut = [&]( const char *key ) {
+            const Json::Value &value = geometry[key];
+            if ( !value.isNull() && ( !value.isNumeric() || value.asDouble() < 0 ) )
+                ConfigFatal( path, std::string( "Geometry_definition." ) + key + " must be a number >= 0 (0 disables the cut)" );
+            return value.isNull() ? 0.0 : value.asDouble();
+        };
+        config_var.calorimeter_cell_volumes = boolean( "Calorimeter_cell_volumes", true );
+        config_var.calorimeter_neutron_ekin_cut = cut( "Calorimeter_neutron_ekin_cut_mev" ) * MeV;
+        config_var.calorimeter_time_cut = cut( "Calorimeter_time_cut_ns" ) * ns;
+        config_var.kill_particles_entering_calorimeter = boolean( "Kill_particles_entering_calorimeter", false );
     }
     config_var.max_eta_barrel = configs["Geometry_definition"]["Max_eta_of_barrel_region"].asDouble();
     config_var.max_eta_endcap = configs["Geometry_definition"]["Max_eta_of_endcap_region"].asDouble();

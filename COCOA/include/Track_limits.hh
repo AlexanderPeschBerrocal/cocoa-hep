@@ -9,6 +9,13 @@ struct Track_limits
     double field_length_kill_ekin = 0; // their summed kinetic energy at the kill (MeV)
     long step_limit_kills = 0;        // tracks over kMaxSteps steps
     double step_limit_kill_ekin = 0;  // their summed kinetic energy at the kill (MeV)
+    // Calorimeter transport cuts (outside the tracker region).
+    long neutron_ekin_kills = 0;       // neutrons below Calorimeter_neutron_ekin_cut_mev
+    double neutron_ekin_kill_ekin = 0;
+    long time_kills = 0;               // tracks after Calorimeter_time_cut_ns
+    double time_kill_ekin = 0;
+    long calorimeter_entry_kills = 0;  // Kill_particles_entering_calorimeter
+    double calorimeter_entry_kill_ekin = 0;
 
     static constexpr long kMaxSteps = 100000;
 

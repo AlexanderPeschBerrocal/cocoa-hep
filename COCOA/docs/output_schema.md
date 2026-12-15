@@ -288,6 +288,11 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `max_charged_track_length_in_field_mm` | float | `Geometry_definition.Max_charged_track_length_in_field_mm` (default 1000000, i.e. 1 km; 0 = no limit): a charged track is killed once its path inside the field volume exceeds this length. This stops low-momentum loopers, which otherwise circle for tens of kilometres in the vacuum of the tracker. Curling tracks that end physically (decay, capture, absorption) stay below a few hundred metres in minimum-bias events. |
 | `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, float | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill. |
 | `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, float | The same for the 100000-step limit, which applies to every track. |
+| `calorimeter_cell_volumes` | int | `Geometry_definition.Calorimeter_cell_volumes`: 1 (default) if every calorimeter cell is its own placed volume, 0 for one volume per η ring. See [Calorimeter geometry and transport cuts](#calorimeter-geometry-and-transport-cuts). |
+| `calorimeter_neutron_ekin_cut_mev`, `calorimeter_time_cut_ns`, `kill_particles_entering_calorimeter` | float, float, int | The calorimeter transport cuts (0 = off). |
+| `n_tracks_killed_neutron_ekin`, `killed_neutron_ekin_ekin_mev` | int64, float | Neutrons killed outside the tracker region below `Calorimeter_neutron_ekin_cut_mev`, and their summed kinetic energy at the kill. |
+| `n_tracks_killed_time`, `killed_time_ekin_mev` | int64, float | The same for tracks killed outside the tracker region after `Calorimeter_time_cut_ns`. |
+| `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, float | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`). |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 without an inner detector. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
@@ -369,6 +374,72 @@ geometry is built, independent of `Check_Geometry_overlap`. With the detailed
 tracker the front-end boards behind the outermost strip layer reach the cable
 bundle (r = 1010 mm) above about 4.68 mm, which stops the run with an overlap
 error.
+
+### Calorimeter geometry and transport cuts
+
+```jsonc
+"Geometry_definition": {
+    "Calorimeter_cell_volumes": true,            // false: one volume per eta ring (faster)
+    "Calorimeter_neutron_ekin_cut_mev": 0,       // 0 = off; e.g. 1
+    "Calorimeter_time_cut_ns": 0,                // 0 = off; e.g. 500
+    "Kill_particles_entering_calorimeter": false // tracker-only samples
+}
+```
+
+All four are speed options; the defaults keep the previous behaviour.
+
+**Geometry.** The calorimeter cell of a deposit is computed from the step
+position (`SteppingAction::CellIndex`); the volume only gives the layer. Each
+cell is nevertheless a placed volume, a φ wedge whose η boundaries are planes
+through the origin: about 10⁵ boolean solids in one mother volume. Half of all
+steps in minimum bias are φ-cell boundary crossings, and building the
+navigation voxels takes about a minute per job. With
+`Calorimeter_cell_volumes: false` every layer is built from one full-φ volume
+per η ring instead (barrel: a `G4Polycone` between the two projective cones of
+the ring; endcap: a full-φ `G4Cons`). The material and the readout are the
+same: the planar η boundaries of the wedges match the cones only in the middle
+of a wedge, so the two geometries differ by at most a fraction 1 − cos(Δφ/2)
+of a ring's height (10⁻⁴ for 256 φ cells), and a geantino scan gives the same
+X0 and λ per layer. A 30-event minimum-bias job is about 3 times faster
+(start-up 61 → 7 s, transport 1.8 times faster) and needs 0.6 instead of
+2.7 GB.
+
+The cell-level fluctuations change, however. COCOA emulates the sampling
+fraction per Geant4 step: a deposit is kept with probability
+`SamplingFraction_*` and scaled by its inverse. Without the φ boundaries there
+are 22 % fewer steps, so the deposits are sampled more coarsely. In 600
+minimum-bias events, compared with a run that differs only in the Geant4
+random sequence, the summed ECAL, HCAL and topo-cluster energies and all
+tracker observables agree within their uncertainties (< 1 %), but 1 % fewer
+ECAL and 3.5 % fewer HCAL cells have a deposit, the median deposit per cell
+is 3 % higher, and the topo-cluster energy spectrum differs (KS p = 0.004).
+Neither geometry is more physical in this respect: the fluctuations follow the
+Geant4 step boundaries in both. The exported geometry (JSON, GDML, `Volumes`,
+`geometry_fingerprint`) contains the rings instead of the cells.
+
+**Transport cuts.** Outside the tracker region (calorimeter, hall), neutrons
+below `Calorimeter_neutron_ekin_cut_mev` and every particle after the global
+time `Calorimeter_time_cut_ns` are killed. In minimum bias, neutrons take 65 %
+of the tracking time, those below 1 MeV alone 40 %, while their energy mostly
+arrives after hundreds of nanoseconds, outside the integration time of a real
+calorimeter readout. With 1 MeV and 500 ns, transport is 2.1 times faster
+(1.6 times on top of `Calorimeter_cell_volumes: false`).
+The tracker truth (conversions, nuclear interactions, X0 traversed) and the
+calorimeter-face columns are unchanged, but the calorimeter loses the late
+part of hadronic showers: in 600 minimum-bias events 22 % fewer HCAL cells
+have a deposit, and the HCAL energy is 1–5 % lower. Both cuts are off by
+default.
+
+`Kill_particles_entering_calorimeter: true` kills every particle when it enters
+a calorimeter cell, after the truth record has stored the calorimeter-face
+state (`particle_calo_*`, `conv_el_calo_*`, `nucl_dau_calo_*`). The calorimeter
+tables are then empty. This is meant for samples used only for tracker
+truth: together with `Calorimeter_cell_volumes: false`, a 30-event
+minimum-bias job takes 7 instead of 137 s, mostly start-up.
+Particles that would have scattered back from the calorimeter into the
+tracker are missing.
+
+The killed tracks are counted in `RunInfo` (`n_tracks_killed_*`).
 
 Every key of the run configuration is checked against the keys COCOA reads
 (`ConfigSchema` in `src/Config_reader_func.cc`). An unknown key, for example a

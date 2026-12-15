@@ -22,6 +22,8 @@
 
 /generator/pythia8/init 2212 2212 14000.
 
-/tracking/storeTrajectory 1
+# G4Trajectory objects are not used by COCOA (its own truth record is filled
+# in the tracking and stepping actions); storing them costs time and memory.
+/tracking/storeTrajectory 0
 
 /run/beamOn 1000

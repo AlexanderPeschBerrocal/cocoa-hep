@@ -213,60 +213,37 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	G4TouchableHandle touch1 = astep->GetPreStepPoint()->GetTouchableHandle();
 	G4LogicalVolume *lvol    = touch1->GetVolume()->GetLogicalVolume();
 	G4int ParentID           = aTrack->GetParentID();
-	// G4int originID           = -1;
-	// if ( aTrack->GetDynamicParticle()->GetPrimaryParticle() )
-	//     originID = aTrack->GetDynamicParticle()->GetPrimaryParticle()->GetTrackID();
 	G4int trackID            = aTrack->GetTrackID();
 	G4int trackPdgId         = aTrack->GetDefinition()->GetPDGEncoding();
-	std::string volume_name  = touch1->GetVolume()->GetName();
+	const G4String &volume_name = touch1->GetVolume()->GetName();
 	G4double eKin            = aTrack->GetKineticEnergy();
-	
-	if ( volume_name.substr(1, 3) == "CAL" ) {
-	    
-	    for ( size_t iPrimaryParticle = 0; iPrimaryParticle < trajectories.fAllTrajectoryInfo.size(); ++iPrimaryParticle ) {
-		
-		FullTrajectoryInfo &trajectory = trajectories.fAllTrajectoryInfo[iPrimaryParticle];
-		
-		if ( trackPdgId == trajectory.fPDGCode &&
-		     std::find( trajectory.vTrackID.begin(), trajectory.vTrackID.end(), trackID ) != trajectory.vTrackID.end() ) {
-		    
-		    if ( eKin > trajectory.caloExtrapolMaxEkin ) {
-			
-			trajectory.caloExtrapolMaxEkin = eKin;
-			trajectory.caloExtrapolEta     = ThetaToEta( acos( PreStepPoint.z() / sqrt( sqr( PreStepPoint.x() ) + sqr( PreStepPoint.y() ) + sqr( PreStepPoint.z() ) ) ) );
-			trajectory.caloExtrapolPhi     = GetPhi( PreStepPoint.x(),
-								 PreStepPoint.y() );
-			break;
-			
-		    }
-		    
-		}
-		
-	    }
-	    
-	} else if ( std::strstr( volume_name.c_str(), "outermostInner" ) ) {
+	// Geant4 primary this track descends from (families are set in
+	// TrackingAction), -1 if none.
+	const int primary_idx    = trajectories.PrimaryOf( trackID );
 
-	    for ( size_t iPrimaryParticle = 0; iPrimaryParticle < trajectories.fAllTrajectoryInfo.size(); ++iPrimaryParticle ) {
-		
-		FullTrajectoryInfo &trajectory = trajectories.fAllTrajectoryInfo[iPrimaryParticle];
-		
-		if ( trackPdgId == trajectory.fPDGCode &&
-		     std::find( trajectory.vTrackID.begin(), trajectory.vTrackID.end(), trackID ) != trajectory.vTrackID.end() ) {
-		    
-		    if ( eKin > trajectory.idExtrapolMaxEkin ) {
-			
-			trajectory.idExtrapolMaxEkin = eKin;
-			trajectory.idExtrapolEta     = ThetaToEta( acos( PreStepPoint.z() / sqrt( sqr( PreStepPoint.x() ) + sqr( PreStepPoint.y() ) + sqr( PreStepPoint.z() ) ) ) );
-			trajectory.idExtrapolPhi     = GetPhi( PreStepPoint.x(),
-							       PreStepPoint.y() );
-			break;
-			
-		    }
-		    
+	// Same-pdgid daughter (or the primary itself) of maximum kinetic energy in
+	// the calorimeter and in the outermost inner-detector layer.
+	const bool in_calo = volume_name.compare( 1, 3, "CAL" ) == 0;
+	if ( primary_idx >= 0 &&
+	     ( in_calo || volume_name.find( "outermostInner" ) != std::string::npos ) ) {
+
+	    FullTrajectoryInfo &trajectory = trajectories.fAllTrajectoryInfo[primary_idx];
+
+	    if ( trackPdgId == trajectory.fPDGCode ) {
+
+		float &maxEkin = in_calo ? trajectory.caloExtrapolMaxEkin : trajectory.idExtrapolMaxEkin;
+		if ( eKin > maxEkin ) {
+
+		    maxEkin = eKin;
+		    const float eta = ThetaToEta( acos( PreStepPoint.z() / sqrt( sqr( PreStepPoint.x() ) + sqr( PreStepPoint.y() ) + sqr( PreStepPoint.z() ) ) ) );
+		    const float phi = GetPhi( PreStepPoint.x(), PreStepPoint.y() );
+		    ( in_calo ? trajectory.caloExtrapolEta : trajectory.idExtrapolEta ) = eta;
+		    ( in_calo ? trajectory.caloExtrapolPhi : trajectory.idExtrapolPhi ) = phi;
+
 		}
-		
+
 	    }
-	    
+
 	}
 	
 	//*Geantino
@@ -298,42 +275,23 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	if ((int)trajectories.fAllTrajectoryInfo.size() == 0)
 		return;
 	// ----- assigning the trajectory to step ---- //
-	bool foundTraj(false);
-	int mTraj(-1);
-	// int mParent(-1);
-	// ----- search over all the trajectories ---------- //
-	for (int iTraj = (int)trajectories.fAllTrajectoryInfo.size() - 1; iTraj >= 0; iTraj--)
-	{
-		// ----- search for all the existing trackID in a given trajectory ---- //
-		for (int iParent = (int)trajectories.fAllTrajectoryInfo.at(iTraj).vTrackID.size() - 1; iParent >= 0; iParent--)
-		{
-
-			if (ParentID == trajectories.fAllTrajectoryInfo.at(iTraj).vTrackID.at(iParent))
-			{
-				foundTraj = true;
-				mTraj = iTraj;
-				break;
-			} // if( trajectories.fAllTrajectoryInfo.at(iTraj).vParentID[iParent] == ParentID )
-
-		} // for(int iParent = 0; iParent < (int)trajectories.fAllTrajectoryInfo.at(iTraj).vParentID.size(); iParent++  )
-
-		if (foundTraj)
-			break;
-	} // for(int iTraj = 0; iTraj < (int)trajectories.fAllTrajectoryInfo.size(); iTraj++)
+	// The family of the track's parent. A Geant4 primary's own steps have no
+	// parent family and are not attributed to a cell.
+	const int mTraj    = ParentID > 0 ? trajectories.PrimaryOf( ParentID ) : -1;
+	const bool foundTraj = mTraj >= 0;
 
 	// ==================================================
 	// Emulation of Energy Sampling : Use the user-defined
 	// sampling fraction to randomly decide whether an energy
 	// deposition is taken into account.
 	// ==================================================
-	float samplingFraction = ( volume_name.substr( 0, 1 ) == "E" ? config_json_var.samplingFraction_ECAL : config_json_var.samplingFraction_HCAL );
+	float samplingFraction = ( volume_name[0] == 'E' ? config_json_var.samplingFraction_ECAL : config_json_var.samplingFraction_HCAL );
 	if ( gRandom->Uniform() > samplingFraction )
 	    edep = 0.0;
 	
 	if (foundTraj && edep > 0.)
 	{
 
-	        std::string volume_name = touch1->GetVolume()->GetName();
 	        int *Bin                = CellIndex( volume_name.c_str(),
 						     PreStepPoint.x(),
 						     PreStepPoint.y(),
@@ -350,17 +308,14 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 			Ech = edep;
 		}
 
+		Particle_dep_in_cell conv_el_dep;
 		Particle_dep_in_cell *conv_el = nullptr;
-		for ( size_t iConvEl = 0; iConvEl < trajectories.fAllConvElectrons.size(); ++iConvEl ) {
-		    if ( std::find( trajectories.fAllConvElectrons[iConvEl].vTrackID.begin(),
-				    trajectories.fAllConvElectrons[iConvEl].vTrackID.end(),
-				    trackID ) != trajectories.fAllConvElectrons[iConvEl].vTrackID.end() ) {
-			conv_el = new Particle_dep_in_cell;
-			conv_el->PDG_ID = trajectories.fAllConvElectrons[iConvEl].fPDGCode;
-			conv_el->particle_pos_in_true_list = iConvEl;
-			conv_el->Energy = edep / samplingFraction;
-			break;
-		    }
+		const int iConvEl = trajectories.ConvLegOf( trackID );
+		if ( iConvEl >= 0 ) {
+		    conv_el = &conv_el_dep;
+		    conv_el->PDG_ID = trajectories.fAllConvElectrons[iConvEl].fPDGCode;
+		    conv_el->particle_pos_in_true_list = iConvEl;
+		    conv_el->Energy = edep / samplingFraction;
 		}
 		
 		
@@ -390,7 +345,6 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 			}
 			// runData->AddCaloCell(*Bin, *(Bin+1), *(Bin+2), Ech, Enu, ptrc);
 		} // if(*Bin >= 0 && *(Bin+1) >= 0 && *(Bin+2) >= 0 )
-		delete conv_el;
 	}	  // if(foundTraj && edep > 0.)
 	G4ParticleDefinition *particleType = aTrack->GetDefinition();
 	if ((particleType == G4MuonPlus::MuonPlusDefinition()) || (particleType == G4MuonMinus::MuonMinusDefinition()))

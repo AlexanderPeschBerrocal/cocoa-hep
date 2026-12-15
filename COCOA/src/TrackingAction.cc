@@ -70,21 +70,23 @@ void TrackingAction::PreUserTrackingAction(const G4Track*aTrack)
 	TrackProfiler::BeginTrack(aTrack);
 	Full_trajectory_info_data &trajectories = Full_trajectory_info_data::GetInstance();
 	Truth_record_data &truth = Truth_record_data::GetInstance();
-	G4int ParentID = aTrack->GetParentID();
+	const G4int trackID = aTrack->GetTrackID();
+	int primary = -1;
+	int conv_leg = -1;
 	if (aTrack->GetParentID() == 0)
 	{
-		const G4PrimaryParticle *primary = aTrack->GetDynamicParticle()->GetPrimaryParticle();
+		const G4PrimaryParticle *primary_particle = aTrack->GetDynamicParticle()->GetPrimaryParticle();
 	        FullTrajectoryInfo trjInfo;
 		trjInfo.is_conversion_track = false;
-		trjInfo.fParentID = primary->GetTrackID();
-		trjInfo.fTrackID = aTrack->GetTrackID();
-		trjInfo.fPDGCharge = primary->GetCharge();
+		trjInfo.fParentID = primary_particle->GetTrackID();
+		trjInfo.fTrackID = trackID;
+		trjInfo.fPDGCharge = primary_particle->GetCharge();
 		trjInfo.fPDGCode = aTrack->GetDefinition()->GetPDGEncoding();
-		trjInfo.fMomentum = primary->GetMomentum();
-		trjInfo.fMomentumDir = primary->GetMomentumDirection();
-		trjInfo.fEnergy = primary->GetTotalEnergy();
-		trjInfo.fMass = primary->GetMass();
-		if (const auto *info = dynamic_cast<const PrimaryParticleInformation *>(primary->GetUserInformation()))
+		trjInfo.fMomentum = primary_particle->GetMomentum();
+		trjInfo.fMomentumDir = primary_particle->GetMomentumDirection();
+		trjInfo.fEnergy = primary_particle->GetTotalEnergy();
+		trjInfo.fMass = primary_particle->GetMass();
+		if (const auto *info = dynamic_cast<const PrimaryParticleInformation *>(primary_particle->GetUserInformation()))
 			trjInfo.fGeneratorIdx = info->GetGeneratorIdx();
 
 		trjInfo.fVertexPosition = aTrack->GetVertexPosition();
@@ -99,62 +101,23 @@ void TrackingAction::PreUserTrackingAction(const G4Track*aTrack)
 		trjInfo.idExtrapolMaxEkin = trjInfo.caloExtrapolMaxEkin;
 		trjInfo.idExtrapolEta     = trjInfo.caloExtrapolEta;
 		trjInfo.idExtrapolPhi     = trjInfo.caloExtrapolPhi;
-		
-		trjInfo.vTrackMomentumDir.push_back(aTrack->GetMomentum());
-		trjInfo.vTrackID.push_back(aTrack->GetTrackID());
-		trjInfo.vParentID.push_back(aTrack->GetParentID());
-		trjInfo.vTrackPos.push_back(aTrack->GetPosition());
-		trjInfo.vTrackTime.push_back(aTrack->GetGlobalTime());
-		trjInfo.vTrackPDGID.push_back(aTrack->GetDefinition()->GetPDGEncoding());
 
-		truth.RegisterPrimary(aTrack->GetTrackID(), (int)trajectories.fAllTrajectoryInfo.size());
+		primary = (int)trajectories.fAllTrajectoryInfo.size();
+		truth.RegisterPrimary(trackID, primary);
 		trajectories.fAllTrajectoryInfo.push_back(trjInfo);
 	} // if(trj->GetParentID() == 0)
 	else
 	{
-	    for ( std::vector < FullTrajectoryInfo>* _trajectories : { &trajectories.fAllTrajectoryInfo, &trajectories.fAllConvElectrons } )
-		{
-		    bool foundTraj(false);
-		    int mTraj(-1); //, mParent(-1);
-		    // Primaries: the families are disjoint, search the newest first.
-		    // Conversion legs: families nest (a recorded secondary conversion
-		    // inside the shower of an earlier leg). Search the oldest first, so
-		    // that a particle joins the outermost recorded leg among its
-		    // ancestors; cell_conv_el_idx then points to that leg
-		    // (docs/output_schema.md, conv_el_*). Nested legs keep only their
-		    // own track in their family and are never chosen for a cell.
-		    const bool oldestFirst = (_trajectories == &trajectories.fAllConvElectrons);
-		    const int nTraj = (int)_trajectories->size();
-		    for (int kTraj = 0; kTraj < nTraj; kTraj++)
-			{
-			    const int iTraj = oldestFirst ? kTraj : nTraj - 1 - kTraj;
-			    for (int iParent = (int)_trajectories->at(iTraj).vTrackID.size() - 1; iParent >= 0; iParent--)
-				{
-				    if (ParentID == _trajectories->at(iTraj).vTrackID.at(iParent))
-					{
-					    foundTraj = true;
-					    mTraj = iTraj;
-					    break;
-					    
-					} // if( _trajectories->at(iTraj).vParentID.at(iParent) == ParentID )
-				    
-				} // for(int iParent = 0; iParent < (int)_trajectories->at(iTraj).vParentID.size(); iParent++  )
-			    
-			    if (foundTraj)
-				break;
-			    
-			} // for(int iTraj = 0; iTraj < (int)_trajectories->size(); iTraj++)
-		    if (foundTraj)
-			{
-			    _trajectories->at(mTraj).vTrackMomentumDir.push_back(aTrack->GetMomentum());
-			    _trajectories->at(mTraj).vParentID.push_back(aTrack->GetParentID());
-			    _trajectories->at(mTraj).vTrackID.push_back(aTrack->GetTrackID());
-			    _trajectories->at(mTraj).vTrackPos.push_back(aTrack->GetPosition());
-			    _trajectories->at(mTraj).vTrackTime.push_back(aTrack->GetGlobalTime());
-			    _trajectories->at(mTraj).vTrackPDGID.push_back(aTrack->GetDefinition()->GetPDGEncoding());
-			} //  if(foundTraj)
-		}
-	}	  //if(aTrack->GetParentID() != 0)
+		// A secondary belongs to its parent's families. Primaries: the
+		// families are disjoint. Conversion legs: families nest (a recorded
+		// secondary conversion inside the shower of an earlier leg); a
+		// particle belongs to the outermost recorded leg among its ancestors,
+		// so that cell_conv_el_idx points to that leg (docs/output_schema.md,
+		// conv_el_*). Nested legs keep only their own track and are never
+		// chosen for a cell.
+		primary  = trajectories.PrimaryOf(aTrack->GetParentID());
+		conv_leg = trajectories.ConvLegOf(aTrack->GetParentID());
+	}
 
 	// Truth record (docs/output_schema.md). Returns the conv_el_* row if this
 	// track is a leg of a recorded conversion.
@@ -186,15 +149,13 @@ void TrackingAction::PreUserTrackingAction(const G4Track*aTrack)
 		conv_el_tr.idExtrapolPhi     = conv_el_tr.caloExtrapolPhi;
 		conv_el_tr.fVertexPosition = aTrack->GetVertexPosition();
 		conv_el_tr.fGlobalTime     = aTrack->GetGlobalTime();
-		conv_el_tr.vTrackMomentumDir.push_back(aTrack->GetMomentum());
-		conv_el_tr.vParentID.push_back(aTrack->GetParentID());
-		conv_el_tr.vTrackID.push_back(aTrack->GetTrackID());
-		conv_el_tr.vTrackPos.push_back(aTrack->GetPosition());
-		conv_el_tr.vTrackTime.push_back(aTrack->GetGlobalTime());
-		conv_el_tr.vTrackPDGID.push_back(aTrack->GetDefinition()->GetPDGEncoding());
 
 		trajectories.fAllConvElectrons.push_back( conv_el_tr );
+		// A leg nested in an outer recorded leg stays in the outer family.
+		if (conv_leg < 0)
+			conv_leg = conv_el_row;
 	}
+	trajectories.SetFamily(trackID, primary, conv_leg);
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......

@@ -1,6 +1,7 @@
 #ifndef __FULL_TRAJECTORY_INFO_VAR_H__
 #define __FULL_TRAJECTORY_INFO_VAR_H__
 
+#include <algorithm>
 #include <limits>
 #include "vector"
 #include "G4Types.hh"
@@ -53,13 +54,6 @@ struct FullTrajectoryInfo {
 	float idExtrapolEta = 0.f;
 	float idExtrapolPhi = 0.f;
 
-	std::vector<G4int> vTrackID;
-	std::vector<G4int> vParentID;
-	std::vector<G4ThreeVector> vTrackMomentumDir;
-	std::vector<G4ThreeVector> vTrackPos;
-	std::vector<G4double> vTrackTime;
-	std::vector<G4double> vTrackPDGID;
-
 	bool is_conversion_track = false;
 
 	// fastjet::PseudoJet particle_object;
@@ -85,9 +79,41 @@ void fill_var();
     std::vector < FullTrajectoryInfo> fAllConvElectrons;
 	std::vector <int>	particle_to_track;
 	std::vector <fastjet::PseudoJet> jets_objects;
+
+	// Family of every Geant4 track of the event, indexed by track ID and set
+	// once per track in TrackingAction, so that the tracking and stepping
+	// actions find it in constant time.
+	// PrimaryOf: index in fAllTrajectoryInfo of the Geant4 primary the track
+	// descends from (the primary itself included), -1 if none.
+	// ConvLegOf: index in fAllConvElectrons of the outermost recorded
+	// conversion leg among the track and its ancestors, -1 if none (a nested
+	// leg's descendants belong to the outer leg, see TrackingAction).
+	int PrimaryOf(G4int track_id) const
+	{
+		return track_id >= 0 && (size_t)track_id < m_primary_of.size() ? m_primary_of[track_id] : -1;
+	}
+	int ConvLegOf(G4int track_id) const
+	{
+		return track_id >= 0 && (size_t)track_id < m_conv_leg_of.size() ? m_conv_leg_of[track_id] : -1;
+	}
+	void SetFamily(G4int track_id, int primary, int conv_leg)
+	{
+		if (track_id < 0)
+			return;
+		if ((size_t)track_id >= m_primary_of.size())
+		{
+			const size_t size = std::max<size_t>(2 * (size_t)track_id, 1024);
+			m_primary_of.resize(size, -1);
+			m_conv_leg_of.resize(size, -1);
+		}
+		m_primary_of[track_id] = primary;
+		m_conv_leg_of[track_id] = conv_leg;
+	}
     void SetParticleDepEnergy( const std::vector<float> &_particle_dep_energies);
     int  DeltaR_iso(float px, float py, float pz ,size_t idx_m,int particle_loop_pdgid);
 private:
+    std::vector<int> m_primary_of;  // by track ID, see PrimaryOf
+    std::vector<int> m_conv_leg_of; // by track ID, see ConvLegOf
 	std::vector <int>	particle_pdgid;
     std::vector <int>   particleisIso;
 	std::vector <float> particle_pt;

@@ -273,7 +273,14 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			const double mass = pptr->generated_mass();
 			const double momentum = std::hypot(std::hypot(mom.px(), mom.py()), mom.pz());
 			const double expected_energy = std::hypot(momentum, mass);
-			const double tolerance = 1.e-9 * std::max(1., expected_energy);
+			// Pythia's boosted four-vectors are consistent only to double
+			// rounding after many operations: in minimum bias about one particle
+			// in 10^5 events misses sqrt(p^2 + m^2) by a relative 1e-8 (a
+			// 570 MeV pi+ by 5e-6 MeV). Pythia itself warns only above 1e-6
+			// (Check:epTolWarn). The Geant4 primary takes the momentum and the
+			// generated mass, so its energy is consistent either way; the check
+			// is for broken input (units, mass or energy from another particle).
+			const double tolerance = 1.e-6 * std::max(1., expected_energy);
 			if (!std::isfinite(momentum) || !std::isfinite(mass) || mass < 0. ||
 			    !std::isfinite(expected_energy) || !std::isfinite(mom.e()) ||
 			    mom.e() < 0. || std::abs(mom.e() - expected_energy) > tolerance)

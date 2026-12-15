@@ -212,8 +212,14 @@ void EventAction::EndOfEventAction(const G4Event *evt)
 
 			Tracking tracking_low(tracking_input, false, tracks_list_low.Tracks_list, config_var.low_resolution);
 
-			ReduceResolution noise_apply;
-			noise_apply.apply_noise(cells_data_low.fCell_array);
+			// Tracker-only samples (Kill_particles_entering_calorimeter): no
+			// electronic noise, so that the calorimeter tables hold only real
+			// deposits instead of noise clusters.
+			if ( !config_var.kill_particles_entering_calorimeter )
+			{
+				ReduceResolution noise_apply;
+				noise_apply.apply_noise(cells_data_low.fCell_array);
+			}
 			Topo_clust_func clustering(cells_data_low.fCell_array, config_var.low_resolution, config_var.topological_clustering, "Standard");
 			clustering.topoclustering(topo_clusts.topo_clusts_list);
 			cells_data_low.fill_cells_in_topoclusters();

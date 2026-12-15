@@ -255,8 +255,13 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	const int primary_idx    = trajectories.PrimaryOf( trackID );
 
 	// Same-pdgid daughter (or the primary itself) of maximum kinetic energy in
-	// the calorimeter and in the outermost inner-detector layer.
-	const bool in_calo = volume_name.compare( 1, 3, "CAL" ) == 0;
+	// the calorimeter and in the outermost inner-detector layer. A track that
+	// is killed on entering the calorimeter (Kill_particles_entering_calorimeter)
+	// has no step inside it; its entry point is used instead.
+	const bool enters_killed = config_json_var.kill_particles_entering_calorimeter &&
+				   Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() );
+	const G4ThreeVector &extrap_point = enters_killed ? PostStepPoint : PreStepPoint;
+	const bool in_calo = enters_killed || volume_name.compare( 1, 3, "CAL" ) == 0;
 	if ( primary_idx >= 0 &&
 	     ( in_calo || volume_name.find( "outermostInner" ) != std::string::npos ) ) {
 
@@ -268,8 +273,8 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		if ( eKin > maxEkin ) {
 
 		    maxEkin = eKin;
-		    const float eta = ThetaToEta( acos( PreStepPoint.z() / sqrt( sqr( PreStepPoint.x() ) + sqr( PreStepPoint.y() ) + sqr( PreStepPoint.z() ) ) ) );
-		    const float phi = GetPhi( PreStepPoint.x(), PreStepPoint.y() );
+		    const float eta = ThetaToEta( acos( extrap_point.z() / sqrt( sqr( extrap_point.x() ) + sqr( extrap_point.y() ) + sqr( extrap_point.z() ) ) ) );
+		    const float phi = GetPhi( extrap_point.x(), extrap_point.y() );
 		    ( in_calo ? trajectory.caloExtrapolEta : trajectory.idExtrapolEta ) = eta;
 		    ( in_calo ? trajectory.caloExtrapolPhi : trajectory.idExtrapolPhi ) = phi;
 

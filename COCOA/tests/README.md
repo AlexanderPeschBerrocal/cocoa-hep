@@ -62,7 +62,8 @@ simulates a 20 GeV π+ with the default settings, with the calorimeter neutron
 and time cuts, and with `Kill_particles_entering_calorimeter`. The primary's
 tracker truth and calorimeter-face columns must be bit-identical, `RunInfo`
 must record the settings and count the killed tracks, and with the calorimeter
-kill no cell may have a deposit. A negative or non-numeric cut and a
+kill the calorimeter tables must be empty (no noise either) and the pion must
+end outside the tracker, with its calorimeter extrapolation at the entry point. A negative or non-numeric cut and a
 non-boolean switch must stop the run with status 1.
 
 The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a

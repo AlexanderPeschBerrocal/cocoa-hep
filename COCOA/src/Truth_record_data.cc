@@ -479,10 +479,17 @@ void Truth_record_data::EndPrimaryTrack(const G4Track *track, FullTrajectoryInfo
         primary.fEndProcessType = process ? process->GetProcessType() : -1;
         primary.fEndProcessSubType = process ? process->GetProcessSubType() : -1;
 
-        const G4VPhysicalVolume *pre_pv = pre->GetPhysicalVolume();
-        const G4LogicalVolume *lv = pre_pv ? pre_pv->GetLogicalVolume() : nullptr;
+        // The track ended in the volume of its last step. A track killed on
+        // entering the calorimeter (Kill_particles_entering_calorimeter) ends
+        // in the calorimeter volume it entered.
+        const G4StepPoint *end = pre;
+        if (Config_reader_var::GetInstance().kill_particles_entering_calorimeter &&
+            IsCalorimeterCell(post->GetPhysicalVolume()))
+            end = post;
+        const G4VPhysicalVolume *end_pv = end->GetPhysicalVolume();
+        const G4LogicalVolume *lv = end_pv ? end_pv->GetLogicalVolume() : nullptr;
         primary.fEndInTracker = InTracker(lv) ? 1 : 0;
-        primary.fEndMaterialIdx = pre->GetMaterial() ? static_cast<int>(pre->GetMaterial()->GetIndex()) : -1;
+        primary.fEndMaterialIdx = end->GetMaterial() ? static_cast<int>(end->GetMaterial()->GetIndex()) : -1;
         primary.fEndVolumeIdx = VolumeIndex(lv);
     }
 

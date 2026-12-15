@@ -432,8 +432,13 @@ default.
 
 `Kill_particles_entering_calorimeter: true` kills every particle when it enters
 a calorimeter cell, after the truth record has stored the calorimeter-face
-state (`particle_calo_*`, `conv_el_calo_*`, `nucl_dau_calo_*`). The calorimeter
-tables are then empty. This is meant for samples used only for tracker
+state (`particle_calo_*`, `conv_el_calo_*`, `nucl_dau_calo_*`). Such a primary
+ends in the calorimeter volume it entered (`particle_end_in_tracker` 0,
+`particle_end_*` at the calorimeter face, `particle_end_process_type` 1), and
+`particle_eta/phi_extrap_calo` give its entry point. No electronic noise is
+added, so the calorimeter tables hold only real deposits; these come from the
+rare primaries that start inside the endcap calorimeter (issue #48). This is
+meant for samples used only for tracker
 truth: together with `Calorimeter_cell_volumes: false`, a 30-event
 minimum-bias job takes 7 instead of 137 s, mostly start-up.
 Particles that would have scattered back from the calorimeter into the

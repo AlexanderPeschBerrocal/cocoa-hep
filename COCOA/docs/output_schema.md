@@ -360,8 +360,9 @@ material scan) uses no ID-support iron and 4.25 mm of carbon (`G4_C`, 2.0
 g/cm³), which has the same X0 per layer as 350 µm of iron (4.25/213.49 vs
 0.35/17.575 mm, −0.04 %). Carbon at 350 µm would remove two thirds of the
 tracker X0. Volumes behind the backing (the detailed carbon supports, cooling
-pipes, front-end boards and endcap carbon disks) move outwards by the extra
-thickness; the field volume and the ID-support positions do not change. The
+pipes and endcap carbon disks) move outwards by the extra thickness, and the
+front-end board rings at the barrel ends widen by it so that they still reach
+the services; the field volume and the ID-support positions do not change. The
 backing volumes keep their names (`Inner_trkPix_LV_iron`, `Cone_Gap`), whatever
 the material. Every volume the backing moves is checked for overlaps when the
 geometry is built, independent of `Check_Geometry_overlap`. With the detailed

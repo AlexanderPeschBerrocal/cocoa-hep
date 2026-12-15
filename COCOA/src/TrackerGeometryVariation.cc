@@ -234,8 +234,13 @@ TrackerGeometryVariation TrackerGeometryVariation::FromJson(const Json::Value &r
             if (used != key.size() || layer < 0 || layer > 8)
                 Fail(source, "barrel_service_dr_mm: layer '" + key + "' must be 0-8 "
                              "(0-4 pixel, 5-8 strip barrel layers)");
-            variation.barrel_service_dr[layer] =
-                Number(shifts, key, "barrel_service_dr_mm", source, true) * mm;
+            const double shift = Number(shifts, key, "barrel_service_dr_mm", source, true);
+            // The carbon support starts 0.2 mm behind the layer backing; a
+            // larger inward shift would push it into the backing (issue #41).
+            if (shift < -0.2)
+                Fail(source, "barrel_service_dr_mm: shift of layer '" + key + "' must be >= -0.2 mm "
+                             "(the carbon support starts 0.2 mm behind the layer backing)");
+            variation.barrel_service_dr[layer] = shift * mm;
         }
     }
 

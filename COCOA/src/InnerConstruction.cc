@@ -228,8 +228,8 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
     for (std::size_t layerIndex = 0; layerIndex < barrelLayers.size(); ++layerIndex) {
         const auto& layer = barrelLayers[layerIndex];
         const std::string suffix = std::to_string(layerIndex);
-        // Radial shift of this layer's carbon support, cooling pipes and the
-        // outer edge of its front-end boards (B2-type "displaced support").
+        // Radial shift of this layer's carbon support and cooling pipes
+        // (barrel_service_dr_mm); the front-end boards stay in place (#41).
         const auto shift = variation.barrel_service_dr.find(static_cast<int>(layerIndex));
         const G4double dr = shift == variation.barrel_service_dr.end() ? 0. : shift->second;
         const bool shifted = dr != 0.;
@@ -289,8 +289,12 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
         }
 
         // Polymer-substrate and copper annuli model front-end boards at both barrel ends.
+        // The front-end boards span from the layer to the services at their
+        // nominal radius (behind the layer backing). They do not follow a
+        // barrel_service_dr displacement, which moves only the carbon support
+        // and the cooling pipes (issue #41).
         const G4double boardInnerRadius = layer.outerRadius - 1.0 * mm;
-        const G4double boardOuterRadius = serviceRadius + 2.0 * mm;
+        const G4double boardOuterRadius = layer.outerRadius + widthiron_add + 3.0 * mm + backingExtra + 2.0 * mm;
         G4LogicalVolume* boardLV = nullptr;
         G4LogicalVolume* copperLV = nullptr;
         if (withBoards) {

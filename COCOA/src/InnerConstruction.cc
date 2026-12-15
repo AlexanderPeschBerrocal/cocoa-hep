@@ -40,6 +40,7 @@
 #include "G4PhysicalConstants.hh"
 
 #include "G4Region.hh"
+#include <stdexcept>
 
 InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* default_Material, G4Material* Iron, G4Material* ElSi, bool fCheck_Overlaps) 
 {
@@ -250,7 +251,7 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                 "Inner_Detailed_Carbon_PL_" + suffix,
                 MagFieldLV, false, static_cast<G4int>(layerIndex), fCheckOverlaps);
             supportLV->SetVisAttributes(carbonVis);
-            if (shifted) variationPlacements.push_back(supportPV);
+            if (shifted || backingExtra != 0) variationPlacements.push_back(supportPV);
         }
 
         if (withPipes) {
@@ -283,7 +284,7 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                     pipeLV,
                     "Inner_Detailed_CoolingPipe_PL_" + suffix + "_" + std::to_string(pipeIndex),
                     MagFieldLV, false, pipeIndex, fCheckOverlaps);
-                if (shifted) variationPlacements.push_back(pipePV);
+                if (shifted || backingExtra != 0) variationPlacements.push_back(pipePV);
             }
         }
 
@@ -316,7 +317,7 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                     boardLV,
                     "Inner_Detailed_ElectronicsBoard_PL_" + suffix + "_" + std::to_string(direction),
                     MagFieldLV, false, direction, fCheckOverlaps);
-                if (shifted) variationPlacements.push_back(boardPV);
+                if (shifted || backingExtra != 0) variationPlacements.push_back(boardPV);
             }
             if (copperLV) {
                 auto* copperPV = new G4PVPlacement(
@@ -324,7 +325,7 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                     copperLV,
                     "Inner_Detailed_ElectronicsCopper_PL_" + suffix + "_" + std::to_string(direction),
                     MagFieldLV, false, direction, fCheckOverlaps);
-                if (shifted) variationPlacements.push_back(copperPV);
+                if (shifted || backingExtra != 0) variationPlacements.push_back(copperPV);
             }
         }
     }
@@ -364,12 +365,13 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                 backingSolid, endcapCarbon, "Inner_Detailed_EndcapBacking_LV_" + suffix);
             backingLV->SetVisAttributes(carbonVis);
             for (G4int direction : {-1, 1}) {
-                new G4PVPlacement(
+                auto* backingPV = new G4PVPlacement(
                     nullptr,
                     G4ThreeVector(0., 0., direction * (layer.position + widthiron_add + 0.8 * mm + backingExtra)),
                     backingLV,
                     "Inner_Detailed_EndcapBacking_PL_" + suffix + "_" + std::to_string(direction),
                     MagFieldLV, false, direction, fCheckOverlaps);
+                if (backingExtra != 0) variationPlacements.push_back(backingPV);
             }
         }
     }
@@ -642,23 +644,25 @@ void InnerConstruction::BuildVariationVolumes()
 
 void InnerConstruction::CheckVariationOverlaps()
 {
-    // Volumes added or moved by the variation must never overlap their
-    // neighbours or stick out of the tracker volume: Geant4 navigation would
-    // be undefined there and the benchmark truth wrong.
+    // Volumes added or moved by the variation, or moved by a non-nominal
+    // layer backing thickness (Layer_backing_thickness_mm, issue #82), must
+    // never overlap their neighbours or stick out of the tracker volume:
+    // Geant4 navigation would be undefined there and the benchmark truth wrong.
     G4int overlapping = 0;
     for (auto* placement : variationPlacements)
         if (placement->CheckOverlaps(2000, 0., false, 1))
             ++overlapping;
     if (overlapping > 0) {
-        G4Exception("InnerConstruction::CheckVariationOverlaps", "COCOA_GEOMETRY_VARIATION",
-                    FatalException,
-                    (std::to_string(overlapping) + " volume(s) of tracker geometry variation '" +
-                     config_obj.tracker_variation.name +
-                     "' overlap other volumes; see the warnings above.").c_str());
+        // Thrown (not G4Exception) so that COCOAMain reports it as a fatal
+        // configuration error with exit status 1 instead of aborting.
+        throw std::runtime_error(std::to_string(overlapping) + " volume(s) moved by tracker geometry variation '" +
+                                 config_obj.tracker_variation.name + "' or by Layer_backing_thickness_mm (" +
+                                 std::to_string(static_cast<double>(backingThickness / mm)) +
+                                 " mm) overlap other volumes; see the warnings above.");
     }
     if (!variationPlacements.empty())
         G4cout << "Tracker geometry variation '" << config_obj.tracker_variation.name
-               << "': " << variationPlacements.size()
+               << "' and layer backing: " << variationPlacements.size()
                << " added or moved placement(s) checked, no overlaps." << G4endl;
 }
 
@@ -921,7 +925,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 	// nominal 350 um) and is backingThickness thick.
 	G4Tubs *Cone_Trk_iron = new G4Tubs("Cone_Gap", r_inn_trkPix, r_out_trkPix, backingThickness/2,  0, 2*M_PI);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Cone_Trk_iron, iron, "Inner_trkPix_LV_iron");
-	new G4PVPlacement(
+	auto* backingPV = new G4PVPlacement(
 					0,               //* rotation
 					G4ThreeVector(0, 0,  -1* direction*(Abs_Position+widthiron_add+backingExtra/2)), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
 					Inner_trkPix_LV_iron,          //* its logical volume
@@ -931,6 +935,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 					0,             //* copy number
 					fCheckOverlaps
 		);
+	if (backingExtra != 0) variationPlacements.push_back(backingPV);
 
 	Trk_LV_posdir->SetVisAttributes(VisAtt);
 	VisAtt->SetForceSolid(true);
@@ -996,7 +1001,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 	);
 	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+backingThickness, length_var,0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Inner_trkPix_iron, iron, "Inner_trkPix_LV_iron");
-	new G4PVPlacement(
+	auto* backingPV = new G4PVPlacement(
 					0,                // no rotation
 					G4ThreeVector(0., 0., 0. ),
 					Inner_trkPix_LV_iron,          // its logical volume
@@ -1006,6 +1011,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 					0 ,              // copy number
 					fCheckOverlaps
 	);
+	if (backingExtra != 0) variationPlacements.push_back(backingPV);
 	Inner_trkPix_LV->SetVisAttributes(VisAtt);
 	VisAtt->SetForceSolid(true);
 	Inner_trkPix_LV_iron->SetVisAttributes(VisAtt);

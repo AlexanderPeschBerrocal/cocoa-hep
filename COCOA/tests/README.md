@@ -57,8 +57,10 @@ layers, 30 endcap disks) of 4.25 mm G4_C in the exported GDML, with the same X0
 per layer as 350 µm of iron, recorded in `RunInfo`. `config_default.json` must
 keep the 350 µm iron backing and the ID-support iron. A geantino scan along the
 same 2000 rays through the carbon and the iron backing must give the same
-tracker X0 per |eta| bin within 2 %, and invalid `Layer_backing_*` values must
-stop the run with status 1.
+tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values, and a
+6 mm backing that pushes the detailed services into the cable bundle, must
+stop the run with status 1; without an inner detector `RunInfo` must record no
+backing.
 
 The geantino-scan suite (about 2 minutes, needs PyROOT) runs both shipped
 scan configs with 300 geantinos at random eta and phi. Each scan config must

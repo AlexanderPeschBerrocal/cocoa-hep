@@ -215,8 +215,10 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
         }
         const Json::Value &thickness = geometry["Layer_backing_thickness_mm"];
         if ( !thickness.isNull() ) {
-            // The 10.4 mm gap between the outermost strip layer and the cable
-            // bundle bounds the thickness.
+            // Generic bound. With the detailed tracker material the front-end
+            // boards behind the outermost strip layer reach the cable bundle
+            // (r = 1010 mm) above about 4.68 mm; volumes moved by the backing
+            // are always overlap-checked, so such a geometry stops the run.
             if ( !thickness.isNumeric() || !( thickness.asDouble() > 0 ) || thickness.asDouble() > 9.0 )
                 ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in (0, 9]" );
             config_var.layer_backing_thickness = thickness.asDouble() * mm;

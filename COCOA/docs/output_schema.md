@@ -277,7 +277,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, float | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill. |
 | `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, float | The same for the 100000-step limit, which applies to every track. |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
-| `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness. |
+| `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 without an inner detector. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
 | `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |
 | `geometry_variation_json` | string | The variation as read, as compact JSON; empty if none is given. |
@@ -328,7 +328,7 @@ The values shown for `Truth_record` are the defaults used when the block is abse
 "Geometry_definition": {
     "Use_ID_support": false,              // iron ID support between tracker and calorimeter
     "Layer_backing_material": "G4_C",     // NIST material behind every silicon layer and disk
-    "Layer_backing_thickness_mm": 4.25    // (0, 9]
+    "Layer_backing_thickness_mm": 4.25    // (0, 9]; with the detailed tracker at most ≈ 4.68
 }
 ```
 
@@ -342,7 +342,11 @@ tracker X0. Volumes behind the backing (the detailed carbon supports, cooling
 pipes, front-end boards and endcap carbon disks) move outwards by the extra
 thickness; the field volume and the ID-support positions do not change. The
 backing volumes keep their names (`Inner_trkPix_LV_iron`, `Cone_Gap`), whatever
-the material.
+the material. Every volume the backing moves is checked for overlaps when the
+geometry is built, independent of `Check_Geometry_overlap`. With the detailed
+tracker the front-end boards behind the outermost strip layer reach the cable
+bundle (r = 1010 mm) above about 4.68 mm, which stops the run with an overlap
+error.
 
 Every key of the run configuration is checked against the keys COCOA reads
 (`ConfigSchema` in `src/Config_reader_func.cc`). An unknown key, for example a

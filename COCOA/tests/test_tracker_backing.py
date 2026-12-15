@@ -12,7 +12,9 @@ Checks (reduced calorimeter segmentation):
 - a geantino scan with the same rays through the paper geometry and through
   the same geometry with the nominal iron backing gives the same tracker X0
   per |eta| bin within 2 %;
-- invalid Layer_backing_* values stop the run with status 1.
+- invalid Layer_backing_* values stop the run with status 1, and so does a
+  backing too thick for the detailed tracker (moved volumes overlap);
+- without an inner detector RunInfo records no backing (empty, 0 mm).
 """
 
 import copy
@@ -154,6 +156,18 @@ def main():
         config = copy.deepcopy(paper_config)
         config["Geometry_definition"][key] = value
         run(name, config, photon, expected=1, message=key)
+    # Thicker than the clearance to the cable bundle (r = 1010 mm) with the
+    # detailed tracker: the moved volumes are overlap-checked and the run stops.
+    config = copy.deepcopy(paper_config)
+    config["Geometry_definition"]["Layer_backing_thickness_mm"] = 6
+    run("overlap_6mm_detailed", config, photon, expected=1, message="overlap other volumes")
+
+    # Without an inner detector there is no backing: RunInfo says so.
+    config = copy.deepcopy(paper_config)
+    config["Geometry_definition"]["Use_inner_detector"] = False
+    info, _, _ = run_info(run("no_inner_detector", config, photon))
+    assert info["layer_backing_material"] == "" and info["layer_backing_thickness_mm"] == 0, info
+    print("PASS no_inner_detector: RunInfo backing empty, 0 mm", flush=True)
     print("PASS: tracker backing", flush=True)
 
 

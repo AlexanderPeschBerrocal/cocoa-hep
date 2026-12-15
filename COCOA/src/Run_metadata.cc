@@ -226,7 +226,9 @@ void Run_metadata::Write(int n_events_processed)
     std::string layer_backing_material;
     if (const G4LogicalVolume *backing = G4LogicalVolumeStore::GetInstance()->GetVolume("Inner_trkPix_LV_iron", false))
         layer_backing_material = backing->GetMaterial()->GetName();
-    float layer_backing_thickness = config.layer_backing_thickness > 0 ? config.layer_backing_thickness / mm : 0.35f;
+    // No backing volume (Use_inner_detector false): material empty, thickness 0.
+    float layer_backing_thickness = layer_backing_material.empty() ? 0.f
+        : config.layer_backing_thickness > 0 ? config.layer_backing_thickness / mm : 0.35f;
     std::string geometry_variation_name = config.tracker_variation.name;
     std::string geometry_variation_source = config.tracker_variation.source;
     std::string geometry_variation_json = config.tracker_variation.json;

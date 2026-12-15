@@ -70,6 +70,7 @@ independent of any other configuration option.
 | `particle_track_length` | float | Total track length. |
 | `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its first exit from the region. A track that re-enters the region adds nothing. |
 | `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region, up to the first exit from the region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
+| `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region or leave through the \|η\| > `calorimeter_max_abs_eta` opening have 0. The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
 
 ## `conv_vtx_*`: photon conversions
 

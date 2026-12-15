@@ -154,6 +154,10 @@ private:
     double m_lambda           = 0.0;
     int    m_n_scatters       = 0;
     bool   m_left_tracker     = false;
+    // Calorimeter-face state of the current track at that first exit.
+    int           m_calo_reached = 0;
+    double        m_calo_e       = 0.0;
+    G4ThreeVector m_calo_position;
 
     // Per event, keyed by Geant4 track ID.
     std::unordered_map<int, int> m_primary_row;   // primary -> particle_* row

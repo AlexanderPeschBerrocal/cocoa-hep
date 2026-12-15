@@ -13,6 +13,7 @@ python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
 python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
 python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
+python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -49,6 +50,15 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The tracker-backing suite (about 2 minutes) checks the paper-1 geometry of
+`config_minbias.json`: no ID-support iron, and 39 backing volumes (9 barrel
+layers, 30 endcap disks) of 4.25 mm G4_C in the exported GDML, with the same X0
+per layer as 350 µm of iron, recorded in `RunInfo`. `config_default.json` must
+keep the 350 µm iron backing and the ID-support iron. A geantino scan along the
+same 2000 rays through the carbon and the iron backing must give the same
+tracker X0 per |eta| bin within 2 %, and invalid `Layer_backing_*` values must
+stop the run with status 1.
 
 The geantino-scan suite (about 2 minutes, needs PyROOT) runs both shipped
 scan configs with 300 geantinos at random eta and phi. Each scan config must

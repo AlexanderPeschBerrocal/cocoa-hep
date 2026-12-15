@@ -1,3 +1,4 @@
+#include "G4NistManager.hh"
 #include "Config_reader_func.hh"
 
 #include <cstdlib>
@@ -34,6 +35,7 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
          {"Inner_calorimeter_layer", "Layer_gap", "Magnetic_field", "Max_charged_track_length_in_field_mm", "Max_eta_of_barrel_region",
           "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
           "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
+          "Layer_backing_material", "Layer_backing_thickness_mm",
           "Detector_granularity", "High_Granularity_detector", "SamplingFraction_ECAL", "SamplingFraction_HCAL",
           "Noise_in_ECAL", "Noise_in_HCAL", "Material_for_ECAL", "Material_for_HCAL",
           "Characteristic_of_custom_material_for_ECAL", "Characteristic_of_custom_material_for_HCAL",
@@ -200,6 +202,26 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.use_inner_detector = configs["Geometry_definition"].get( "Use_inner_detector", true ).asBool();
     config_var.use_ID_support = configs["Geometry_definition"].get( "Use_ID_support", true ).asBool();
     config_var.use_detailed_tracker_material = configs["Geometry_definition"].get( "Use_detailed_tracker_material", false ).asBool();
+    {
+        // Backing behind every silicon layer and disk (issue #82); without the
+        // keys the nominal 350 um of iron.
+        const Json::Value &geometry = configs["Geometry_definition"];
+        const Json::Value &material = geometry["Layer_backing_material"];
+        if ( !material.isNull() ) {
+            if ( !material.isString() || material.asString().empty() ||
+                 !G4NistManager::Instance()->FindOrBuildMaterial( material.asString() ) )
+                ConfigFatal( path, "Geometry_definition.Layer_backing_material must be a Geant4 NIST material name, e.g. \"G4_C\"" );
+            config_var.layer_backing_material = material.asString();
+        }
+        const Json::Value &thickness = geometry["Layer_backing_thickness_mm"];
+        if ( !thickness.isNull() ) {
+            // The 10.4 mm gap between the outermost strip layer and the cable
+            // bundle bounds the thickness.
+            if ( !thickness.isNumeric() || !( thickness.asDouble() > 0 ) || thickness.asDouble() > 9.0 )
+                ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in (0, 9]" );
+            config_var.layer_backing_thickness = thickness.asDouble() * mm;
+        }
+    }
 
     // Optional controlled deviation of the tracker material from the nominal
     // geometry: a path to a variation file, or an inline JSON object.

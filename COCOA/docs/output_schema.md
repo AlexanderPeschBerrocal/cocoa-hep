@@ -183,7 +183,7 @@ Used by `conv_el_*` and `nucl_dau_*`.
 | `px`, `py`, `pz` | float | Momentum at production. |
 | `g4_track_id` | int | Geant4 track ID (information only). |
 | `calo_reached` | int | 1 if the particle, at its first exit from the tracker region, entered a calorimeter cell, i.e. reached the calorimeter front face. 0 if it ended inside the region or left it through the opening at \|η\| > `calorimeter_max_abs_eta` (or a crack) into the hall. |
-| `calo_e` | float | Total energy when entering the calorimeter; NaN if `calo_reached` is 0. With `Use_ID_support` true this is after the ≈2.5 X0 (barrel) of ID-support iron. |
+| `calo_e` | float | Total energy when entering the calorimeter (recorded at the calorimeter front face); NaN if `calo_reached` is 0. With `Use_ID_support` true this is after the ≈2.5 X0 (barrel) of ID-support iron; `config_minbias.json` has it off (issue #82). |
 | `calo_x`, `calo_y`, `calo_z` | float | Position when entering the calorimeter (on the tracker-region boundary); NaN if `calo_reached` is 0. |
 
 ## `node_*`: generator truth graph
@@ -276,7 +276,8 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `max_charged_track_length_in_field_mm` | float | `Geometry_definition.Max_charged_track_length_in_field_mm` (default 1000000, i.e. 1 km; 0 = no limit): a charged track is killed once its path inside the field volume exceeds this length. This stops low-momentum loopers, which otherwise circle for tens of kilometres in the vacuum of the tracker. Curling tracks that end physically (decay, capture, absorption) stay below a few hundred metres in minimum-bias events. |
 | `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, float | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill. |
 | `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, float | The same for the 100000-step limit, which applies to every track. |
-| `use_inner_detector`, `use_detailed_tracker_material` | int | Geometry switches. |
+| `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
+| `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
 | `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |
 | `geometry_variation_json` | string | The variation as read, as compact JSON; empty if none is given. |
@@ -320,6 +321,28 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 ```
 
 The values shown for `Truth_record` are the defaults used when the block is absent.
+
+### Tracker iron and layer backing (issue #82)
+
+```jsonc
+"Geometry_definition": {
+    "Use_ID_support": false,              // iron ID support between tracker and calorimeter
+    "Layer_backing_material": "G4_C",     // NIST material behind every silicon layer and disk
+    "Layer_backing_thickness_mm": 4.25    // (0, 9]
+}
+```
+
+Without the two backing keys every layer and disk has 350 µm of iron behind it
+(0.020 X0) and the geometry is unchanged. The paper-1 configuration
+(`config_minbias.json`, and `config_geantino_scan_minbias_geometry.json` for its
+material scan) uses no ID-support iron and 4.25 mm of carbon (`G4_C`, 2.0
+g/cm³), which has the same X0 per layer as 350 µm of iron (4.25/213.49 vs
+0.35/17.575 mm, −0.04 %). Carbon at 350 µm would remove two thirds of the
+tracker X0. Volumes behind the backing (the detailed carbon supports, cooling
+pipes, front-end boards and endcap carbon disks) move outwards by the extra
+thickness; the field volume and the ID-support positions do not change. The
+backing volumes keep their names (`Inner_trkPix_LV_iron`, `Cone_Gap`), whatever
+the material.
 
 Every key of the run configuration is checked against the keys COCOA reads
 (`ConfigSchema` in `src/Config_reader_func.cc`). An unknown key, for example a

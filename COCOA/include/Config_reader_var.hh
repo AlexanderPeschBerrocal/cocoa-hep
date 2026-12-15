@@ -127,6 +127,10 @@ public:
     long double Layer_gap;
     long double fieldValue;
     double max_charged_track_length_in_field; // 0: no limit
+    // Backing behind every silicon layer and disk (issue #82). Empty material:
+    // the nominal iron; thickness < 0: the nominal 350 um.
+    std::string layer_backing_material;
+    double layer_backing_thickness;
     long double max_eta_barrel;
     long double max_eta_endcap;
     long double max_phi;

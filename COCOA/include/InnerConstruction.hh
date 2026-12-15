@@ -51,6 +51,8 @@ class InnerConstruction {
         bool fCheckOverlaps;
         G4Material* defaultMaterial;
         G4Material* iron;
+        long double backingThickness; // layer backing thickness (nominal widthiron_add)
+        long double backingExtra;     // backingThickness - widthiron_add
         G4Material* elSi;
         //*Preporation for visualization
         G4VisAttributes* Pix_VisAtt=

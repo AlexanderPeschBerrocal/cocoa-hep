@@ -220,6 +220,13 @@ void Run_metadata::Write(int n_events_processed)
     float step_limit_kill_ekin = limits.step_limit_kill_ekin;
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
+    int use_id_support = config.use_ID_support;
+    // Effective layer backing (issue #82): the material actually placed (after
+    // a variation's material_override / density_scale) and its thickness.
+    std::string layer_backing_material;
+    if (const G4LogicalVolume *backing = G4LogicalVolumeStore::GetInstance()->GetVolume("Inner_trkPix_LV_iron", false))
+        layer_backing_material = backing->GetMaterial()->GetName();
+    float layer_backing_thickness = config.layer_backing_thickness > 0 ? config.layer_backing_thickness / mm : 0.35f;
     std::string geometry_variation_name = config.tracker_variation.name;
     std::string geometry_variation_source = config.tracker_variation.source;
     std::string geometry_variation_json = config.tracker_variation.json;
@@ -269,6 +276,9 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("killed_step_limit_ekin_mev", &step_limit_kill_ekin, "killed_step_limit_ekin_mev/F");
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
+    run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");
+    run_info.Branch("layer_backing_material", &layer_backing_material);
+    run_info.Branch("layer_backing_thickness_mm", &layer_backing_thickness, "layer_backing_thickness_mm/F");
     run_info.Branch("geometry_variation_name", &geometry_variation_name);
     run_info.Branch("geometry_variation_source", &geometry_variation_source);
     run_info.Branch("geometry_variation_json", &geometry_variation_json);

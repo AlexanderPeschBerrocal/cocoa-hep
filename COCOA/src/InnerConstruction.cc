@@ -56,7 +56,16 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
     r_inn = config_obj.r_inn_calo;
     // Silicon sensors, their iron backing and the iron ID support can be
     // scaled in density or replaced by the tracker geometry variation.
-    iron = ComponentMaterial("layer_backing", Iron);
+    // Backing behind every silicon layer and disk: nominal 350 um of iron, or
+    // the material and thickness of Layer_backing_material /
+    // Layer_backing_thickness_mm (issue #82). Volumes placed behind the
+    // backing move by backingExtra; the field volume and the ID support keep
+    // their nominal positions.
+    iron = ComponentMaterial("layer_backing", config_obj.layer_backing_material.empty()
+                                                  ? Iron : NistMaterial(config_obj.layer_backing_material));
+    backingThickness = config_obj.layer_backing_thickness > 0
+                           ? static_cast<long double>(config_obj.layer_backing_thickness) : widthiron_add;
+    backingExtra = backingThickness - widthiron_add;
     elSi = ComponentMaterial("silicon_layers", ElSi);
     idSupportMaterial = ComponentMaterial("id_support", Iron);
 
@@ -76,6 +85,8 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
 					fCheckOverlaps
 	);
 
+	// Field volume and ID support use the nominal 350 um backing, so that they
+	// stay in place when Layer_backing_thickness_mm changes (issue #82).
 	float       SpaceForLayers        = r_inn - ( r_out_trkStr3 + widthiron_add );
 	float       GapBetweenIronLayers  = SpaceForLayers/(NumberOfIronLayers+1);
 	long double r_magField            = (r_out_trkStr3 + widthiron_add) + GapBetweenIronLayers;
@@ -221,8 +232,8 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
         const auto shift = variation.barrel_service_dr.find(static_cast<int>(layerIndex));
         const G4double dr = shift == variation.barrel_service_dr.end() ? 0. : shift->second;
         const bool shifted = dr != 0.;
-        const G4double carbonInnerRadius = layer.outerRadius + widthiron_add + 0.2 * mm + dr;
-        const G4double serviceRadius = layer.outerRadius + widthiron_add + 3.0 * mm + dr;
+        const G4double carbonInnerRadius = layer.outerRadius + widthiron_add + 0.2 * mm + dr + backingExtra;
+        const G4double serviceRadius = layer.outerRadius + widthiron_add + 3.0 * mm + dr + backingExtra;
 
         if (withCarbon) {
             auto* supportSolid = new G4Tubs(
@@ -355,7 +366,7 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
             for (G4int direction : {-1, 1}) {
                 new G4PVPlacement(
                     nullptr,
-                    G4ThreeVector(0., 0., direction * (layer.position + widthiron_add + 0.8 * mm)),
+                    G4ThreeVector(0., 0., direction * (layer.position + widthiron_add + 0.8 * mm + backingExtra)),
                     backingLV,
                     "Inner_Detailed_EndcapBacking_PL_" + suffix + "_" + std::to_string(direction),
                     MagFieldLV, false, direction, fCheckOverlaps);
@@ -852,7 +863,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 
 
 	length_cone_min = (r_out_trkPix)/tan(theta_min);
-	length_cone_max = length_cone_min+(widthiron_add)/tan(theta_min);
+	length_cone_max = length_cone_min+(backingThickness)/tan(theta_min);
 	if (direction == -1)
 	{
 		long double buf = length_cone_min;
@@ -906,11 +917,13 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 		);
 
 
-	G4Tubs *Cone_Trk_iron = new G4Tubs("Cone_Gap", r_inn_trkPix, r_out_trkPix, widthiron_add/2,  0, 2*M_PI);
+	// The backing starts widthiron_add/2 behind the disk centre (as for the
+	// nominal 350 um) and is backingThickness thick.
+	G4Tubs *Cone_Trk_iron = new G4Tubs("Cone_Gap", r_inn_trkPix, r_out_trkPix, backingThickness/2,  0, 2*M_PI);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Cone_Trk_iron, iron, "Inner_trkPix_LV_iron");
 	new G4PVPlacement(
 					0,               //* rotation
-					G4ThreeVector(0, 0,  -1* direction*(Abs_Position+widthiron_add)), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
+					G4ThreeVector(0, 0,  -1* direction*(Abs_Position+widthiron_add+backingExtra/2)), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
 					Inner_trkPix_LV_iron,          //* its logical volume
 					supName,          //* its name
 					MagFieldLV,                //* its mother  volume
@@ -928,7 +941,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 {
 	
 	long double l_Pix =  r_out_trkPix/tan(theta_min);
-	long double l_Pix_iron =  (r_out_trkPix+widthiron_add)/tan(theta_min);
+	long double l_Pix_iron =  (r_out_trkPix+backingThickness)/tan(theta_min);
 	
 
   	G4Tubs *Inner_trkPix = new G4Tubs("Inner_trkPix",r_inn_trkPix,r_out_trkPix, l_Pix, 0,config_obj.max_phi);
@@ -943,7 +956,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 					0 ,               // copy number
 					fCheckOverlaps
 	);
-	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+widthiron_add, l_Pix_iron,0,config_obj.max_phi);
+	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+backingThickness, l_Pix_iron,0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Inner_trkPix_iron, iron, "Inner_trkPix_LV_iron");
 	new G4PVPlacement(
 					0,                // no rotation
@@ -981,7 +994,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 					0 ,               // copy number
 					fCheckOverlaps
 	);
-	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+widthiron_add, length_var,0,config_obj.max_phi);
+	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+backingThickness, length_var,0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Inner_trkPix_iron, iron, "Inner_trkPix_LV_iron");
 	new G4PVPlacement(
 					0,                // no rotation

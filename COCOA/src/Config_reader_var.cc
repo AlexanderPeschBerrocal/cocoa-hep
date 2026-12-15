@@ -28,6 +28,8 @@ Config_reader_var::Config_reader_var()  :
     Layer_gap = 8;
     fieldValue = 0.0;
     max_charged_track_length_in_field = 1.0e6;
+    layer_backing_material = "";
+    layer_backing_thickness = -1.0;
     Material_ECAL = NULL;
     Material_HCAL = NULL;
 }

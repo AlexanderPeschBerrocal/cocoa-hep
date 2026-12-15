@@ -16,7 +16,9 @@
     {
         "Check_Geometry_overlap": false,
         "Use_inner_detector": true,
-        "Use_ID_support": true,
+        "Use_ID_support": false,
+        "Layer_backing_material": "G4_C",
+        "Layer_backing_thickness_mm": 4.25,
         "Use_detailed_tracker_material": true,
         "Max_eta_of_barrel_region": 1.5,
         "Max_eta_of_endcap_region": 3.0,

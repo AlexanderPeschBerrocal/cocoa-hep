@@ -104,11 +104,14 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command,
     double low = 0, high = 0;
     values >> low >> high;
     const bool is_eta = command == fGeantinoEta;
+    // |eta| <= 10 and |phi| <= 2 pi: allows [0, 2 pi] and [-pi, pi], keeps the
+    // span finite and the recorded (float) direction precise.
+    const double limit = is_eta ? 10. : 2. * M_PI + 1e-9;
     if ( !values || !std::isfinite(low) || !std::isfinite(high) || low > high ||
-         ( is_eta && std::max(std::abs(low), std::abs(high)) > 10. ) ) {
+         std::max(std::abs(low), std::abs(high)) > limit ) {
       G4ExceptionDescription message;
-      message << command->GetCommandPath() << " needs two finite numbers min <= max"
-              << ( is_eta ? " with |eta| <= 10" : "" ) << ", got '" << newValues << "'";
+      message << command->GetCommandPath() << " needs two numbers min <= max"
+              << ( is_eta ? " with |eta| <= 10" : " with |phi| <= 2 pi" ) << ", got '" << newValues << "'";
       // Reported as a failed command; COCOAMain stops the run with status 1.
       command->CommandFailed(fParameterOutOfRange, message);
       return;

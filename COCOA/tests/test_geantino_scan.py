@@ -175,6 +175,7 @@ def main():
     base = load_config(cocoa / "config/config_geantino_scan.json")
     run("bad_eta_order", base, "/generator/select particleGun\n/generator/geantino/eta 2 1\n/run/beamOn 1\n", expected=1)
     run("bad_eta_large", base, "/generator/select particleGun\n/generator/geantino/eta -20 1\n/run/beamOn 1\n", expected=1)
+    run("bad_phi_large", base, "/generator/select particleGun\n/generator/geantino/phi -7 1\n/run/beamOn 1\n", expected=1)
     run("bad_phi_text", base, "/generator/select particleGun\n/generator/geantino/phi abc 1\n/run/beamOn 1\n", expected=1)
     print("PASS: geantino scan", flush=True)
 

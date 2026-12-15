@@ -228,11 +228,11 @@ event is one geantino from the origin. Its direction is drawn uniformly in
 
 ```
 /generator/geantino/eta -3 3                    # default -3 3; |eta| <= 10
-/generator/geantino/phi 0 6.283185307179586     # rad, default 0 2*pi
+/generator/geantino/phi 0 6.283185307179586     # rad, default 0 2*pi; |phi| <= 2*pi
 ```
 
 using the run's random engine (reproducible with `--seed`). `phi 0 0` gives
-the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10)
+the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10, |phi| > 2π)
 stops the run with status 1. `Out_Tree` then holds only:
 
 | Branch | Type | Description |

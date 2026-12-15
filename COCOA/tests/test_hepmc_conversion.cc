@@ -460,6 +460,24 @@ void generated_mass(Converter& converter, TruthRecordGraph& graph)
         close(primary->GetPy(), 2000., "generated py");
         close(primary->GetPz(), 3000., "generated pz");
     }
+    // Rounding-level mismatches as produced by Pythia are accepted, a
+    // relative 1e-4 is not.
+    for (const double relative : {1.e-8, -1.e-8, 1.e-4}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* pion = particle(211, 1);
+        const double p = 553.562886, mass = 139.57;
+        pion->set_momentum(HepMC::FourVector(p, 0., 0., std::hypot(p, mass) * (1. + relative)));
+        pion->set_generated_mass(mass);
+        vertex(input, 0.)->add_particle_out(pion);
+        G4Event output;
+        if (std::abs(relative) < 1.e-6) {
+            converter.HepMC2G4(&input, &output);
+            close(output.GetPrimaryVertex()->GetPrimary()->GetMass(), mass, "mass with rounding-level mismatch");
+        } else {
+            expect_error([&] { converter.HepMC2G4(&input, &output); }, "Inconsistent HepMC energy");
+        }
+    }
     graph.clear();
     HepMC::GenEvent inconsistent(HepMC::Units::MEV, HepMC::Units::MM);
     auto* bad = particle(310, 1);

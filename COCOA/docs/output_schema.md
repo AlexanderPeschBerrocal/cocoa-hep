@@ -398,6 +398,44 @@ composition.
 - **Nuclear interactions of primary hadrons:** rows of `nucl_vtx_*` with
   `nucl_vtx_in_particle_idx >= 0`; their daughters are the `nucl_dau_*` rows with
   `nucl_dau_vtx_idx` equal to the vertex row.
+- **Dalitz decays (π⁰/η → γe⁺e⁻) of generator particles:** there is no separate
+  table; use the truth graph (`Save_truth_particle_graph` true, HepMC/Pythia
+  input). A Dalitz decay is a `node_*` row with `node_pdg_id` 111 (or 221) that
+  has an e⁺ (−11) and an e⁻ (11) child through `node_edge_start → node_edge_end`.
+  The decay vertex is `node_dec{x,y,z}` of the parent, and the legs' `particle_*`
+  rows are their `node_final_state_idx` (−1 if a leg was not passed to Geant4):
+
+  ```python
+  pdg = a["node_pdg_id"][ev]
+  children = collections.defaultdict(list)
+  for start, end in zip(a["node_edge_start"][ev], a["node_edge_end"][ev]):
+      children[start].append(end)
+  for m in np.flatnonzero((pdg == 111) | (pdg == 221)):
+      ep = [c for c in children[m] if pdg[c] == -11]
+      em = [c for c in children[m] if pdg[c] == 11]
+      if ep and em:  # Dalitz decay of node m
+          vertex = (a["node_decx"][ev][m], a["node_decy"][ev][m], a["node_decz"][ev][m])
+          rows = [a["node_final_state_idx"][ev][c] for c in (ep[0], em[0])]
+  ```
+
+  Measured in 14 TeV minimum bias (`config_minbias.json` with
+  `pt_min_gev = 0`, issue #91): 0.31 π⁰ Dalitz decays per event without and 0.32
+  with beam spot; for all of them both legs are in `particle_*` and the links are
+  consistent. Things to know:
+  - Select on the e⁺e⁻ pair, not on all three children: the graph holds only
+    particles passed to Geant4 and their ancestors, so the photon child is
+    missing when it is outside the generator acceptance (about 10 % of the
+    decays).
+  - The legs are soft (median pT ≈ 70–80 MeV). With `pt_min_gev = 0.5`, as in
+    `config_minbias.json`, only about 1 % of the pairs keep both legs (#47); use
+    `pt_min_gev = 0` for Dalitz studies.
+  - Only decays done by the generator are covered. A π⁰ produced and decayed by
+    Geant4 (e.g. in a hadronic interaction in the material) is not recorded.
+  - An edge points to the nearest recorded ancestor. A particle whose generator
+    parent flew less than 1 nm (e.g. leptons from short-lived resonances) hangs
+    from the beam node, so not every prompt e± has a π⁰ parent (175 of 200
+    prompt e± in the sample above did).
+  - η → γe⁺e⁻ is rare (branching ratio 0.7 %, none in 400 events).
 
 ## Changes from schema version 1
 

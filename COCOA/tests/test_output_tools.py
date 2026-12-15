@@ -165,9 +165,19 @@ def main():
         "node_phi out of range": lambda d: set_value(d, "node_phi", 4.0, first("node_phi")),
         "cell_topo_idx out of range": lambda d: set_value(d, "cell_topo_idx", 99999.0, first("cell_topo_idx")),
     }
-    not_reached = ak.to_list(a["conv_el_calo_reached"])
-    event, index = next((e, i) for e, row in enumerate(not_reached) for i, v in enumerate(row) if v == 0)
-    corruptions["calo_x set although not reached"] = lambda d: set_value(d, "conv_el_calo_x", 1.0, event, index)
+    # Calorimeter-face fields must be NaN for legs that did not reach it. Use a
+    # leg that did not reach the calorimeter if there is one; without the
+    # ID-support iron (config_minbias, #82) usually every leg reaches it, so
+    # mark a reached leg as not reached instead.
+    reached = ak.to_list(a["conv_el_calo_reached"])
+    legs = [(e, i, v) for e, row in enumerate(reached) for i, v in enumerate(row)]
+    unreached = [(e, i) for e, i, v in legs if v == 0]
+    if unreached:
+        event, index = unreached[0]
+        corruptions["calo_x set although not reached"] = lambda d: set_value(d, "conv_el_calo_x", 1.0, event, index)
+    else:
+        event, index = next((e, i) for e, i, v in legs if v == 1)
+        corruptions["calo_x set although not reached"] = lambda d: set_value(d, "conv_el_calo_reached", 0, event, index)
     for name, corrupt in corruptions.items():
         broken = copy.copy(data)
         broken.a = corrupt(a)

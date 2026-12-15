@@ -107,12 +107,16 @@ def main():
     compare(nominal, variants["B0_nominal"],
             ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json"])
 
+    # config_minbias has no ID-support iron (issue #82); switch it on to test
+    # its density scaling.
     precision = run("density_precision", {"name": "precision", "density_scale": {
-        "layer_backing": 1.10001, "id_support": 1.10002}})
+        "layer_backing": 1.10001, "id_support": 1.10002}},
+        change=lambda c: c["Geometry_definition"].update(Use_ID_support=True))
     def iron_densities(folder):
         volumes = json.loads((folder / "events.geometry.json").read_text())["volumes"]
         return {v["logical_name"]: v["material"]["density_g_per_cm3"] for v in volumes}
-    original, scaled = iron_densities(nominal), iron_densities(precision)
+    with_support = run("with_id_support", change=lambda c: c["Geometry_definition"].update(Use_ID_support=True))
+    original, scaled = iron_densities(with_support), iron_densities(precision)
     for name, factor in (("Inner_trkPix_LV_iron", 1.10001), ("Iron_gap_barrel_ID_LV", 1.10002)):
         assert np.isclose(scaled[name] / original[name], factor, rtol=1e-12, atol=0), name
 

@@ -110,8 +110,8 @@ error, so a typo cannot silently give the nominal geometry.
 | Component | Volumes | Can be switched off |
 | --- | --- | --- |
 | `silicon_layers` | silicon barrel layers and endcap disks | no |
-| `layer_backing` | 350 µm iron behind each silicon layer and disk | no |
-| `id_support` | iron ID support between tracker and calorimeter | no (use `Use_ID_support`) |
+| `layer_backing` | backing behind each silicon layer and disk (350 µm iron, or `Layer_backing_material`/`Layer_backing_thickness_mm`: 4.25 mm G4_C in `config_minbias.json`) | no |
+| `id_support` | iron ID support between tracker and calorimeter (off in `config_minbias.json`) | no (use `Use_ID_support`) |
 | `beam_pipe` | beryllium beam pipe | yes |
 | `pixel_support_tube` | carbon pixel support tube | yes |
 | `pixel_support_tube_rails` | iron guide rails inside the tube | yes |

@@ -313,7 +313,16 @@ int main(int argc, char **argv)
 	G4VUserPhysicsList *physics = new FTFP_BERT;
 	runManager->SetUserInitialization(physics);
 
-	runManager->Initialize();
+	// Geometry construction errors (e.g. overlapping volumes moved by a
+	// variation or the layer backing) stop the run like other fatal errors.
+	try
+	{
+		runManager->Initialize();
+	}
+	catch (const std::exception &error)
+	{
+		fatal_error(error.what());
+	}
 
 	if (config_var.check_geometry_overlap_only)
 	{

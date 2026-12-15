@@ -55,7 +55,7 @@ independent of any other configuration option.
 | `particle_pt`, `particle_eta`, `particle_phi`, `particle_e` | float | Generator momentum at production: pT, η, φ, total energy. |
 | `particle_prod_x`, `_y`, `_z` | float | Production vertex. |
 | `particle_isIso` | int | 1 if the scalar pT sum of other charged primaries within ΔR < min(10 GeV / pT, 0.2) is below 6 % of the particle's pT; 0 for neutral particles. |
-| `particle_truth_node_idx` | int | Row in `node_*` of this particle; -1 without truth graph. |
+| `particle_truth_node_idx` | int | Row in `node_*` of this particle; -1 without truth graph (`Save_truth_particle_graph` false, or a particle-gun run). |
 | `particle_track_idx` | int | Row in `track_*` of the emulated track; -1 if none. |
 | `particle_eta_extrap_calo`, `particle_phi_extrap_calo` | float | η, φ of the highest-energy same-PDG descendant step in the calorimeter. |
 | `particle_eta_extrap_its`, `particle_phi_extrap_its` | float | Same in the outermost inner-detector layer. |
@@ -188,12 +188,20 @@ Used by `conv_el_*` and `nucl_dau_*`.
 
 ## `node_*`: generator truth graph
 
-Written when `Save_truth_particle_graph` is true. One row per generator particle
-of interest (final-state particles and their relevant ancestors).
+Written when `Save_truth_particle_graph` is true; otherwise the branches are
+present but empty and `particle_truth_node_idx` is -1. The graph is built for
+events from the HepMC converter (Pythia8 or HepMC input); particle-gun events
+have no graph, so their `particle_*` rows have no node. One row per generator
+particle of interest: every particle passed to Geant4 (so every `particle_*` row
+of a HepMC event has a node), the incoming beams as roots (HepMC status 4 or no parents, also
+when the beam spot gives them a production vertex), and the ancestors that
+flew a non-zero distance, charm and bottom hadrons, and top quarks and W bosons.
+A node can have no edge, e.g. a particle without parents in a hand-written
+HepMC event. Neutrinos can be nodes without a `particle_*` row.
 
 | Branch | Type | Description |
 |---|---|---|
-| `node_idx` | int | Position of the node in the internal list of interesting particles (not a link). |
+| `node_idx` | int | Position of the node in the internal list of interesting particles; equals the row number (not a link). |
 | `node_pdg_id` | int | PDG ID. |
 | `node_pt`, `node_eta`, `node_phi`, `node_m` | float | Generator kinematics (MeV). η is NaN for particles along the beam axis. |
 | `node_isfinal` | int | Generator status code. |

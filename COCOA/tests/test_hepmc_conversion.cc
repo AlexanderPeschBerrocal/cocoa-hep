@@ -698,6 +698,7 @@ int main(int argc, char** argv)
         config.fiducial_cuts.pt_min = 0.5;
         config.fiducial_cuts.eta_max = 3.;
         config.fiducial_cuts.dR_cut = -1.;
+        config.Save_truth_particle_graph = true;
         G4Gamma::Definition();
         G4MesonConstructor().ConstructParticle();
         G4ParticleTable::GetParticleTable()->SetReadiness(true);

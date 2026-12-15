@@ -216,9 +216,11 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			if (!CheckVertexInsideWorld(G4ThreeVector(pos.x(), pos.y(), pos.z()) * mm))
 				continue;
 
-			m_truthrecordgraph.add_to_vector(pptr, m_truthrecordgraph.m_interesting_particles);
-
-			m_truthrecordgraph.add_all_moving_parents(pptr, m_truthrecordgraph.m_interesting_particles);
+			if (config_json_var.Save_truth_particle_graph)
+			{
+				m_truthrecordgraph.add_to_vector(pptr, m_truthrecordgraph.m_interesting_particles);
+				m_truthrecordgraph.add_all_moving_parents(pptr, m_truthrecordgraph.m_interesting_particles);
+			}
 
 			G4int pdgcode = (pptr)->pdg_id();
 			// skip neutrinos
@@ -277,7 +279,10 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 
 		g4event->AddPrimaryVertex(g4vtx.release());
 	}
-	m_truthrecordgraph.fill_truth_graph();
+	// Without Save_truth_particle_graph the node_* branches stay empty and
+	// particle_truth_node_idx is -1 (issue #57).
+	if (config_json_var.Save_truth_particle_graph)
+		m_truthrecordgraph.fill_truth_graph();
 }
 
 HepMC::GenEvent *HepMCG4Interface::GenerateHepMCEvent()

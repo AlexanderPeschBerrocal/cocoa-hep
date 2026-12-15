@@ -11,6 +11,7 @@ python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
+python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -47,6 +48,16 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The truth-graph suite (about 2 minutes) writes p p -> pi+ pi0 K0S with
+pi0 -> gamma gamma and a displaced K0S -> pi+ pi- twice: with the beams as
+incoming particles without a production vertex, and with the beams leaving a
+vertex at a smeared collision point, as Pythia writes them with beam spot. Both
+must give the same graph (beams as roots, 9 nodes, 10 edges), with a node for
+every `particle_*` row and NaN `node_eta` for the beams. A photon without
+parents must be a node without edges. With `Save_truth_particle_graph` false
+the `node_*` branches must be empty, `particle_truth_node_idx` -1 and the
+`particle_*` rows unchanged.
 
 The truth-record suite (about 2 minutes) shoots 10 GeV photons and protons
 from hand-written HepMC events through the detailed tracker without the

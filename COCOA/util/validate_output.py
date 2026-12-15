@@ -274,6 +274,10 @@ def run_checks(d: Data) -> Checker:
                     "node_final_state_idx and particle_truth_node_idx are inverse (both directions)")
             pdg_match = a["node_pdg_id"][linked] == a["particle_pdgid"][fs[linked]]
             c.check(bool(ak.all(pdg_match)), "linked node and particle have the same PDG ID")
+            # With a truth graph, every particle passed to Geant4 is a node (#57);
+            # events without nodes (no graph, particle gun) are exempt.
+            with_graph = ak.num(a["node_pdg_id"]) > 0
+            c.check(bool(ak.all(tn[with_graph] >= 0)), "every particle has a truth-graph node (events with a graph)")
         for side in ("node_edge_start", "node_edge_end"):
             c.check(valid_index(a[side], length["node"], 0), f"{side} -> node_*")
         edges = list(zip(ak.to_list(a["node_edge_start"]), ak.to_list(a["node_edge_end"])))
@@ -361,7 +365,8 @@ def run_checks(d: Data) -> Checker:
     if "node" in length:
         c.check(bool(ak.all(np.isfinite(a["node_pt"]) & (a["node_pt"] >= 0))), "node_pt finite and >= 0")
         c.check(bool(ak.all(np.isfinite(a["node_phi"]) & (abs(a["node_phi"]) <= np.pi + 1e-6))), "node_phi finite and in [-pi, pi]")
-        c.check(bool(ak.all(np.isfinite(a["node_eta"]) | (a["node_pt"] == 0))), "node_eta finite (except along the beam axis)")
+        c.check(bool(ak.all(np.isfinite(a["node_eta"]) | ((a["node_pt"] == 0) & np.isnan(a["node_eta"])))),
+                "node_eta finite (NaN along the beam axis)")
         c.check(bool(ak.all(np.isfinite(a["node_m"]))), "node_m finite")
     for column in ("conv_el_px", "conv_el_py", "conv_el_pz", "conv_el_e", "nucl_dau_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")

@@ -289,8 +289,12 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
         }
 
         // Polymer-substrate and copper annuli model front-end boards at both barrel ends.
+        // The front-end boards span from the layer to the services at their
+        // nominal radius (behind the layer backing). They do not follow a
+        // barrel_service_dr displacement, which moves only the carbon support
+        // and the cooling pipes (issue #41).
         const G4double boardInnerRadius = layer.outerRadius - 1.0 * mm;
-        const G4double boardOuterRadius = serviceRadius + 2.0 * mm;
+        const G4double boardOuterRadius = layer.outerRadius + widthiron_add + 3.0 * mm + backingExtra + 2.0 * mm;
         G4LogicalVolume* boardLV = nullptr;
         G4LogicalVolume* copperLV = nullptr;
         if (withBoards) {

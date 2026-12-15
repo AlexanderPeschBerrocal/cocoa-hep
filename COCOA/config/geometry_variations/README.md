@@ -81,7 +81,9 @@ error, so a typo cannot silently give the nominal geometry.
     "pixel_support_tube": { "dr_mm": 0.0, "dx_mm": 0.0, "dy_mm": 0.0, "dz_mm": 0.0 },
 
     // Radial shift of a barrel layer's carbon support and cooling pipes
-    // (layer index 0-4: pixel barrel, 5-8: strip barrel).
+    // (layer index 0-4: pixel barrel, 5-8: strip barrel). The front-end
+    // boards stay in place. Shifts below -0.2 mm (carbon support into the
+    // layer backing) are rejected.
     "barrel_service_dr_mm": { "6": 20.0 },
 
     // Additional material as tube segments.

@@ -15,6 +15,7 @@ python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
 python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
 python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
+python COCOA/tests/test_service_shift.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -51,6 +52,11 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a
++20 mm shift of barrel layer 6 moves its carbon support and its eight cooling
+pipes by exactly 20 mm and leaves the front-end boards unchanged; -0.1 mm is
+accepted, -10 mm is rejected when the variation is read.
 
 The fiducial-cuts suite (about 3 minutes) checks the cut policy: a K0L with
 pT = 990 MeV decaying beyond the calorimeter inner radius into a photon pair is

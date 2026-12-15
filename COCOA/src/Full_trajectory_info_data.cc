@@ -1,3 +1,4 @@
+#include <cmath>
 #include "Full_trajectory_info_data.hh"
 #include "DetectorConstruction.hh"
 #include "TruthRecordGraph.hh"
@@ -26,9 +27,8 @@ int Full_trajectory_info_data::DeltaR_iso(float px, float py, float pz ,size_t i
 
     size_t n_particles = fAllTrajectoryInfo.size();
     
-    float ptot_origin = sqrt(px*px+py*py+pz*pz);
-    float theta_origin = acos(pz/ptot_origin);
-    float eta_origin = -1*log(tan(theta_origin/2.));
+    // asinh(pz / pT): acos(pz / p) in float is NaN or inf for |eta| > ~8.7.
+    float eta_origin = std::asinh(pz / std::hypot(px, py));
     float phi_origin = atan2(py, px);
 
     float pT =  sqrt(px*px+py*py) / 1e3;
@@ -48,9 +48,7 @@ int Full_trajectory_info_data::DeltaR_iso(float px, float py, float pz ,size_t i
 	float py_loop   = fAllTrajectoryInfo.at(part_i).fMomentum.y();
 	float pz_loop   = fAllTrajectoryInfo.at(part_i).fMomentum.z();
 	float phi       = atan2(py_loop, px_loop);
-	float ptot_loop = sqrt(px_loop*px_loop+py_loop*py_loop+pz_loop*pz_loop);
-	float theta     = acos(pz_loop/ptot_loop);
-	float eta       = -1*log(tan(theta/2.));
+	float eta       = std::asinh(pz_loop / std::hypot(px_loop, py_loop));
 	float dphi      = acos(cos(phi_origin-phi));
 	float deta      = eta_origin-eta;
 	float dr        = sqrt(dphi*dphi+deta*deta);
@@ -79,9 +77,11 @@ void Full_trajectory_info_data::fill_var(){
         float px    = trajectory.fMomentum.x();
         float py    = trajectory.fMomentum.y();
         float pz    = trajectory.fMomentum.z();
-        float p     = sqrt( px * px + py * py + pz * pz ); // Have some 4-momentum object at some point (but would like to circumvent ROOT). PR.
-        float theta = acos( pz / p );
-        float eta   = -1.0 * log( tan( 0.5 * theta ) );
+        // asinh(pz / pT) in double precision: acos(pz / p) in float rounds to
+        // theta = 0 (eta = inf) or NaN beyond |eta| ~ 8.7 (issue #47, wide
+        // eta_max). Along the beam axis (pT = 0) eta stays +-inf.
+        const double momentum_pt = std::hypot( trajectory.fMomentum.x(), trajectory.fMomentum.y() );
+        float eta   = std::asinh( trajectory.fMomentum.z() / momentum_pt );
         float phi   = GetPhi( px, py );
 
         particle_pdgid.push_back(trajectory.fPDGCode);

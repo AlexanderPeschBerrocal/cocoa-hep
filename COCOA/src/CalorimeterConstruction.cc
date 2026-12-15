@@ -15,6 +15,7 @@
 #include "G4Tubs.hh"
 #include "G4CutTubs.hh"
 #include "G4Cons.hh"
+#include "G4Polycone.hh"
 
 #include "G4SystemOfUnits.hh"
 #include "G4IntersectionSolid.hh"
@@ -246,6 +247,39 @@ void CalorimeterConstruction::Barrel_Calorimeter()
 }
 
 
+// One eta ring of a barrel layer: r_inn <= rho <= r_out and
+// rho * tan(theta_rear) <= direction * z <= rho * tan(theta_front), with the
+// angles measured from the xy-plane. Along z the inner radius is r_inn and
+// then follows the front cone, the outer radius follows the rear cone and then
+// is r_out; both are linear between the z of the four corners, so a G4Polycone
+// with z-planes there is exact (and, unlike G4GenericPolycone, it is read by
+// ROOT's GDML parser).
+static G4VSolid *BarrelRing( long double r_inn, long double r_out, long double theta_rear, long double theta_front, int direction )
+{
+    const double tr = tan( (double)theta_rear ), tf = tan( (double)theta_front );
+    const double ri = (double)r_inn, ro = (double)r_out;
+    std::vector<double> planes = { ri * tr, ro * tr, ri * tf, ro * tf }; // |z| of the corners
+    std::sort( planes.begin(), planes.end() );
+    planes.erase( std::unique( planes.begin(), planes.end(), []( double a, double b ) { return std::fabs( a - b ) < 1e-9; } ), planes.end() );
+    std::vector<double> z, rmin, rmax;
+    for ( double plane : planes ) {
+	z.push_back( plane );
+	const double outer = tr > 0 ? std::min( ro, plane / tr ) : ro;
+	// At the corners where the two radii meet, rounding must not put the
+	// inner one outside.
+	rmin.push_back( std::min( std::max( ri, plane / tf ), outer ) );
+	rmax.push_back( outer );
+    }
+    if ( direction < 0 ) {
+	std::reverse( z.begin(), z.end() );
+	std::reverse( rmin.begin(), rmin.end() );
+	std::reverse( rmax.begin(), rmax.end() );
+	for ( double &value : z )
+	    value = -value;
+    }
+    return new G4Polycone( "Barrel_Cell_ring", 0.0, 2.0 * M_PI, (G4int)z.size(), z.data(), rmin.data(), rmax.data() );
+}
+
 void CalorimeterConstruction::Build_Barrel_CAL(int NumberOfPixel, int cellMergeFactor, long double d_eta, long double d_phi, long double r_inn, long double r_out, long double previous_layers_delta_r, G4Material *Material_CAL, G4VisAttributes *VisAtt, const char *LV, const char *PL, int direction)
 {
 
@@ -315,6 +349,15 @@ void CalorimeterConstruction::Build_Barrel_CAL(int NumberOfPixel, int cellMergeF
 		vector_rear.set(  0.0, vy_rear, direction * vz_rear);
 		vector_front.set( 0.0, vy_front, direction * vz_front);
 
+		if ( !config_json_var.calorimeter_cell_volumes ) {
+		    // One volume per eta ring: rho * tan(theta_rear) < direction * z <=
+		    // rho * tan(theta_front), r_inn <= rho <= r_out. The cells below
+		    // approximate these cones by planes through the origin, which is
+		    // exact only in the middle of a phi cell; the two shapes differ by
+		    // at most a fraction 1 - cos(d_phi / 2) of the cone height.
+		    cells_maxNPixels.push_back( BarrelRing( r_inn, r_out, theta_rear, theta_front, direction ) );
+		    continue;
+		}
 		if ( iCell == 0 ) {
 		    cell_tube_subtrahend = (G4CSGSolid*)(new G4Tubs( "Barrel_Cell_subtrahend",
 						       0.9 * r_inn,
@@ -359,14 +402,15 @@ void CalorimeterConstruction::Build_Barrel_CAL(int NumberOfPixel, int cellMergeF
 							    Material_CAL,
 							    LV );
 		int iPhi = 0;
-		for (auto angle = 0; angle < NumberOfPixel; angle++) //* loop that creates detector pixels in phi axis
+		const int nPhiPlacements = config_json_var.calorimeter_cell_volumes ? NumberOfPixel : 1;
+		for (auto angle = 0; angle < nPhiPlacements; angle++) //* loop that creates detector pixels in phi axis
 		{
 		        ++iPhi;
 			zRot = new G4RotationMatrix;
 			zRot->rotateZ( angle * d_phi );
 			new G4PVPlacement(
 				zRot,
-				G4ThreeVector(0.0, 0.0, -direction * 0.5 * length), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
+				G4ThreeVector(0.0, 0.0, config_json_var.calorimeter_cell_volumes ? -direction * 0.5 * length : 0.0), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
 				CAL_LV,											    //* its logical volume
 				( std::string( PL ) + "_" + std::to_string( iEta ) + "_" + std::to_string( iPhi ) ).c_str(), //* its name
 				GlobalLV,										    //* its mother  volume
@@ -426,8 +470,8 @@ void CalorimeterConstruction::Build_EndCap_CAL(int NumberOfPixel, int cellMergeF
 				     direction == 1 ? r_low_outer_prime : r_low_inner,
 				     direction == 1 ? r_up_outer_prime : r_up_inner,
 				     0.5 * delta_z_1 + Delta_z,
-				     (M_PI - d_phi) / 2,
-				     d_phi );
+				     config_json_var.calorimeter_cell_volumes ? (M_PI - d_phi) / 2 : 0.0,
+				     config_json_var.calorimeter_cell_volumes ? (double)d_phi : (double)config_json_var.max_phi ); // full ring unless cell volumes
 
 	    
 	    G4Tubs* tubs_subtrahend = new G4Tubs( "helper_tubs_subtrahend",
@@ -454,7 +498,8 @@ void CalorimeterConstruction::Build_EndCap_CAL(int NumberOfPixel, int cellMergeF
 	    G4LogicalVolume *endCap_LV_posdir = new G4LogicalVolume( ptr_cells_final->at(iEta),
 								     Material_CAL,
 								     LV );
-	    for (auto iPhi = 0;  iPhi < NumberOfPixel; ++iPhi) {
+	    const int nPhiPlacements = config_json_var.calorimeter_cell_volumes ? NumberOfPixel : 1;
+	    for (auto iPhi = 0;  iPhi < nPhiPlacements; ++iPhi) {
 		zRot = new G4RotationMatrix;
 		zRot->rotateZ( iPhi * d_phi);
 		new G4PVPlacement( zRot,																		   //* rotation

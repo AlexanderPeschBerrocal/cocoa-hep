@@ -11,6 +11,7 @@ python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
+python COCOA/tests/test_calorimeter_options.py /path/to/build/COCOA
 python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
 python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
@@ -52,6 +53,18 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit must stop the run with
 status 1.
+
+The calorimeter-option suite (about 2 minutes) compares a 400-geantino
+material scan with one volume per calorimeter cell (default) and with
+`Calorimeter_cell_volumes: false` (one volume per η ring): the X0 and λ per
+layer must agree. It then
+simulates a 20 GeV π+ with the default settings, with the calorimeter neutron
+and time cuts, and with `Kill_particles_entering_calorimeter`. The primary's
+tracker truth and calorimeter-face columns must be bit-identical, `RunInfo`
+must record the settings and count the killed tracks, and with the calorimeter
+kill the calorimeter tables must be empty (no noise either) and the pion must
+end outside the tracker, with its calorimeter extrapolation at the entry point. A negative or non-numeric cut and a
+non-boolean switch must stop the run with status 1.
 
 The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a
 +20 mm shift of barrel layer 6 moves its carbon support and its eight cooling

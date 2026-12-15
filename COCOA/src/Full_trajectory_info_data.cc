@@ -144,6 +144,8 @@ void Full_trajectory_info_data::clear()
 {
     fAllTrajectoryInfo.clear();
     fAllConvElectrons.clear();
+    std::fill(m_primary_of.begin(), m_primary_of.end(), -1);
+    std::fill(m_conv_leg_of.begin(), m_conv_leg_of.end(), -1);
     for (auto *v : {&particle_pdgid, &particleisIso, &particle_g4_track_id, &particle_truth_node_idx,
                     &particle_end_process_type, &particle_end_process_subtype, &particle_end_in_tracker,
                     &particle_end_material_idx, &particle_end_volume_idx, &particle_n_scatters_tracker,

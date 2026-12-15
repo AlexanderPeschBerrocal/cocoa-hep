@@ -1,7 +1,9 @@
 /generator/select pythia8
 /generator/pythia8/verbose 0
 /generator/pythia8/read HardQCD:all = on
-/tracking/storeTrajectory 1
+# G4Trajectory objects are not used by COCOA (its own truth record is filled
+# in the tracking and stepping actions); storing them costs time and memory.
+/tracking/storeTrajectory 0
 /generator/pythia8/QuarkGluon 111
 /generator/pythia8/minEnergy 20
 /generator/pythia8/maxEnergy 20

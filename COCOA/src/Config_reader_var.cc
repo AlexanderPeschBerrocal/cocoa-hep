@@ -28,6 +28,10 @@ Config_reader_var::Config_reader_var()  :
     Layer_gap = 8;
     fieldValue = 0.0;
     max_charged_track_length_in_field = 1.0e6;
+    calorimeter_cell_volumes = true;
+    calorimeter_neutron_ekin_cut = 0.0;
+    calorimeter_time_cut = 0.0;
+    kill_particles_entering_calorimeter = false;
     layer_backing_material = "";
     layer_backing_thickness = -1.0;
     Material_ECAL = NULL;

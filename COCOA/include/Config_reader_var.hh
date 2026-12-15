@@ -127,6 +127,11 @@ public:
     long double Layer_gap;
     long double fieldValue;
     double max_charged_track_length_in_field; // 0: no limit
+    // Calorimeter geometry and transport (docs/output_schema.md, Configuration keys).
+    bool calorimeter_cell_volumes;            // one placed volume per cell (default) or per eta ring
+    double calorimeter_neutron_ekin_cut;      // outside the tracker region; 0: off
+    double calorimeter_time_cut;              // outside the tracker region; 0: off
+    bool kill_particles_entering_calorimeter;
     // Backing behind every silicon layer and disk (issue #82). Empty material:
     // the nominal iron; thickness < 0: the nominal 350 um.
     std::string layer_backing_material;

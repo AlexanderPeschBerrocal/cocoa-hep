@@ -45,9 +45,11 @@ CMS tracker. The GDML file is not in the repository; see
   nuclear interactions, `Volumes.in_tracker`) works unchanged. Regions and
   production cuts stored in the file are not imported; COCOA's cuts apply.
 - **Names.** Every volume, placement, solid and material the file defines is
-  renamed to `name_prefix` + its name without the `0x...` pointer suffix of
-  Geant4's GDML writer (`CMS_Tracker`, `CMS_Silicon`). NIST materials (`G4_*`)
-  keep their names. Elements and isotopes only lose the suffix. The prefix
+  renamed to `name_prefix` + its name without memory addresses: the `0x...`
+  suffix of Geant4's GDML writer and addresses inside names, as in DD4hep-based
+  CMS dumps (`CMS_Tracker`, `CMS_Silicon`). Without them, the geometry
+  fingerprint is the same for every dump of the same geometry. NIST materials
+  (`G4_*`) keep their names. Elements and isotopes only lose the addresses. The prefix
   keeps imported names apart from COCOA's: calorimeter cells are recognised by
   names starting with `ECAL`/`HCAL`, so the prefix may not start with `ECAL`,
   `HCAL` or `Inner`. The `Volumes` and `Materials` trees also list what the
@@ -78,7 +80,72 @@ CMS tracker. The GDML file is not in the repository; see
   concept for imported trackers (e.g. a density scale per sub-detector, extra
   volumes in gaps) would be a separate feature.
 
-## The CMS Phase-1 tracker
+## CMS geometries from CMSSW (issue #137)
+
+CMSSW (Apache-2.0, on `/cvmfs/cms.cern.ch`) writes the Geant4 geometry of any of
+its geometry scenarios as GDML (`g4SimHits.FileNameGDML`). `util/cmssw/`
+contains the dump configuration and a driver that sets up CMSSW, dumps a
+scenario and extracts the tracker and the beam pipe for `Tracker_gdml`:
+
+```bash
+COCOA/util/cmssw/dump_cms_tracker.sh 2018 <outdir>          # CMSSW_16_1_4 by default
+# -> <outdir>/cms_2018_full.gdml, cms_2018_tracker.gdml, cms_2018.log, cms_2018.provenance.txt
+```
+
+`CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
+created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
+15–45 s and up to 1.3 GB. The provenance file records the release, scenario,
+era, commands and SHA-256 of both files. The validated scenarios
+(CMSSW_16_1_4, el9_amd64_gcc13, 2026-12-16):
+
+| Phase | Scenario | Era | Geometry | `Tracker_gdml` volumes | Internal overlaps |
+|---|---|---|---|---|---|
+| Phase-0 | `2016` | – | DDD | `Tracker`, `BeamTube1`–`3` | 37 (real, up to mm; TOB, TIB rails, BCM1F/PLT) |
+| Phase-1 | `2017`, `2018` | – | DDD | `Tracker`, `BeamTube1`–`3` | 0 |
+| Phase-1, Run 3 | `2024`, `2026` | `Run3_2024`, `Run3_2026` | DD4hep | `tracker_Tracker`, `beampipe_BeamTube1`, `_2`, `_4` | 6 (rounding: 1.5 nm, 47 fm) |
+| Phase-2 | `Run4D121` (baseline, tracker T35), `Run4D114` (T39) | `Phase2C22I13M9`, `Phase2C17I13M9` | DDD | `Tracker`, `BeamTube1`, `2`, `4` | 0 |
+
+Other scenarios (`Configuration/Geometry/README.md` in CMSSW lists them, e.g.
+`2015`, `2021`–`2025`, `Run4D104`–`D125`, and the tracker-material variants
+`2018FlatMinus10Percent` … `FlatPlus10Percent`, `ZeroMaterial`) work the same
+way with `dump_gdml_cfg.py scenario=… era=… dd4hep=…`; the era registers the
+sensitive detectors of the scenario, and Run-3 eras need `dd4hep=1`.
+
+Notes:
+
+- **The Phase-2 `Tracker` volume also holds the Barrel Timing Layer** of the
+  MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m). The driver drops it
+  (`gdml_extract.py --drop BarrelTimingLayer`); `--with-timing` keeps it. The
+  endcap timing layer is outside `Tracker`.
+- **Names.** DD4hep-based dumps prefix names with their namespace
+  (`tracker_Tracker`) and their solids carry a second memory address inside the
+  name. COCOA removes every address from imported names, so the geometry
+  fingerprint is the same for every dump of a scenario.
+- Dumps of the same scenario differ in the memory addresses only: imported in
+  COCOA they give the same geometry fingerprint and the same X0 per geantino.
+- 2017 and 2018 have the same tracker, so have 2024 and 2026, and Run4D114 and
+  Run4D121 (in material: their trackers differ in pixel sensor types only).
+
+X/X0 of the tracker and the beam pipe inside it, geantino scan (4000 geantinos,
+|η| < 3, ±0.05 windows):
+
+| \|η\| | 0.1 | 0.5 | 1.0 | 1.3 | 1.6 | 2.0 | 2.4 | 2.8 |
+|---|---|---|---|---|---|---|---|---|
+| 2016 (Phase-0) | 0.386 | 0.649 | 1.275 | 1.979 | 1.912 | 1.650 | 1.232 | 0.940 |
+| 2018 (Phase-1) | 0.383 | 0.653 | 1.283 | 1.850 | 1.798 | 1.496 | 1.292 | 1.525 |
+| 2024 (Phase-1, Run 3) | 0.381 | 0.650 | 1.279 | 1.848 | 1.801 | 1.496 | 1.293 | 1.525 |
+| Run4D121 (Phase-2, without BTL) | 0.367 | 0.417 | 0.600 | 0.811 | 0.778 | 0.726 | 1.039 | 0.965 |
+| Run4D121 with BTL | 0.751 | 0.836 | 1.187 | 1.575 | 0.796 | 0.726 | 1.039 | 0.965 |
+
+**The 2018 dump and `cms2018.gdml`** have the same tracker structure (all
+394,874 volume instances, the same counts per volume); on the same 4000
+geantinos the X0 agrees to a median relative difference of 1.5e-7, at most
+1 %, 0.15 % less on average. The only difference is the material
+`SupplyTubeConn3_Upgrade` (pixel supply-tube connector), whose X0 is 12 %
+larger in CMSSW_16_1_4 at the same density. Material names differ in spelling
+(`Aluminium_2219` vs `Aluminium2219`). The 2018 dump has no undefined solid.
+
+## The CMS Phase-1 tracker (`cms2018.gdml`)
 
 The example configs use the tracker of the CMS 2018 geometry scenario, written
 as GDML by CMSSW_16_1_4 (Apache-2.0) and reduced to the tracker and the beam

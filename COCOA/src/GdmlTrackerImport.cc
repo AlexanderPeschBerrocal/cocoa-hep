@@ -15,7 +15,7 @@
 
 #include <cstddef>
 #include <map>
-#include <regex>
+#include <cctype>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -23,11 +23,36 @@
 
 namespace
 {
-// The 0x... pointer suffix that Geant4's GDML writer appends to every name.
+// Removes memory addresses from a name: the 0x... suffix that Geant4's GDML
+// writer appends to every name, and addresses inside names (DD4hep-based CMS
+// geometries name solids "<name>_shape_0x<address>", so their GDML names hold
+// two addresses in a row). Addresses differ between runs of the writer; left
+// in, they would change the geometry fingerprint of an identical geometry.
+// An address is "0x" followed by hexadecimal digits up to the next "0x", the
+// first other character or the end of the name: any number of digits at the
+// end of the name (the writer's suffix), at least 8 inside it.
 std::string StripPointer(const std::string &name)
 {
-    static const std::regex suffix("0x[0-9a-fA-F]+$");
-    return std::regex_replace(name, suffix, "");
+    const auto is_hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+    std::string result;
+    std::size_t i = 0;
+    while (i < name.size())
+    {
+        if (name.compare(i, 2, "0x") == 0)
+        {
+            std::size_t end = i + 2;
+            while (end < name.size() && is_hex(name[end]) && name.compare(end, 2, "0x") != 0)
+                ++end;
+            const std::size_t digits = end - (i + 2);
+            if (digits >= 8 || (digits > 0 && end == name.size()))
+            {
+                i = end;
+                continue;
+            }
+        }
+        result += name[i++];
+    }
+    return result;
 }
 
 struct Occurrence

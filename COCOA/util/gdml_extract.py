@@ -9,11 +9,16 @@ elements and isotopes that nothing kept refers to. Volumes therefore keep
 their global position: a volume placed at (x, y, z) in the world of the input
 sits at the same place in the world of the output.
 
+--drop removes a volume, with everything inside it, wherever it is placed
+inside the kept volumes (e.g. a timing layer inside a tracker envelope). The
+space it occupied keeps the material of its mother.
+
 Auxiliary information (per-volume production cuts, regions in <userinfo>) is
 dropped by default: COCOA does not import it (--keep-auxiliary keeps it).
 
 The output starts with a comment that records the input file and its SHA-256
-and the kept volumes. The same input and options give the same output file.
+and the kept and dropped volumes. The same input and options give the same output
+file.
 
 Example (CMS Phase-1 tracker and the beam pipe inside it, docs/gdml_tracker.md):
 
@@ -59,7 +64,7 @@ def daughter_refs(volume):
     return refs
 
 
-def extract(root, keep_names, keep_auxiliary=False):
+def extract(root, keep_names, keep_auxiliary=False, drop_names=()):
     structure = root.find("structure")
     volumes = {volume.get("name"): volume for volume in structure}
     world = root.find("setup/world").get("ref")
@@ -67,6 +72,23 @@ def extract(root, keep_names, keep_auxiliary=False):
     by_stripped = {}
     for name in volumes:
         by_stripped.setdefault(strip(name), []).append(name)
+
+    # Dropped volumes: remove every placement of them (all volumes of that name).
+    drop = set()
+    for name in drop_names:
+        matches = by_stripped.get(name) or ([name] if name in volumes else [])
+        if not matches:
+            raise SystemExit(f"gdml_extract: no volume named '{name}' to drop")
+        if name in keep_names:
+            raise SystemExit(f"gdml_extract: '{name}' is both kept and dropped")
+        drop.update(matches)
+    n_dropped = 0
+    for volume in structure:
+        for placement in list(volume):
+            if placement.tag in PLACEMENT_TAGS and any(
+                    ref.get("ref") in drop for ref in placement.iter("volumeref")):
+                volume.remove(placement)
+                n_dropped += 1
     keep = set()
     for name in keep_names:
         matches = by_stripped.get(name) or ([name] if name in volumes else [])
@@ -168,6 +190,7 @@ def extract(root, keep_names, keep_auxiliary=False):
             root.remove(userinfo)
 
     return {
+        "dropped_placements": n_dropped,
         "volumes": len(kept_volumes),
         "solids": len(used_solids),
         "materials": sum(1 for entry in materials_section if entry.tag == "material"),
@@ -181,27 +204,32 @@ def main(argv=None):
     parser.add_argument("output")
     parser.add_argument("--keep", action="append", required=True, metavar="VOLUME",
                         help="logical volume to keep with its contents (name without the 0x suffix); repeatable")
+    parser.add_argument("--drop", action="append", default=[], metavar="VOLUME",
+                        help="volume to remove, with its contents, wherever it is placed; repeatable")
     parser.add_argument("--keep-auxiliary", action="store_true",
                         help="keep per-volume auxiliary information and <userinfo> (regions)")
     args = parser.parse_args(argv)
 
     tree = ET.parse(args.input)
     root = tree.getroot()
-    summary = extract(root, args.keep, args.keep_auxiliary)
+    summary = extract(root, args.keep, args.keep_auxiliary, args.drop)
 
     provenance = (
         "\n  Extracted by COCOA/util/gdml_extract.py\n"
         f"  input:  {os.path.basename(args.input)}\n"
         f"  sha256: {sha256(args.input)}\n"
         f"  kept volumes: {', '.join(args.keep)}\n"
-        f"  mother volumes kept for placement: {', '.join(summary['mothers'])}\n"
+        + (f"  dropped volumes: {', '.join(args.drop)} ({summary['dropped_placements']} placements)\n"
+           if args.drop else "")
+        + f"  mother volumes kept for placement: {', '.join(summary['mothers'])}\n"
         f"  auxiliary information: {'kept' if args.keep_auxiliary else 'dropped'}\n")
     # "--" may not appear inside an XML comment (file names could contain it).
     root.insert(0, ET.Comment(provenance.replace("--", "- -")))
     ET.indent(tree, space="  ")
     tree.write(args.output, encoding="UTF-8", xml_declaration=True)
     print(f"{args.output}: {summary['volumes']} volumes, {summary['solids']} solids, "
-          f"{summary['materials']} materials (mothers kept: {', '.join(summary['mothers'])})")
+          f"{summary['materials']} materials (mothers kept: {', '.join(summary['mothers'])})"
+          + (f"; dropped {summary['dropped_placements']} placements of {', '.join(args.drop)}" if args.drop else ""))
 
 
 if __name__ == "__main__":

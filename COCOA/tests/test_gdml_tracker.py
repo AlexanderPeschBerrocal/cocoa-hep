@@ -14,6 +14,9 @@ segmentation, config_default.json without COCOA's tracker keys):
 - names: imported volumes and materials carry the prefix, the pointer suffix
   is gone, COCOA builds none of its tracker volumes, RunInfo records file,
   MD5, volumes and prefix and use_inner_detector = 0;
+- the geometry fingerprint does not depend on the memory addresses in the
+  GDML names (also addresses inside a name, as in DD4hep-based CMS dumps): a
+  copy of the file with other addresses gives the same fingerprint;
 - the internal overlap check (Check_Geometry_overlap) finds two overlapping
   boxes inside an imported volume;
 - failures with status 1 and a message: missing file, empty volume list,
@@ -46,65 +49,16 @@ import uproot
 PREFIX = "T_"
 N_GEANTINOS = 2000
 
-# Holder: a vacuum cylinder holding the lead shell (r 300-310 mm, half length
-# 1000 mm) 100 mm below its centre. Placed at z = +200 mm rotated by 180
+# fixtures/synthetic_tracker.gdml. Holder: a vacuum cylinder holding the lead
+# shell (r 300-310 mm, half length 1000 mm) 100 mm below its centre. Placed at z = +200 mm rotated by 180
 # degrees about x (shell centre at z = +300) and at z = -2000 mm (shell centre
 # at z = -2100). Arm: a vacuum ring holding a lead slab at x = +600 mm; placed
 # rotated by 90 degrees about z, so that the slab is found at y = -600 mm
 # (Geant4 and TGeo read a GDML rotation as the inverse of the object rotation).
-# The swapped composition order would put the first shell at z = +100.
-SYNTHETIC_GDML = """<?xml version="1.0" encoding="UTF-8"?>
-<gdml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="gdml.xsd">
-  <define/>
-  <materials>
-    <element name="Pb0x11" formula="Pb" Z="82"><atom value="207.2"/></element>
-    <element name="H0x12" formula="H" Z="1"><atom value="1.008"/></element>
-    <material name="Lead0x21" state="solid"><D value="11.35"/><fraction n="1" ref="Pb0x11"/></material>
-    <material name="Vacuum0x22" state="gas"><D value="1e-20"/><fraction n="1" ref="H0x12"/></material>
-  </materials>
-  <solids>
-    <box name="WorldBox0x31" x="10000" y="10000" z="10000" lunit="mm"/>
-    <tube name="ShellTube0x32" rmin="300" rmax="310" z="2000" deltaphi="360" aunit="deg" lunit="mm"/>
-    <tube name="HolderTube0x33" rmin="0" rmax="320" z="2200" deltaphi="360" aunit="deg" lunit="mm"/>
-    <box name="SlabBox0x34" x="20" y="600" z="800" lunit="mm"/>
-    <tube name="ArmTube0x35" rmin="500" rmax="700" z="1000" deltaphi="360" aunit="deg" lunit="mm"/>
-    <box name="DupBox0x36" x="10" y="10" z="10" lunit="mm"/>
-    <tube name="BigTube0x37" rmin="1400" rmax="1600" z="200" deltaphi="360" aunit="deg" lunit="mm"/>
-    <tube name="CrowdTube0x38" rmin="800" rmax="900" z="200" deltaphi="360" aunit="deg" lunit="mm"/>
-    <box name="CrowdBox0x39" x="40" y="40" z="40" lunit="mm"/>
-  </solids>
-  <structure>
-    <volume name="Shell0x41"><materialref ref="Lead0x21"/><solidref ref="ShellTube0x32"/></volume>
-    <volume name="Holder0x42"><materialref ref="Vacuum0x22"/><solidref ref="HolderTube0x33"/>
-      <physvol name="Shell_PV0x51"><volumeref ref="Shell0x41"/><position name="p1" x="0" y="0" z="-100" unit="mm"/></physvol>
-    </volume>
-    <volume name="Slab0x43"><materialref ref="Lead0x21"/><solidref ref="SlabBox0x34"/></volume>
-    <volume name="Arm0x44"><materialref ref="Vacuum0x22"/><solidref ref="ArmTube0x35"/>
-      <physvol name="Slab_PV0x52"><volumeref ref="Slab0x43"/><position name="p2" x="600" y="0" z="0" unit="mm"/></physvol>
-    </volume>
-    <volume name="Dup0x45"><materialref ref="Lead0x21"/><solidref ref="DupBox0x36"/></volume>
-    <volume name="Dup0x46"><materialref ref="Lead0x21"/><solidref ref="DupBox0x36"/></volume>
-    <volume name="Big0x47"><materialref ref="Lead0x21"/><solidref ref="BigTube0x37"/></volume>
-    <volume name="CrowdBox0x48"><materialref ref="Lead0x21"/><solidref ref="CrowdBox0x39"/></volume>
-    <volume name="Crowd0x49"><materialref ref="Vacuum0x22"/><solidref ref="CrowdTube0x38"/>
-      <physvol name="CrowdA0x53"><volumeref ref="CrowdBox0x48"/><position name="p3" x="850" y="0" z="0" unit="mm"/></physvol>
-      <physvol name="CrowdB0x54"><volumeref ref="CrowdBox0x48"/><position name="p4" x="850" y="10" z="0" unit="mm"/></physvol>
-    </volume>
-    <volume name="World0x40"><materialref ref="Vacuum0x22"/><solidref ref="WorldBox0x31"/>
-      <physvol name="HolderA0x55" copynumber="1"><volumeref ref="Holder0x42"/>
-        <position name="p5" x="0" y="0" z="200" unit="mm"/><rotation name="r5" x="180" y="0" z="0" unit="deg"/></physvol>
-      <physvol name="HolderB0x56" copynumber="2"><volumeref ref="Holder0x42"/>
-        <position name="p6" x="0" y="0" z="-2000" unit="mm"/></physvol>
-      <physvol name="Arm0x57"><volumeref ref="Arm0x44"/><rotation name="r7" x="0" y="0" z="90" unit="deg"/></physvol>
-      <physvol name="DupA0x58"><volumeref ref="Dup0x45"/><position name="p8" x="3000" y="0" z="0" unit="mm"/></physvol>
-      <physvol name="DupB0x59"><volumeref ref="Dup0x46"/><position name="p9" x="3100" y="0" z="0" unit="mm"/></physvol>
-      <physvol name="Big0x5a"><volumeref ref="Big0x47"/><position name="p10" x="0" y="0" z="2500" unit="mm"/></physvol>
-      <physvol name="Crowd0x5b"><volumeref ref="Crowd0x49"/><position name="p11" x="0" y="0" z="0" unit="mm"/></physvol>
-    </volume>
-  </structure>
-  <setup name="Default" version="1.0"><world ref="World0x40"/></setup>
-</gdml>
-"""
+# The swapped composition order would put the first shell at z = +100. The
+# shell's solid has a DD4hep-style name with two addresses. Big sticks out of
+# the tracker volume, Dup is ambiguous, Crowd holds two overlapping boxes.
+SYNTHETIC_GDML = (Path(__file__).resolve().parent / "fixtures/synthetic_tracker.gdml").read_text()
 
 # CMS Phase-1 tracker X/X0 (issue #121: phi-averaged ray traces of cms2018.gdml).
 CMS_X0 = {0.1: 0.39, 1.0: 1.30, 1.3: 1.85, 1.6: 1.81, 2.0: 1.51, 2.4: 1.34}
@@ -251,6 +205,25 @@ def main():
     assert run_info["use_inner_detector"][0] == 0 and run_info["use_id_support"][0] == 0
     assert run_info["layer_backing_material"][0] == ""
     print("PASS names: prefixed, no pointer suffix, no COCOA tracker volumes; RunInfo records the import", flush=True)
+
+    # --- Fingerprint independent of the addresses in the names -----------------
+    other = output / "synthetic_other_addresses.gdml"
+    # Every address (0x + hex digits up to the next 0x) in name/ref attributes
+    # gets other digits of the same length.
+    shift = lambda m: "0x" + "".join("0123456789abcdef"[(int(d, 16) + 1) % 16] for d in m.group(1))
+    readdress = lambda value: re.sub(r"0x([0-9a-f]+?)(?=0x|[^0-9a-f]|$)", shift, value)
+    other.write_text(re.sub(r'((?:name|ref)=")([^"]*)"', lambda m: m.group(1) + readdress(m.group(2)) + '"',
+                            SYNTHETIC_GDML))
+    assert other.read_text() != SYNTHETIC_GDML
+
+    def fingerprint(name, path):
+        config = copy.deepcopy(base)
+        config["Geometry_definition"]["Tracker_gdml"]["file"] = str(path)
+        folder, _ = run(name, config, "/generator/select particleGun\n/run/beamOn 1\n")
+        with uproot.open(folder / "events.root") as f:
+            return f["RunInfo"]["geometry_fingerprint"].array(library="np")[0]
+    assert fingerprint("fingerprint_a", gdml) == fingerprint("fingerprint_b", other)
+    print("PASS fingerprint: independent of the addresses in the GDML names", flush=True)
 
     # --- Internal overlap check --------------------------------------------------
     def crowd(geometry):

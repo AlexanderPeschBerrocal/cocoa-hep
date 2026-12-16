@@ -15,9 +15,11 @@ class G4VPhysicalVolume;
 // Every occurrence of a listed volume in the file's world is placed at its
 // position in that world, so that a sub-detector keeps its place relative to
 // the interaction point. Everything the file defines (volumes, solids,
-// materials) is renamed to name_prefix + its name without the 0x... pointer
-// suffix of Geant4's GDML writer. Regions and production cuts in the file are
-// not imported: the volumes belong to COCOA's TrackerRegion.
+// materials) is renamed to name_prefix + its name without memory addresses
+// (the 0x... suffix of Geant4's GDML writer, and addresses inside names as in
+// DD4hep-based dumps), so that the geometry fingerprint does not depend on
+// them. Regions and production cuts in the file are not imported: the volumes
+// belong to COCOA's TrackerRegion.
 namespace GdmlTrackerImport
 {
 // Returns the placements made in `mother`. Fatal configuration problems

@@ -181,6 +181,8 @@ def run_checks(d: Data) -> Checker:
     z_max = float(run_info["tracker_region_abs_z_max_mm"][0])
     print(f"  commit {run_info['cocoa_git_describe'][0]} (dirty={run_info['cocoa_git_dirty'][0]}), "
           f"seed {run_info['run_seed'][0]}, tracker region r < {r_max:.0f} mm, |z| < {z_max:.0f} mm")
+    if "root_random_seed" in run_info:   # files from before issue #31 do not have it
+        c.check(int(run_info["root_random_seed"][0]) != 0, "RunInfo.root_random_seed set (ROOT gRandom seeded from run_seed)")
 
     # ---- Event-level and table structure --------------------------------------
     print("Structure")

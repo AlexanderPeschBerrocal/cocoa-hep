@@ -275,6 +275,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
+| `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (splitmix64, never 0). `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. |
 | `n_events_processed` | int | Number of events in this file. |
 | `type_of_running` | string | `Type_of_running` from the config. |

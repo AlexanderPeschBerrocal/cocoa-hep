@@ -18,6 +18,7 @@ python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
 python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
 python COCOA/tests/test_service_shift.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
+python COCOA/tests/test_random_seed.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -91,6 +92,13 @@ tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values, and a
 6 mm backing that pushes the detailed services into the cable bundle, must
 stop the run with status 1; without an inner detector `RunInfo` must record no
 backing.
+
+The random-seed suite (about 1 minute) runs three neutrino-only events, so
+that every written cell is electronic noise (topo-cluster seed threshold
+3 sigma), with the seeds 101, 202 and 101 again. `RunInfo.root_random_seed`
+must be set and follow the seed, the noise cells must differ between 101 and
+202, and the two runs with 101 must give identical events (issue #31: before,
+ROOT's `gRandom` was never seeded and every seed gave the same noise).
 
 The GDML-extraction suite (a second, standard library only) checks
 `util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep

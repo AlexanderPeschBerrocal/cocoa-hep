@@ -179,6 +179,7 @@ void Run_metadata::Write(int n_events_processed)
     std::string macro_applied = config.macro_applied;
     std::string output_path = config.Output_file_path;
     Long64_t run_seed = config.run_seed;
+    UInt_t root_random_seed = config.root_random_seed;
     int n_events_requested = config.n_events_requested;
     int n_processed = n_events_processed;
     std::string type_of_running = config.Type_of_running;
@@ -271,6 +272,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("macro_applied", &macro_applied);
     run_info.Branch("output_path", &output_path);
     run_info.Branch("run_seed", &run_seed, "run_seed/L");
+    run_info.Branch("root_random_seed", &root_random_seed, "root_random_seed/i");
     run_info.Branch("n_events_requested", &n_events_requested, "n_events_requested/I");
     run_info.Branch("n_events_processed", &n_processed, "n_events_processed/I");
     run_info.Branch("type_of_running", &type_of_running);

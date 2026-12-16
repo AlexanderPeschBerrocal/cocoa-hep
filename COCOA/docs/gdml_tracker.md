@@ -119,6 +119,50 @@ instances); one material differs (`SupplyTubeConn3_Upgrade`, X0 12 % larger
 in CMSSW_16_1_4), and the X0 per geantino agrees within 1 %. The file is no
 longer used.
 
+### What is imported, and what is not
+
+COCOA imports exactly the listed volumes with everything inside them; it does
+not decide what belongs to the tracker. In CMS, `Tracker` holds the silicon
+detectors and the tracker's own infrastructure (supports, cables and cooling,
+thermal screen, bulkheads, patch panels, the laser alignment system). It also
+holds, depending on the scenario, detectors that are not part of the tracker,
+which are then imported with it:
+
+| CMSSW scenario | Inside `Tracker` besides the tracker |
+|---|---|
+| 2018 (the example) | nothing |
+| 2016 (Phase-0), 2024 (Run 3) | the luminosity detectors BCM1F and PLT, near the beam pipe, far forward |
+| Phase-2 (Run4D121) | the Barrel Timing Layer of the MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m); drop it with `gdml_extract.py` |
+
+The beam pipe is not inside `Tracker` (CMS places it in `BEAM`), hence the
+`BeamTube*` entries; without them there is no beam pipe at all.
+
+In the space of COCOA's tracker region (r < 1500 mm, |z| < 3194 mm), a ray
+trace of the full CMS geometry finds, besides `Tracker` and the beam pipe:
+
+| CMS volume | Material in that space | Imported |
+|---|---|---|
+| ECAL barrel (`CALO`) | starts at r ≈ 1.29 m; up to 31 X0 at \|η\| ≈ 1.45 | no (COCOA keeps its own calorimeter) |
+| Phase-2 endcap calorimeter front (`CALO`/`CALOEC`) | up to 1.8 X0 at \|η\| ≈ 3 | no |
+| `TrackerPixelNose` (2018, 2024) | ≤ 0.035 X0 at \|η\| ≈ 3.3–3.4 | no (beyond the acceptance) |
+| further beam-pipe sections | at \|η\| ≳ 4.6 | no |
+| CMS air | ≤ 0.003 X0 | no |
+
+So with the CMS tracker the space between the tracker's outer edge
+(r = 1233 mm) and COCOA's calorimeter (r = 1500 mm) is vacuum, where CMS has
+its ECAL from r ≈ 1.29 m on. The tracker truth is not affected, but particles
+reach the calorimeter about 0.2 m later than in CMS and bend in the field over
+that distance, so calorimeter-face positions differ from CMS.
+
+**Volumes that do not fit.** Every imported placement is checked against
+`Inner_LV` and the other imported volumes (2000 surface points each), whether
+or not `Check_Geometry_overlap` is set; a volume that sticks out stops the run
+with status 1. Nothing is resized. To fit a larger tracker, enlarge
+`Inner_LV` through `Inner_calorimeter_layer` (radius) and
+`Max_eta_of_barrel_region` (half length = radius × sinh η), which also moves
+the calorimeter. The CMS tracker fits with r ≤ 1233 mm and |z| ≤ 2935 mm; the
+next CMS beam-pipe section (`BeamTube9`, from z = 3162 mm) would not.
+
 ### Validation (2026-12-16, with `cms2018.gdml`)
 
 | Check | Result |

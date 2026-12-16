@@ -271,31 +271,14 @@ class Tracer:
         return list(self._out)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("gdml", type=Path)
-    parser.add_argument("materials", type=Path, help="COCOA output with the Materials tree (same GDML)")
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--bins", type=int, default=300, help="eta bins in 0..eta-max (tkLayout: 300 with -N >= 2000)")
-    parser.add_argument("--eta-max", type=float, default=4.0)
-    parser.add_argument("--rays", type=int, default=64, help="rays per bin (random |eta| in the bin, sign and phi)")
-    parser.add_argument("--rmax", type=float, default=1500.0, help="mm")
-    parser.add_argument("--zmax", type=float, default=1500.0 * math.sinh(1.5), help="mm")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--hit", choices=("sensor", "module"), default="sensor",
-                        help="what starts and ends a tracking volume: crossing a module's active silicon "
-                             "(as tkLayout) or crossing any part of a module volume")
-    parser.add_argument("--first-bin", type=int, default=0, help="for splitting a run")
-    parser.add_argument("--last-bin", type=int, default=None, help="exclusive")
-    args = parser.parse_args()
-
+def trace_bins(args, bins):
+    """Rows of the output for the given eta bins."""
     tracer = Tracer(args.gdml, args.materials)
     columns = [f"{g}_{k}" for g in GROUPS for k in KINDS] + [f"loc_{l}" for l in LOCATIONS]
     rng = ROOT.TRandom3(args.seed)
     width = args.eta_max / args.bins
-    last_bin = args.bins if args.last_bin is None else args.last_bin
     rows = []
-    for b in range(args.first_bin, last_bin):
+    for n, b in enumerate(bins):
         rng.SetSeed(args.seed * 100003 + b)
         sums = [0.] * 36
         for _ in range(args.rays):
@@ -310,8 +293,42 @@ def main():
                 row[f"{q}_{c}"] = mean[offset + i]
             row[f"{q}_total"] = sum(mean[offset:offset + 12])
         rows.append(row)
-        if (b - args.first_bin) % 25 == 0:
+        if n % 25 == 0:
             print(f"bin {b}: |eta| {row['eta_low']:.3f} x/X0 {row['x0_total']:.4f}", flush=True)
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("gdml", type=Path)
+    parser.add_argument("materials", type=Path, help="COCOA output with the Materials tree (same GDML)")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--bins", type=int, default=300, help="eta bins in 0..eta-max (tkLayout: 300 with -N >= 2000)")
+    parser.add_argument("--eta-max", type=float, default=4.0)
+    parser.add_argument("--rays", type=int, default=64, help="rays per bin (random |eta| in the bin, sign and phi)")
+    parser.add_argument("--rmax", type=float, default=1500.0, help="mm")
+    parser.add_argument("--zmax", type=float, default=1500.0 * math.sinh(1.5), help="mm")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--hit", choices=("sensor", "module"), default="sensor",
+                        help="what starts and ends a tracking volume: crossing a module's active silicon "
+                             "(as tkLayout) or crossing any part of a module volume")
+    parser.add_argument("--jobs", type=int, default=1, help="processes (bins are shared out; same result)")
+    parser.add_argument("--first-bin", type=int, default=0, help="for splitting a run")
+    parser.add_argument("--last-bin", type=int, default=None, help="exclusive")
+    args = parser.parse_args()
+
+    last_bin = args.bins if args.last_bin is None else args.last_bin
+    bins = list(range(args.first_bin, last_bin))
+    if args.jobs > 1:
+        # One process per chunk of bins, each with its own geometry; rays per
+        # bin are seeded by bin, so the result does not depend on --jobs.
+        import multiprocessing
+        chunks = [bins[i::args.jobs] for i in range(args.jobs)]
+        with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
+            parts = pool.starmap(trace_bins, [(args, chunk) for chunk in chunks if chunk])
+        rows = sorted((row for part in parts for row in part), key=lambda r: r["eta_low"])
+    else:
+        rows = trace_bins(args, bins)
     with open(args.output, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()

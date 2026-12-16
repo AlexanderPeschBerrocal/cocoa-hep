@@ -20,8 +20,10 @@
 # and copied to OUTDIR afterwards (e.g. 40 s instead of 4 min on lx3bgpu2).
 #
 # Environment: TKLAYOUT_DIR (tkLayout source and build, default ~/tkLayout;
-# build it with `source setup_el9.sh && make -j 16`), TKLAYOUT_WORK (optional
-# local work directory). Needs /cvmfs/sft.cern.ch (setup_el9.sh).
+# build it with `source setup_el9.sh && make -j 16`), TKLAYOUT_SETUP (script
+# that sets up the environment tkLayout was built with, default
+# TKLAYOUT_DIR/setup_el9.sh), TKLAYOUT_WORK (optional local work directory).
+# Needs /cvmfs/sft.cern.ch.
 set -euo pipefail
 
 usage="usage: run_tklayout.sh LAYOUT.cfg OUTDIR [tklayout options ...]"
@@ -73,7 +75,7 @@ printf '%s\n%s\n%s\n%s\n%s\n%s' \
 
 set +u
 # shellcheck disable=SC1091
-source "$tklayout_dir/setup_el9.sh" > /dev/null
+source "${TKLAYOUT_SETUP:-$tklayout_dir/setup_el9.sh}" > /dev/null
 set -u
 
 log="$outdir/$name.log"

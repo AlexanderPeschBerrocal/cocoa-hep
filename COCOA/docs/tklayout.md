@@ -14,8 +14,8 @@ it separately. The helpers in `util/tklayout/` only run it and read its output.
 
 ## Build
 
-On EL9 with `/cvmfs/sft.cern.ch` (tested on lx3bgpu2, tkLayout `551e6d1c` of
-2026-12-15):
+On EL9 with `/cvmfs/sft.cern.ch` (tested on lx3bgpu2 with tkLayout `551e6d1c`
+of 2026-12-15):
 
 ```bash
 git clone https://github.com/tkLayout/tkLayout.git ~/tkLayout   # 74 MB
@@ -23,6 +23,15 @@ cd ~/tkLayout
 source setup_el9.sh        # LCG_105a, x86_64-el9-gcc13-opt: ROOT 6.30, Boost, gcc 13
 make -j 16                 # about 1.5 min; writes bin/tklayout
 ```
+
+LCG_109 (ROOT 6.38, gcc 13) works as well. Source
+`/cvmfs/sft.cern.ch/lcg/views/LCG_109/x86_64-el9-gcc13-opt/setup.sh` and set
+`BOOST_LIB` to that view's `lib` directory, as `setup_el9.sh` does for
+LCG_105a. For `OT800_IT711` with
+`-m -r -N 2000 --xml`, both builds give identical CSVs and material profiles,
+and the CMSSW XML differs only in its generation date. Run a build with the
+environment it was built with: put the setup lines in a script and pass it to
+`run_tklayout.sh` as `TKLAYOUT_SETUP`.
 
 `make install` is not needed with `util/tklayout/run_tklayout.sh` (see below).
 Without the script, `make install` asks for three directories and writes them
@@ -54,6 +63,8 @@ The script:
   includes are used at once;
 - runs tkLayout in the layout's directory (includes are relative to it);
 - writes the log to `<OUTDIR>/<layout>.log`;
+- sources `TKLAYOUT_SETUP` (default `$TKLAYOUT_DIR/setup_el9.sh`) for the
+  environment; `TKLAYOUT_DIR` is the tkLayout build (default `~/tkLayout`);
 - with `TKLAYOUT_WORK` set, writes the report on that disk and copies it to
   `<OUTDIR>/www/layouts/<layout>/` afterwards.
 

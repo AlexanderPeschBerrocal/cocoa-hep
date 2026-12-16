@@ -156,6 +156,12 @@ X/X0 of the tracker and the beam pipe inside it, geantino scan (4000 geantinos,
 | Run4D121 (Phase-2, without BTL) | 0.367 | 0.417 | 0.600 | 0.811 | 0.778 | 0.726 | 1.039 | 0.965 |
 | Run4D121 with BTL | 0.751 | 0.836 | 1.187 | 1.575 | 0.796 | 0.726 | 1.039 | 0.965 |
 
+The Phase-2 tracker (T35) was designed with tkLayout, the CMS tracker layout
+tool. [tklayout.md](tklayout.md) describes how to run it locally on the same
+layout (`OT800_IT711`), compares its material budget with the Run4D121 row
+above, and lists the outputs that the follow-up issues use (#139–#143),
+including tkLayout layouts exported to CMSSW and from there to GDML.
+
 ## The CMS Phase-1 tracker
 
 The example configs use the tracker of the CMS 2018 geometry scenario, written

@@ -92,6 +92,9 @@ COCOA/util/cmssw/dump_cms_tracker.sh 2018 <outdir>          # CMSSW_16_1_4 by de
 # -> <outdir>/cms_2018_full.gdml, cms_2018_tracker.gdml, cms_2018.log, cms_2018.provenance.txt
 ```
 
+`--with-timing` keeps the Phase-2 Barrel Timing Layer (file
+`cms_<scenario>_tracker_with_timing.gdml`); `--reuse-dump` extracts from an
+existing `cms_<scenario>_full.gdml` instead of running CMSSW again.
 `CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
 created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
 15–45 s and up to 1.3 GB. The provenance file records the release, scenario,
@@ -104,12 +107,24 @@ era, commands and SHA-256 of both files. The validated scenarios
 | Phase-1 | `2017`, `2018` | – | DDD | `Tracker`, `BeamTube1`–`3` | 0 |
 | Phase-1, Run 3 | `2024`, `2026` | `Run3_2024`, `Run3_2026` | DD4hep | `tracker_Tracker`, `beampipe_BeamTube1`, `_2`, `_4` | 6 (rounding: 1.5 nm, 47 fm) |
 | Phase-2 | `Run4D121` (baseline, tracker T35), `Run4D114` (T39) | `Phase2C22I13M9`, `Phase2C17I13M9` | DDD | `Tracker`, `BeamTube1`, `2`, `4` | 0 |
+| Phase-1, material variants | `2018FlatMinus10Percent`, `…Minus05…`, `…Plus05…`, `…Plus10…`, `2018ZeroMaterial` | – | DDD | as `2018` | 0 |
+| Run 3, material variants | `2024FlatMinus10Percent` … `2024ZeroMaterial` | `Run3_2024` | DD4hep | as `2024` | 6 (rounding) |
 
 Other scenarios (`Configuration/Geometry/README.md` in CMSSW lists them, e.g.
-`2015`, `2021`–`2025`, `Run4D104`–`D125`, and the tracker-material variants
-`2018FlatMinus10Percent` … `FlatPlus10Percent`, `ZeroMaterial`) work the same
-way with `dump_gdml_cfg.py scenario=… era=… dd4hep=…`; the era registers the
-sensitive detectors of the scenario, and Run-3 eras need `dd4hep=1`.
+`2015`, `2021`–`2025`, `Run4D104`–`D125`, and the material variants of
+`2017Plan1` and `2021`–`2025`) work the same way with `dump_gdml_cfg.py
+scenario=… era=… dd4hep=…`; the era registers the sensitive detectors of the
+scenario, and Run-3 eras need `dd4hep=1`.
+
+**Official tracker-material variants.** `<year>FlatMinus10Percent`,
+`FlatMinus05Percent`, `FlatPlus05Percent`, `FlatPlus10Percent` scale the
+density of every passive tracker material by 0.90, 0.95, 1.05, 1.10;
+`ZeroMaterial` sets it to about zero. The silicon sensors, the beam pipe
+(beryllium, aluminium 2219), PEEK, air and vacuum are not scaled (294 of the
+300 tracker materials are). The tracker X0 therefore changes by less than the
+nominal percentage: −10 % gives 0.926 of nominal at |η| ≈ 0.1 and 0.905–0.911
+at |η| ≥ 1; `ZeroMaterial` keeps 26 % at |η| ≈ 0.1 and 5–11 % at |η| ≥ 1
+(mostly silicon). The geometry is otherwise identical to the nominal year.
 
 Notes:
 

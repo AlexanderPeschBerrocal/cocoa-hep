@@ -280,9 +280,11 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
                 spec.volumes.push_back( volume.asString() );
             }
 
-            // The prefix keeps imported names apart from COCOA's: calorimeter
-            // cells are recognised by names starting with ECAL/HCAL, the
-            // outermost tracker layer by "outermostInner".
+            // The prefix keeps imported names apart from COCOA's in the
+            // output (Volumes tree, geometry exports). Transport does not
+            // depend on names: calorimeter cells, the iron gap and the
+            // outermost tracker layer are recognised by identity (VolumeRoles,
+            // issue #161).
             const Json::Value &prefix = gdml["name_prefix"];
             if ( !prefix.isNull() && !prefix.isString() )
                 ConfigFatal( path, key + ".name_prefix must be a string" );

@@ -1,4 +1,5 @@
 #include "Truth_record_data.hh"
+#include "VolumeRoles.hh"
 
 #include "Config_reader_var.hh"
 #include "Full_trajectory_info_data.hh"
@@ -284,8 +285,8 @@ bool Truth_record_data::IsCalorimeterCell(const G4VPhysicalVolume *pv)
 {
     if (!pv)
         return false;
-    const G4String &name = pv->GetName();
-    return name.size() > 4 && (name[0] == 'E' || name[0] == 'H') && name.compare(1, 3, "CAL") == 0;
+    // By identity, not by name: an imported volume can have any name (issue #161).
+    return VolumeRoles::IsCalorimeterCell(pv->GetLogicalVolume());
 }
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,10 @@ segmentation, config_default.json without COCOA's tracker keys):
 - names: imported volumes and materials carry the prefix, the pointer suffix
   is gone, COCOA builds none of its tracker volumes, RunInfo records file,
   MD5, volumes and prefix and use_inner_detector = 0;
+- transport does not depend on imported names (issue #161): a volume named
+  ECAL1_1_shell (prefix E) is not a calorimeter cell (12 photons give the
+  same events as with prefix X), and a prefix with "ironGap" at offset 3 does
+  not move the volume's X0 out of the tracker slot of the geantino scan;
 - the geometry fingerprint does not depend on the memory addresses in the
   GDML names (also addresses inside a name, as in DD4hep-based CMS dumps): a
   copy of the file with other addresses gives the same fingerprint;
@@ -234,6 +238,63 @@ def main():
     found = re.search(r"overlap check inside the imported volumes: (\d+) of (\d+) placements overlap", text)
     assert found and int(found.group(1)) >= 1 and found.group(2) == "2", found and found.group(0)
     print(f"PASS internal_overlap: {found.group(0)}", flush=True)
+
+    # --- Transport does not depend on names (issue #161) -----------------------
+    # Imported names that look like COCOA's calorimeter cells (ECAL...) or iron
+    # gap (...ironGap at offset 3) must not change anything: COCOA recognises
+    # its own volumes by identity.
+    def out_tree(folder):
+        with uproot.open(folder / "events.root") as f:
+            return f["Out_Tree"].arrays(library="ak")
+
+    def same_physics(a, b):
+        """Every Out_Tree field identical, NaN equal to NaN, jagged structure included."""
+        if a.fields != b.fields:
+            return False
+        for field in a.fields:
+            if ak.to_list(ak.num(a[field], axis=-1)) != ak.to_list(ak.num(b[field], axis=-1)) \
+                    if a[field].ndim > 1 else len(a[field]) != len(b[field]):
+                return False
+            x, y = (np.asarray(ak.flatten(array, axis=None)) for array in (a[field], b[field]))
+            if not np.array_equal(x, y, equal_nan=x.dtype.kind == "f"):
+                return False
+        return True
+
+    renamed = output / "renamed.gdml"
+    renamed.write_text(SYNTHETIC_GDML.replace("Shell0x41", "CAL1_1_shell0x41"))
+    hepmc = output / "photons.hepmc"
+    with hepmc.open("w") as f:   # one 10 GeV photon along +x per event, into the shell at r = 300 mm
+        f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
+        for event in range(12):
+            f.write(f"E {event} -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\nU MEV MM\nV -1 0 0 0 0 0 0 1 0\n"
+                    "P 10001 22 1.0000000000e+04 0 0 1.0000000000e+04 0 1 0 0 0 0\n")
+        f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+    photon_macro = f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {hepmc}\n/run/beamOn 12\n"
+    photons = {}
+    for prefix in ("X", "E"):   # with E, the shell's name becomes ECAL1_1_shell
+        def change(g, prefix=prefix):
+            g.update(SamplingFraction_ECAL=1.0, SamplingFraction_HCAL=1.0, Calorimeter_cell_volumes=False,
+                     Kill_particles_entering_calorimeter=True)
+            g["Tracker_gdml"] = {"file": str(renamed), "volumes": ["CAL1_1_shell"], "name_prefix": prefix}
+        folder, _ = run(f"names_photons_{prefix}", variant(change), photon_macro)
+        photons[prefix] = out_tree(folder)
+    assert same_physics(photons["X"], photons["E"]), "an ECAL-like imported name changed transport"
+    assert ak.sum(photons["X"]["particle_end_in_tracker"][:, 0] == 0) > 0, "no photon reached the calorimeter"
+    print("PASS names: an imported volume named ECAL1_1_shell is not a calorimeter cell (identical events)", flush=True)
+
+    one_geantino = "/generator/select particleGun\n/generator/geantino/eta 0.1 0.1\n/generator/geantino/phi 0 0\n/run/beamOn 1\n"
+    layers = {}
+    for prefix in ("T_", "ABCironGap_"):   # the second puts ironGap at offset 3
+        config = variant(lambda g, prefix=prefix: g.update(
+            Tracker_gdml={"file": str(gdml), "volumes": ["Shell"], "name_prefix": prefix}))
+        config["Type_of_running"] = "Detector_Geantino"
+        config["Save_truth_particle_graph"] = False
+        folder, _ = run(f"names_geantino_{prefix.rstrip('_')}", config, one_geantino)
+        layers[prefix] = ak.to_list(out_tree(folder)["geantino_radiation_length_layers"][0])
+    assert layers["T_"] == layers["ABCironGap_"], layers
+    assert layers["T_"][0] > 1.5, layers["T_"]   # the shell (~1.8 X0) is tracker material
+    print(f"PASS names: an imported 'ironGap' name keeps its material in the tracker slot ({layers['T_'][0]:.4f} X0)",
+          flush=True)
 
     # --- Rejected configurations ------------------------------------------------
     def set_spec(key, value):

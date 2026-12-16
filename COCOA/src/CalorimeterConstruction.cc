@@ -1,4 +1,5 @@
 #include "CalorimeterConstruction.hh"
+#include "VolumeRoles.hh"
 
 #include "G4Box.hh"
 #include "G4ChordFinder.hh"
@@ -55,6 +56,25 @@ CalorimeterConstruction::~CalorimeterConstruction()
 {
 	;
 }
+namespace
+{
+// Role of a calorimeter or iron-gap volume from the name COCOA gives it here
+// (ECAL<n>_..., HCAL<n>_..., LV_ironGap_...); registered by pointer, so that
+// transport never has to interpret names (issue #161).
+VolumeRoles::Calorimeter RoleFromConstructionName(const std::string &name)
+{
+    if (name.rfind("ECAL", 0) == 0)
+        return VolumeRoles::Calorimeter::ECAL;
+    if (name.rfind("HCAL", 0) == 0)
+        return VolumeRoles::Calorimeter::HCAL;
+    if (name.find("ironGap") != std::string::npos)
+        return VolumeRoles::Calorimeter::IronGap;
+    G4Exception("CalorimeterConstruction", "COCOA_CALORIMETER_ROLE", FatalException,
+                ("calorimeter volume without a role: " + name).c_str());
+    return VolumeRoles::Calorimeter::None;
+}
+} // namespace
+
 char *CalorimeterConstruction::Name_creation(char *name, int low_layer, int high_layer)
 {
     //
@@ -401,6 +421,7 @@ void CalorimeterConstruction::Build_Barrel_CAL(int NumberOfPixel, int cellMergeF
 		CAL_LV               = new G4LogicalVolume( cell,
 							    Material_CAL,
 							    LV );
+		VolumeRoles::RegisterCalorimeter( CAL_LV, RoleFromConstructionName( LV ) );
 		int iPhi = 0;
 		const int nPhiPlacements = config_json_var.calorimeter_cell_volumes ? NumberOfPixel : 1;
 		for (auto angle = 0; angle < nPhiPlacements; angle++) //* loop that creates detector pixels in phi axis
@@ -498,6 +519,7 @@ void CalorimeterConstruction::Build_EndCap_CAL(int NumberOfPixel, int cellMergeF
 	    G4LogicalVolume *endCap_LV_posdir = new G4LogicalVolume( ptr_cells_final->at(iEta),
 								     Material_CAL,
 								     LV );
+	    VolumeRoles::RegisterCalorimeter( endCap_LV_posdir, RoleFromConstructionName( LV ) );
 	    const int nPhiPlacements = config_json_var.calorimeter_cell_volumes ? NumberOfPixel : 1;
 	    for (auto iPhi = 0;  iPhi < nPhiPlacements; ++iPhi) {
 		zRot = new G4RotationMatrix;

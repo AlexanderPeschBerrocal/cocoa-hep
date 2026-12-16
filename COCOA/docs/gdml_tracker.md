@@ -51,10 +51,12 @@ with `util/cmssw/dump_cms_tracker.sh`, see
   suffix of Geant4's GDML writer and addresses inside names, as in DD4hep-based
   CMS dumps (`CMS_Tracker`, `CMS_Silicon`). Without them, the geometry
   fingerprint is the same for every dump of the same geometry. NIST materials
-  (`G4_*`) keep their names. Elements and isotopes only lose the addresses. The prefix
-  keeps imported names apart from COCOA's: calorimeter cells are recognised by
-  names starting with `ECAL`/`HCAL`, so the prefix may not start with `ECAL`,
-  `HCAL` or `Inner`. The `Volumes` and `Materials` trees also list what the
+  (`G4_*`) keep their names. Elements and isotopes only lose the addresses. Names do
+  not affect transport: COCOA recognises its calorimeter cells, iron gap and
+  outermost tracker layer by identity (registered when it builds them), so an
+  imported volume never counts as one of them, whatever its name (issue #161).
+  The prefix keeps imported names apart from COCOA's in the output; it may not
+  start with `ECAL`, `HCAL` or `Inner`. The `Volumes` and `Materials` trees also list what the
   file defines but COCOA does not place (the mothers of the listed volumes).
 - **Checks.** The placements in `Inner_LV` are always checked for overlaps:
   a volume that sticks out of `Inner_LV` or overlaps another imported volume
@@ -76,7 +78,7 @@ with `util/cmssw/dump_cms_tracker.sh`, see
   Truth-level studies are not affected.
 - **Inner-detector extrapolation** (`particle_eta_extrap_its`,
   `particle_phi_extrap_its`) is filled in COCOA's outermost tracker layer
-  (`*outermostInner` volumes), which does not exist; the columns keep their
+  (registered placements of COCOA's own tracker), which does not exist; the columns keep their
   default, the particle's direction at production.
 - **Geometry variations.** B0–B4 modify COCOA's tracker components. A variation
   concept for imported trackers (e.g. a density scale per sub-detector, extra

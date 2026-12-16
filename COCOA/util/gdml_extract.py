@@ -17,7 +17,7 @@ and the kept volumes. The same input and options give the same output file.
 
 Example (CMS Phase-1 tracker and the beam pipe inside it, docs/gdml_tracker.md):
 
-    python3 COCOA/util/gdml_extract.py cms2018.gdml cms2018_tracker.gdml \\
+    python3 COCOA/util/gdml_extract.py cms_2018_full.gdml cms_2018_tracker.gdml \\
         --keep Tracker --keep BeamTube1 --keep BeamTube2 --keep BeamTube3
 
 Only the Python standard library is needed.

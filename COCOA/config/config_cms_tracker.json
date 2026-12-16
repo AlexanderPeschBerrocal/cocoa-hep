@@ -16,7 +16,7 @@
         "Check_Geometry_overlap": false,
         "Tracker_gdml":
         {
-            "file": "../geometry_examples/cms2018_tracker.gdml",
+            "file": "../geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml",
             "volumes": ["Tracker", "BeamTube1", "BeamTube2", "BeamTube3"],
             "name_prefix": "CMS_"
         },

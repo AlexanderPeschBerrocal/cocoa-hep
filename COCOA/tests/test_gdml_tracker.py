@@ -21,7 +21,8 @@ segmentation, config_default.json without COCOA's tracker keys):
   the tracker volume, and the keys of COCOA's tracker (Use_inner_detector,
   Layer_backing_material, Tracker_geometry_variation, --geometry-variation).
 
-If COCOA/geometry_examples/cms2018_tracker.gdml exists (docs/gdml_tracker.md),
+If COCOA/geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml exists
+(the 2018 scenario from CMSSW, docs/gdml_tracker.md),
 config_geantino_scan_cms_tracker.json must also reproduce the X/X0 of the CMS
 Phase-1 tracker at |eta| = 0.1, 1.0, 1.3, 1.6, 2.0 and 2.4 within 5 % and
 agree with a TGeo ray trace of the exported GDML.

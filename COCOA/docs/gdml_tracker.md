@@ -8,7 +8,7 @@ tracker. It is not a replacement of the toy tracker for the benchmarks B0–B4.
 ```jsonc
 "Geometry_definition": {
     "Tracker_gdml": {
-        "file": "../geometry_examples/cms2018_tracker.gdml",          // absolute, or relative to the working directory or to this config file
+        "file": "../geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml", // absolute, or relative to the working directory or to this config file
         "volumes": ["Tracker", "BeamTube1", "BeamTube2", "BeamTube3"], // logical volumes to place (names without the 0x... suffix)
         "name_prefix": "CMS_"                                          // default "GDML_"
     },
@@ -80,49 +80,59 @@ CMS tracker. The GDML file is not in the repository; see
 
 ## The CMS Phase-1 tracker
 
-`cms2018.gdml` (SHA-256
-`e2829e1cff5cef754f0379de41857d6711943890bab02658c4e7725f88ac6d35`) contains
-the full CMS detector with the Phase-1 tracker. Neither Geant4 nor ROOT can
-load it as is: a boolean solid in the muon system refers to
-`MBSLPhiGas0x7f4a8edf9dc0`, which is a physical-volume name and not a defined
-solid. `util/gdml_extract.py` writes a tracker-only file that leaves the muon
-system out:
+The example configs use the tracker of the CMS 2018 geometry scenario, written
+as GDML by CMSSW_16_1_4 (Apache-2.0) and reduced to the tracker and the beam
+pipe inside `Inner_LV`:
+
+```
+geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml
+```
+
+The file is not in the repository. CMSSW writes the Geant4 geometry of a
+scenario as GDML with `g4SimHits.FileNameGDML`; `util/gdml_extract.py` then
+keeps the tracker:
 
 ```bash
-python3 COCOA/util/gdml_extract.py cms2018.gdml COCOA/geometry_examples/cms2018_tracker.gdml \
+python3 COCOA/util/gdml_extract.py cms_2018_full.gdml cms_2018_tracker.gdml \
     --keep Tracker --keep BeamTube1 --keep BeamTube2 --keep BeamTube3
 ```
 
-The output (2.7 MB, MD5 `bbbcff10801cc713f35fd3b300428bde`) keeps the
-`Tracker` volume and the three beam-pipe sections inside |z| < 3120 mm with
-their contents and their mothers (`OCMS`, `CMSE`, `BEAM`) for the placement,
-and drops everything else, including per-volume production cuts and regions. A
-comment at the top records the input file, its SHA-256 and the kept volumes;
-the same input gives the same file. The further beam-pipe sections
-(`BeamTube8` onwards, stainless steel from z = 3120 mm) end beyond `Inner_LV`
-and are not imported.
+The extract keeps the `Tracker` volume and the three beam-pipe sections along
+it with their contents and their mothers (`OCMS`, `CMSE`, `BEAM`) for the
+placement, and drops everything else, including per-volume production cuts and
+regions. A comment at the top records the input file, its SHA-256 and the kept
+volumes; the same input gives the same file. A script that sets up CMSSW,
+dumps a scenario and extracts the tracker, for the Phase-0, Phase-1 and
+Phase-2 geometries and the official material variants, comes with issue #137.
 
 `Tracker` is an air-filled polycone (r ≤ 1233 mm, |z| ≤ 2932 mm, inner radius
 25 mm at |z| < 1069 mm); `BeamTube1` is the beryllium pipe (r ≤ 22.5 mm,
 |z| < 1449.5 mm), `BeamTube2`/`BeamTube3` the aluminium cones up to
-z = 3120 mm (r ≤ 65 mm).
+z = 3120 mm (r ≤ 65 mm). `BeamTube8`, a stainless-steel flange at
+z = 3120–3162 mm (|η| ≈ 4.6), would also fit into `Inner_LV` but is left out.
 
-**Provenance.** Where `cms2018.gdml` comes from (CMSSW release, geometry tag)
-and under which licence it may be redistributed is not known. Find out before
-the geometry is used in a paper or the file is shared.
+**History.** The import was first validated (table below) with `cms2018.gdml`,
+a GDML dump of an older, unrecorded CMSSW release that could not be loaded as
+is (a boolean solid in the muon system referred to a physical volume). Its
+tracker has the same structure as the CMSSW_16_1_4 dump (all 394,874 volume
+instances); one material differs (`SupplyTubeConn3_Upgrade`, X0 12 % larger
+in CMSSW_16_1_4), and the X0 per geantino agrees within 1 %. The file is no
+longer used.
 
-### Validation (2026-12-16)
+### Validation (2026-12-16, with `cms2018.gdml`)
 
 | Check | Result |
 |---|---|
 | Overlaps (Geant4, combined geometry) | none: the 7 placements in `Inner_LV`, and 0 of 6888 placements inside the imported volumes |
 | X/X0 vs \|η\|, 8000 geantinos, ±0.05 windows vs the φ-averaged CMS ray trace of issue #121 | 0.1: 0.395 (0.39), 1.0: 1.278 (1.30), 1.3: 1.872 (1.85), 1.6: 1.799 (1.81), 2.0: 1.505 (1.51), 2.4: 1.313 (1.34) |
 | \|η\| = 0.5 | 0.646 in the window vs 0.70 in the table: a local maximum (0.718 at exactly 0.5 in a TGeo trace of the same geometry); not an import difference |
-| Same geometry as the file | path length per material along 180 rays identical in a TGeo trace of `cms2018_tracker.gdml` and of COCOA's exported GDML (all non-air materials) |
+| Same geometry as the file | path length per material along 180 rays identical in a TGeo trace of the extract and of COCOA's exported GDML (all non-air materials) |
 | Closure, geantinos | tracker X0 of 2000 geantinos vs a TGeo trace of the exported GDML: median relative difference 3e-7 |
 | Closure, photons | `particle_x0_tracker` of 2000 unconverted, unscattered 1–10 GeV photons vs the same trace: median 6e-7, all below 1e-3 |
 | Conversion rate, 20 000 photons, 1–10 GeV, \|η\| < 2.5 | 0.952 ± 0.009 of 7/9 per X0; by material: Z_eff > 15 0.986 ± 0.022 (as Fe in COCOA's tracker), Al/Si 0.948 ± 0.023, C and polymers 0.918 ± 0.028. The rate per X0 falls with Z at these energies; two thirds of the CMS X0 is in light materials |
 | COCOA's tracker unchanged | without the key, the geometry fingerprint and the geantino scan of `config_geantino_scan.json` and `config_geantino_scan_minbias_geometry.json` are identical to main |
 
-`tests/test_gdml_tracker.py` repeats the material curve and the closure when
-`geometry_examples/cms2018_tracker.gdml` exists.
+`tests/test_gdml_tracker.py` repeats the material curve and the closure with
+the CMSSW_16_1_4 tracker when
+`geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml` exists; its X/X0
+values differ from those of `cms2018.gdml` by at most 0.5 %.

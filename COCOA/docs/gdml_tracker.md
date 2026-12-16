@@ -132,7 +132,7 @@ which are then imported with it:
 |---|---|
 | 2018 (the example) | nothing |
 | 2016 (Phase-0), 2024 (Run 3) | the luminosity detectors BCM1F and PLT, near the beam pipe, far forward |
-| Phase-2 (Run4D121) | the Barrel Timing Layer of the MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m); drop it with `gdml_extract.py` |
+| Phase-2 (Run4D121) | the Barrel Timing Layer of the MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m); the CMSSW dump script of #137 drops it |
 
 The beam pipe is not inside `Tracker` (CMS places it in `BEAM`), hence the
 `BeamTube*` entries; without them there is no beam pipe at all.

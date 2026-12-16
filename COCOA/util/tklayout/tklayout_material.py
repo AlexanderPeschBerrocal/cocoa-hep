@@ -14,6 +14,16 @@ material option (-m). Prints x/X0 and lambda/lambda_I, averaged over
   inner_tracking   inner (pixel) tracker inside the tracking volume
   inner_full       inner tracker including its services outside the tracking volume
 
+and the whole tracker inside the tracking volume split by location (tkLayout's
+"Total per location" plot; the tracking volumes run, per track, from the
+first to the last module with a hit, for the inner and the outer tracker):
+
+  loc_beam_pipe    beam pipe (a constant thickness in tkLayout)
+  loc_under_inner  services and supports under the inner tracking volume
+  loc_inner        inner tracking volume
+  loc_between      services and supports between the inner and outer tracking volumes
+  loc_outer        outer tracking volume
+
 With --csv, writes every bin (0 < eta < 4; the number of bins grows with
 tkLayout's -N) of these profiles.
 tkLayout writes each plot as a canvas; the histograms are found by name, not by
@@ -37,6 +47,16 @@ PROFILES = [
     ("inner_tracking", "Total MB (Tracking volume)", "Material_pixel_Total_MB_Tracking_volume"),
     ("inner_full", "Total MB (Full volume)", "Material_pixel_Total_MB_Full_volume"),
 ]
+
+# (label, title of the histogram in the location stack)
+LOCATIONS = [
+    ("loc_beam_pipe", "Beam pipe"),
+    ("loc_under_inner", "Services and Supports under Pixel Tracking Volume"),
+    ("loc_inner", "Pixel Tracking Volume"),
+    ("loc_between", "Services and Supports between Pixel and Outer Tracking Volumes"),
+    ("loc_outer", "Outer Tracking Volume"),
+]
+LOCATION_CANVAS = "fullLayoutMatCategoriesTrackingVolume000"
 
 
 def histograms(pad):
@@ -72,6 +92,36 @@ def find_profiles(report, stem, prefix):
     return radiation[0], interaction[0]
 
 
+def find_locations(report):
+    """{label: (x/X0, lambda/lambda_I)} from the location stacks of the tracking-volume plot."""
+    path = report / f"{LOCATION_CANVAS}.root"
+    if not path.exists():
+        sys.exit(f"{path} missing (was tkLayout run with -m?)")
+    f = ROOT.TFile.Open(str(path))
+    canvas = f.Get(LOCATION_CANVAS)
+    stacks = {}
+    for pad in canvas.GetListOfPrimitives():
+        if pad.InheritsFrom("TPad"):
+            for obj in pad.GetListOfPrimitives():
+                if obj.InheritsFrom("THStack"):
+                    kind = "x0" if "rcomplocation" in obj.GetName() else "lambda" if "icomplocation" in obj.GetName() else None
+                    if kind:
+                        stacks[kind] = {h.GetTitle(): h for h in obj.GetHists()}
+    result = {}
+    for label, title in LOCATIONS:
+        pair = []
+        for kind in ("x0", "lambda"):
+            h = stacks.get(kind, {}).get(title)
+            if h is None:
+                sys.exit(f"{path}: no '{title}' in the {kind} location stack")
+            clone = h.Clone(f"{label}_{kind}")
+            clone.SetDirectory(0)
+            pair.append(clone)
+        result[label] = tuple(pair)
+    f.Close()
+    return result
+
+
 def window_mean(h, eta, window):
     first = h.GetXaxis().FindBin(eta - window + 1e-9)
     last = h.GetXaxis().FindBin(eta + window - 1e-9)
@@ -87,6 +137,7 @@ def main():
     args = parser.parse_args()
 
     profiles = {label: find_profiles(args.report, stem, prefix) for label, stem, prefix in PROFILES}
+    profiles.update(find_locations(args.report))
 
     for quantity, index in (("x/X0", 0), ("lambda/lambda_I", 1)):
         print(f"{quantity:16s}" + "".join(f"{e:7.2f}" for e in args.eta) + "   (|eta|, mean over +-%g)" % args.window)

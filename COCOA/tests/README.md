@@ -17,6 +17,8 @@ python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
 python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
 python COCOA/tests/test_service_shift.py /path/to/build/COCOA
+python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
+python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 ```
 
@@ -88,6 +90,35 @@ tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values, and a
 6 mm backing that pushes the detailed services into the cable bundle, must
 stop the run with status 1; without an inner detector `RunInfo` must record no
 backing.
+
+The GDML-extraction suite (a second, standard library only) checks
+`util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep
+their contents and mothers, everything else (including unused solids and
+materials) is dropped, every reference in the output is defined, `--drop`
+removes a volume and what only it used, the output is deterministic with a
+valid provenance comment, and unknown, ambiguous or kept-and-dropped volumes
+are rejected.
+
+The GDML-tracker suite (about 1.5 minutes, needs PyROOT) imports
+`fixtures/synthetic_tracker.gdml`, a small GDML file with a lead shell inside a mother rotated by 180° about x and placed twice,
+and a lead slab inside a mother rotated by 90° about z, and imports them with
+`Tracker_gdml`. The tracker X0 of 2000 geantinos must agree with a TGeo ray
+trace of the input file, both shell copies and the slab (at y = −600 mm) must
+be hit, the imported names must carry the prefix and no pointer suffix (the
+fingerprint must not change when every address in the file changes, including
+an address inside a DD4hep-style solid name), COCOA
+must build none of its tracker volumes, and `RunInfo` must record the file, its
+MD5, the volumes and the prefix. With `Check_Geometry_overlap` the internal
+check must find two overlapping boxes. A missing file, an empty volume list, an
+unknown, ambiguous or world volume, an invalid prefix, a volume sticking out of
+the tracker volume, and the keys of COCOA's tracker or a geometry variation
+must stop the run with status 1. If
+`geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml` exists
+([docs/gdml_tracker.md](../docs/gdml_tracker.md)), the CMS scan config must
+reproduce the CMS tracker X/X0 at six |η| values within 5 % and agree with
+a ray trace of the exported GDML; otherwise that part is skipped. The
+configuration suite accepts the CMS configs without the file if the only error
+is the missing file.
 
 The geantino-scan suite (about 2 minutes, needs PyROOT) runs both shipped
 scan configs with 300 geantinos at random eta and phi. Each scan config must

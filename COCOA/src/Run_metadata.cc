@@ -239,6 +239,13 @@ void Run_metadata::Write(int n_events_processed)
     // No backing volume (Use_inner_detector false): material empty, thickness 0.
     float layer_backing_thickness = layer_backing_material.empty() ? 0.f
         : config.layer_backing_thickness > 0 ? config.layer_backing_thickness / mm : 0.35f;
+    // Tracker read from a GDML file (empty file: COCOA's own tracker).
+    std::string tracker_gdml_file = config.tracker_gdml.file;
+    std::string tracker_gdml_md5 = config.tracker_gdml.md5;
+    std::string tracker_gdml_name_prefix = config.tracker_gdml.name_prefix;
+    std::string tracker_gdml_volumes;
+    for (const std::string &volume : config.tracker_gdml.volumes)
+        tracker_gdml_volumes += (tracker_gdml_volumes.empty() ? "" : ",") + volume;
     std::string geometry_variation_name = config.tracker_variation.name;
     std::string geometry_variation_source = config.tracker_variation.source;
     std::string geometry_variation_json = config.tracker_variation.json;
@@ -301,6 +308,10 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");
     run_info.Branch("layer_backing_material", &layer_backing_material);
     run_info.Branch("layer_backing_thickness_mm", &layer_backing_thickness, "layer_backing_thickness_mm/F");
+    run_info.Branch("tracker_gdml_file", &tracker_gdml_file);
+    run_info.Branch("tracker_gdml_md5", &tracker_gdml_md5);
+    run_info.Branch("tracker_gdml_volumes", &tracker_gdml_volumes);
+    run_info.Branch("tracker_gdml_name_prefix", &tracker_gdml_name_prefix);
     run_info.Branch("geometry_variation_name", &geometry_variation_name);
     run_info.Branch("geometry_variation_source", &geometry_variation_source);
     run_info.Branch("geometry_variation_json", &geometry_variation_json);

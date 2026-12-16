@@ -295,6 +295,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, float | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`). |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 without an inner detector. |
+| `tracker_gdml_file`, `tracker_gdml_md5`, `tracker_gdml_volumes`, `tracker_gdml_name_prefix` | string | Tracker imported from a GDML file (`Geometry_definition.Tracker_gdml`, [gdml_tracker.md](gdml_tracker.md)): resolved path, MD5 of the file, the placed volumes (comma-separated) and the name prefix; empty with COCOA's own tracker. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
 | `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |
 | `geometry_variation_json` | string | The variation as read, as compact JSON; empty if none is given. |
@@ -374,6 +375,12 @@ geometry is built, independent of `Check_Geometry_overlap`. With the detailed
 tracker the front-end boards behind the outermost strip layer reach the cable
 bundle (r = 1010 mm) above about 4.68 mm, which stops the run with an overlap
 error.
+
+### Tracker from a GDML file (issue #121)
+
+`Geometry_definition.Tracker_gdml` (`file`, `volumes`, `name_prefix`) replaces
+COCOA's tracker with volumes read from a GDML file, e.g. the CMS Phase-1
+tracker (`config_cms_tracker.json`). See [gdml_tracker.md](gdml_tracker.md).
 
 ### Calorimeter geometry and transport cuts
 

@@ -1,6 +1,8 @@
 #include "G4NistManager.hh"
 #include "Config_reader_func.hh"
 
+#include "TMD5.h"
+
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -9,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 #include <vector>
@@ -37,11 +40,12 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
           "Kill_particles_entering_calorimeter",
           "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
           "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
-          "Layer_backing_material", "Layer_backing_thickness_mm",
+          "Layer_backing_material", "Layer_backing_thickness_mm", "Tracker_gdml",
           "Detector_granularity", "High_Granularity_detector", "SamplingFraction_ECAL", "SamplingFraction_HCAL",
           "Noise_in_ECAL", "Noise_in_HCAL", "Material_for_ECAL", "Material_for_HCAL",
           "Characteristic_of_custom_material_for_ECAL", "Characteristic_of_custom_material_for_HCAL",
           "ECAL_material_mixing_in_volume_proportion", "HCAL_material_mixing_in_volume_proportion"}},
+        {"Geometry_definition.Tracker_gdml", {"file", "volumes", "name_prefix"}},
         {"Geometry_definition.Detector_granularity", granularity},
         {"Geometry_definition.High_Granularity_detector", granularity},
         {"Graph_construction", {"max_samelayer_edges", "max_dr", "max_interlayer_edges", "max_layer_sep",
@@ -246,6 +250,73 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
             if ( !thickness.isNumeric() || !( thickness.asDouble() > 0 ) || thickness.asDouble() > 9.0 )
                 ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in (0, 9]" );
             config_var.layer_backing_thickness = thickness.asDouble() * mm;
+        }
+    }
+
+    {
+        // Tracker read from a GDML file in place of COCOA's own tracker
+        // (docs/gdml_tracker.md). COCOA then builds none of its tracker
+        // components, so the keys that configure them must not ask for any.
+        const Json::Value &geometry = configs["Geometry_definition"];
+        const Json::Value &gdml = geometry["Tracker_gdml"];
+        if ( !gdml.isNull() ) {
+            const std::string key = "Geometry_definition.Tracker_gdml";
+            const Json::Value &file = gdml["file"];
+            if ( !file.isString() || file.asString().empty() )
+                ConfigFatal( path, key + ".file must be the path of a GDML file" );
+            Tracker_gdml_var &spec = config_var.tracker_gdml;
+            spec.file = Resolve_relative_path( file.asString(), path );
+            if ( !std::ifstream( spec.file ) || std::filesystem::is_directory( spec.file ) )
+                ConfigFatal( path, key + ".file: cannot read '" + spec.file + "'" );
+
+            const Json::Value &volumes = gdml["volumes"];
+            if ( !volumes.isArray() || volumes.empty() )
+                ConfigFatal( path, key + ".volumes must be a non-empty list of logical volume names, e.g. [\"Tracker\"]" );
+            for ( const Json::Value &volume : volumes ) {
+                if ( !volume.isString() || volume.asString().empty() )
+                    ConfigFatal( path, key + ".volumes must contain only non-empty strings" );
+                if ( std::find( spec.volumes.begin(), spec.volumes.end(), volume.asString() ) != spec.volumes.end() )
+                    ConfigFatal( path, key + ".volumes lists '" + volume.asString() + "' twice" );
+                spec.volumes.push_back( volume.asString() );
+            }
+
+            // The prefix keeps imported names apart from COCOA's: calorimeter
+            // cells are recognised by names starting with ECAL/HCAL, the
+            // outermost tracker layer by "outermostInner".
+            const Json::Value &prefix = gdml["name_prefix"];
+            if ( !prefix.isNull() && !prefix.isString() )
+                ConfigFatal( path, key + ".name_prefix must be a string" );
+            spec.name_prefix = prefix.isNull() ? "GDML_" : prefix.asString();
+            const bool valid_prefix = !spec.name_prefix.empty() && std::isalpha( static_cast<unsigned char>( spec.name_prefix[0] ) ) &&
+                std::all_of( spec.name_prefix.begin(), spec.name_prefix.end(),
+                             []( unsigned char c ) { return std::isalnum( c ) || c == '_'; } );
+            const std::string head = spec.name_prefix.substr( 0, 4 );
+            if ( !valid_prefix || head == "ECAL" || head == "HCAL" || spec.name_prefix.rfind( "Inner", 0 ) == 0 ||
+                 spec.name_prefix.find( "outermostInner" ) != std::string::npos )
+                ConfigFatal( path, key + ".name_prefix must be a letter followed by letters, digits or '_', "
+                             "and must not start with ECAL, HCAL or Inner (e.g. \"CMS_\")" );
+
+            for ( const char *conflicting : { "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material" } )
+                if ( geometry[conflicting].asBool() )
+                    ConfigFatal( path, std::string( "Geometry_definition." ) + conflicting +
+                                 " is true, but Tracker_gdml replaces COCOA's tracker; remove the key or set it to false" );
+            for ( const char *conflicting : { "Layer_backing_material", "Layer_backing_thickness_mm" } )
+                if ( !geometry[conflicting].isNull() )
+                    ConfigFatal( path, std::string( "Geometry_definition." ) + conflicting +
+                                 " configures COCOA's tracker, which Tracker_gdml replaces; remove the key" );
+            const Json::Value &variation = geometry["Tracker_geometry_variation"];
+            if ( !variation.isNull() && !( variation.isString() && variation.asString().empty() ) )
+                ConfigFatal( path, "Geometry_definition.Tracker_geometry_variation cannot be combined with Tracker_gdml "
+                             "(variations modify COCOA's tracker)" );
+            config_var.use_inner_detector = false;
+            config_var.use_ID_support = false;
+            config_var.use_detailed_tracker_material = false;
+
+            TMD5 *checksum = TMD5::FileChecksum( spec.file.c_str() );
+            if ( !checksum )
+                ConfigFatal( path, key + ".file: cannot read '" + spec.file + "'" );
+            spec.md5 = checksum->AsString();
+            delete checksum;
         }
     }
 

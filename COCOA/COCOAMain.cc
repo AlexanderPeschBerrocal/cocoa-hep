@@ -59,7 +59,10 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <cstdint>
 #include <system_error>
+
+#include "TRandom.h"
 #include <unistd.h>
 #include <stdexcept>
 #include <string>
@@ -113,6 +116,18 @@ static void check_output_writable(const std::string &path)
 		fatal_error("output directory " + directory.string() + " (for " + path + ") is not writable");
 	if (fs::exists(file, error) && access(file.c_str(), W_OK) != 0)
 		fatal_error("output file " + path + " exists and is not writable");
+}
+
+// 32-bit seed for ROOT's gRandom from the run seed (issue #31): splitmix64,
+// never 0 (TRandom3::SetSeed(0) would seed from the clock).
+static unsigned int RootRandomSeed(long long run_seed)
+{
+	std::uint64_t z = static_cast<std::uint64_t>(run_seed) + 0x9E3779B97F4A7C15ULL;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	z ^= z >> 31;
+	const unsigned int seed = static_cast<unsigned int>(z ^ (z >> 32));
+	return seed == 0 ? 1u : seed;
 }
 
 int main(int argc, char **argv)
@@ -295,6 +310,12 @@ int main(int argc, char **argv)
 	G4Random::setTheSeed(seed);
 
 	CLHEP::HepRandom::setTheSeed(seed);
+	// ROOT's gRandom (TRandom3) drives calorimeter noise, the sampling-fraction
+	// decision per step and track smearing/efficiency. It is seeded from the
+	// run seed (issue #31), through a fixed hash so that its stream differs
+	// from CLHEP's; TRandom3 takes 32 bits and treats 0 as "seed from time".
+	config_var.root_random_seed = RootRandomSeed(seed);
+	gRandom->SetSeed(config_var.root_random_seed);
 	// }
 	Geometry_definition geometry = config_var.low_resolution;
 	if (config_var.Use_high_granularity)

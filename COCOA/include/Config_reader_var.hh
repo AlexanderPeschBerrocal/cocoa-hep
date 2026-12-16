@@ -174,6 +174,7 @@ public:
     // Macro commands as applied, after the --seed, --input and --nEvents overrides.
     std::string macro_applied;
     long long   run_seed = 0;
+    unsigned int root_random_seed = 0; // seed of ROOT's gRandom, derived from run_seed (issue #31)
     int         n_events_requested = -1;
 
     bool doSuperclustering;

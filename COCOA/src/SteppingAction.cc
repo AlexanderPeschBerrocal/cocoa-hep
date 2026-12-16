@@ -40,6 +40,7 @@
 #include "G4RunManager.hh"
 // #include "DataStorage.hh"
 #include "SteppingAction.hh"
+#include "VolumeRoles.hh"
 #include "Truth_record_data.hh"
 #include "DetectorConstruction.hh"
 #include "DetectorGeometryDefinitions.hh"
@@ -104,7 +105,7 @@ int *SteppingAction::CellIndex(const char* cellName, double XPos, double YPos, d
 
 	static int ZXYBin[3] = {-1};
 	std::string name = cellName;
-	if ( name.substr( 1, 3 ) != "CAL" ) {
+	if ( name.size() < 5 || name.compare( 1, 3, "CAL" ) != 0 ) {  // only called with names of registered cells
 	    ZXYBin[0] = -1;
 	    ZXYBin[1] = -1;
 	    ZXYBin[2] = -1;
@@ -261,9 +262,14 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	const bool enters_killed = config_json_var.kill_particles_entering_calorimeter &&
 				   Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() );
 	const G4ThreeVector &extrap_point = enters_killed ? PostStepPoint : PreStepPoint;
-	const bool in_calo = enters_killed || volume_name.compare( 1, 3, "CAL" ) == 0;
+	// Calorimeter cells and the outermost tracker layer are recognised by
+	// identity (VolumeRoles), not by name, so that imported volumes cannot
+	// pass for them (issue #161).
+	const VolumeRoles::Calorimeter calo_role = VolumeRoles::CalorimeterOf( lvol );
+	const bool in_calo_cell = calo_role == VolumeRoles::Calorimeter::ECAL || calo_role == VolumeRoles::Calorimeter::HCAL;
+	const bool in_calo = enters_killed || in_calo_cell;
 	if ( primary_idx >= 0 &&
-	     ( in_calo || volume_name.find( "outermostInner" ) != std::string::npos ) ) {
+	     ( in_calo || VolumeRoles::IsOutermostTrackerLayer( touch1->GetVolume() ) ) ) {
 
 	    FullTrajectoryInfo &trajectory = trajectories.fAllTrajectoryInfo[primary_idx];
 
@@ -287,7 +293,7 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	//*Geantino
 
 	G4ParticleDefinition* particle0 = aTrack->GetDefinition();
-	if (particle0 == G4Geantino::Geantino()&&lvol->GetName()!="EXP_HALL_LV")//G4ChargedGeantino::ChargedGeantino()
+	if (particle0 == G4Geantino::Geantino() && touch1->GetHistoryDepth() > 0) // not in the world volume (EXP_HALL)
 	{
 		// X0 and lambda per layer of the material scan. Index 0: every volume
 		// that is neither a calorimeter layer nor an iron gap (tracker, services,
@@ -296,14 +302,18 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		const G4double int_l  = lvol->GetMaterial()->GetNuclearInterLength();
 		const G4double rad_l  = lvol->GetMaterial()->GetRadlen();
 		const G4double step_l = astep->GetStepLength();
-		const G4String &name = lvol->GetName();
-		const auto layer = m_geantino_layers.find(name);
-		if (layer != m_geantino_layers.end())
-			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, layer->second);
-		else if (name.size() >= 10 && name.compare(3, 7, "ironGap") == 0)
-			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, (int)geometry.number_of_pixels_ECAL.size() + 1);
-		else
-			det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, 0);
+		// The layer is looked up by name only for COCOA's own calorimeter
+		// volumes; everything else (tracker, imported volumes) is index 0.
+		int layer_index = 0;
+		if (in_calo_cell)
+		{
+			const auto layer = m_geantino_layers.find(lvol->GetName());
+			if (layer != m_geantino_layers.end())
+				layer_index = layer->second;
+		}
+		else if (calo_role == VolumeRoles::Calorimeter::IronGap)
+			layer_index = (int)geometry.number_of_pixels_ECAL.size() + 1;
+		det_ana_obj.add_lengths(step_l/rad_l, step_l/int_l, layer_index);
 	}
 
 	//* Geantino end
@@ -323,14 +333,16 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	// sampling fraction to randomly decide whether an energy
 	// deposition is taken into account.
 	// ==================================================
-	float samplingFraction = ( volume_name[0] == 'E' ? config_json_var.samplingFraction_ECAL : config_json_var.samplingFraction_HCAL );
+	// (Outside the calorimeter the deposit is not recorded; the draw below is
+	// made for every step either way.)
+	float samplingFraction = ( calo_role == VolumeRoles::Calorimeter::ECAL ? config_json_var.samplingFraction_ECAL : config_json_var.samplingFraction_HCAL );
 	if ( gRandom->Uniform() > samplingFraction )
 	    edep = 0.0;
 	
 	if (foundTraj && edep > 0.)
 	{
 
-	        int *Bin                = CellIndex( volume_name.c_str(),
+	        int *Bin                = CellIndex( in_calo_cell ? volume_name.c_str() : "",
 						     PreStepPoint.x(),
 						     PreStepPoint.y(),
 						     PreStepPoint.z() );

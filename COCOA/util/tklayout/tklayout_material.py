@@ -147,6 +147,14 @@ def main():
 
     if args.csv:
         reference = profiles["total_tracking"][0]
+        # Rows are written by bin index: every profile must have the reference binning.
+        ref_edges = [reference.GetXaxis().GetBinLowEdge(i) for i in range(1, reference.GetNbinsX() + 2)]
+        for label, hists in profiles.items():
+            for h in hists:
+                edges = [h.GetXaxis().GetBinLowEdge(i) for i in range(1, h.GetNbinsX() + 2)]
+                if len(edges) != len(ref_edges) or any(abs(a - b) > 1e-9 for a, b in zip(edges, ref_edges)):
+                    sys.exit(f"{args.report}: {label} ({h.GetName()}) has other bins than total_tracking; "
+                             "cannot write one CSV row per bin")
         with open(args.csv, "w", newline="") as out:
             writer = csv.writer(out)
             writer.writerow(["eta_low", "eta_high"] + [f"{label}_{q}" for label in profiles for q in ("x_X0", "lambda_I")])

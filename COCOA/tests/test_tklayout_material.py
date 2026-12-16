@@ -21,7 +21,12 @@ every expected x/X0 is a thickness divided by a radiation length:
   (also with an import prefix), not from TGeo;
 - the command line writes the documented columns.
 util/tklayout/compare_material.py: the matched quantities (totals without
-air, inner, outer with the tracker-level support, beam pipe, beyond).
+air, inner, outer with the tracker-level support, beam pipe, beyond); bins are
+compared by both edges (issue #158): equal lower but different last upper
+edges, a gap and a non-positive width are rejected, a valid control passes.
+util/tklayout/tklayout_material.py on a synthetic tkLayout report (canvases
+named as tkLayout writes them): profiles and location stack are found by
+name; a profile with other bins than the reference stops the CSV export.
 """
 
 import csv
@@ -130,6 +135,55 @@ def check(result, expected, label):
         assert math.isclose(b, a / 2, rel_tol=1e-6, abs_tol=1e-12), (label, a, b)
 
 
+def write_report(folder, bins=8, odd_bins=None):
+    """A minimal tkLayout report: the five profiles and the location stack (x/X0 = 0.1 * k, lambda = x/X0 / 3)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    keep = []
+
+    def profile(name, title_y, value, n):
+        h = ROOT.TH1D(name, "", n, 0.0, 4.0)
+        h.GetYaxis().SetTitle(title_y)
+        for i in range(1, n + 1):
+            h.SetBinContent(i, value)
+        keep.append(h)
+        return h
+
+    def canvas(file_stem, pads):
+        f = ROOT.TFile(str(folder / f"{file_stem}.root"), "RECREATE")
+        c = ROOT.TCanvas(file_stem, "", 400, 300)
+        c.Divide(len(pads), 1)
+        for i, objects in enumerate(pads, start=1):
+            c.cd(i)
+            for obj in objects:
+                obj.Draw("same")
+        c.Write()
+        f.Close()
+
+    def pair(prefix, value, n):
+        return [[profile(prefix + "_profile_px", "x/X_{0}", value, n)],
+                [profile(prefix + "_profile_px", "#lambda/#lambda_{0}", value / 3, n)]]
+
+    canvas("fullLayoutMatOverviewTrackingVolume000", pair("Material_total_fullLayoutMatOverviewTrackingVolume", 0.5, bins))
+    for file_stem, part, kind, value in (("Total MB (Tracking volume)000", "outer", "Tracking", 0.3),
+                                         ("Total MB (Tracking volume)001", "pixel", "Tracking", 0.1),
+                                         ("Total MB (Full volume)000", "outer", "Full", 0.35),
+                                         ("Total MB (Full volume)001", "pixel", "Full", 0.15)):
+        n = odd_bins if (odd_bins and part == "pixel" and kind == "Full") else bins
+        canvas(file_stem, pair(f"Material_{part}_Total_MB_{kind}_volume", value, n))
+    stacks = []
+    for kind, scale in (("rcomplocation", 1.0), ("icomplocation", 1 / 3)):
+        stack = ROOT.THStack(f"Material_total_fullLayoutMatCategoriesTrackingVolume_{kind}trackingvolumestack", "")
+        for title, value in (("Beam pipe", 0.01), ("Services and Supports under Pixel Tracking Volume", 0.0),
+                             ("Pixel Tracking Volume", 0.1), ("Services and Supports between Pixel and Outer Tracking Volumes", 0.09),
+                             ("Outer Tracking Volume", 0.3)):
+            h = profile(f"{kind}_{len(keep)}", "", value * scale, bins)
+            h.SetTitle(title)
+            stack.Add(h)
+        keep.append(stack)
+        stacks.append([stack])
+    canvas("fullLayoutMatCategoriesTrackingVolume000", stacks)
+
+
 def main():
     folder = Path(tempfile.mkdtemp(prefix="cocoa-tklayout-material-"))
     print(f"Artifacts: {folder}", flush=True)
@@ -200,6 +254,40 @@ def main():
                         float(row["x0_ot_module"]) + float(row["x0_ot_service"]) + float(row["x0_tracker_service"]))
     assert math.isclose(c["x0_tklayout_loc_beyond"][0], 0.31 - 0.23)
     print("PASS compare_material: matched quantities", flush=True)
+
+    # compare_material: bins are compared by both edges (issue #158).
+    def table(low, high):
+        return {"eta_low": np.array(low, dtype=float), "eta_high": np.array(high, dtype=float)}
+
+    assert compare_material.check_bins(table([0, 1], [1, 2]), table([0, 1], [1, 2])) is None, "valid control rejected"
+    cases = {
+        "upper edge": (table([0], [4]), table([0], [1])),
+        "last upper edge": (table([0, 1], [1, 4]), table([0, 1], [1, 2])),
+        "gap": (table([0, 1.5], [1, 2]), table([0, 1.5], [1, 2])),
+        "width": (table([0, 1], [1, 1]), table([0, 1], [1, 1])),
+        "count": (table([0, 1], [1, 2]), table([0], [1])),
+    }
+    for name, (tk, tr) in cases.items():
+        assert compare_material.check_bins(tk, tr), f"{name}: accepted"
+    print("PASS compare_material: bins with other upper edges, gaps or empty widths are rejected", flush=True)
+
+    # tklayout_material: profiles found by name; mismatched binning stops the export.
+    report = folder / "report"
+    write_report(report)
+    out = folder / "report.csv"
+    result = subprocess.run([sys.executable, str(TOOLS / "tklayout_material.py"), str(report), "--csv", str(out)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    rows = list(csv.DictReader(open(out)))
+    assert len(rows) == 8 and math.isclose(float(rows[3]["outer_full_x_X0"]), 0.35) and \
+        math.isclose(float(rows[3]["loc_between_lambda_I"]), 0.03) and math.isclose(float(rows[-1]["eta_high"]), 4.0), rows[3]
+    odd = folder / "report_odd"
+    write_report(odd, odd_bins=16)
+    result = subprocess.run([sys.executable, str(TOOLS / "tklayout_material.py"), str(odd), "--csv", str(folder / "odd.csv")],
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and "other bins than total_tracking" in result.stderr + result.stdout, \
+        (result.returncode, result.stderr[-300:])
+    print("PASS tklayout_material: profiles by name; a profile with other bins stops the CSV export", flush=True)
     print("PASS: tklayout material tools", flush=True)
 
 

@@ -127,7 +127,9 @@ MD5, the volumes and the prefix. With `Check_Geometry_overlap` the internal
 check must find two overlapping boxes. A missing file, an empty volume list, an
 unknown, ambiguous or world volume, an invalid prefix, a volume sticking out of
 the tracker volume, and the keys of COCOA's tracker or a geometry variation
-must stop the run with status 1. If
+must stop the run with status 1. Imported names that look like COCOA's calorimeter cells or iron gap
+(prefix `E` on a volume `CAL1_1_shell`, prefix `ABCironGap_`) must give
+identical events and an identical geantino scan (issue #161). If
 `geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml` exists
 ([docs/gdml_tracker.md](../docs/gdml_tracker.md)), the CMS scan config must
 reproduce the CMS tracker X/X0 at six |η| values within 5 % and agree with

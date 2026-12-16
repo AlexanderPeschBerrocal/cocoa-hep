@@ -195,6 +195,29 @@ def plot(c, path, label, width):
     fig.savefig(path, dpi=120)
 
 
+EDGE_TOLERANCE = 1e-6
+
+
+def check_bins(tk, tr, tolerance=EDGE_TOLERANCE):
+    """None if both tables have the same contiguous binning (lower and upper edges), else the problem."""
+    for name, table in (("tkLayout", tk), ("trace", tr)):
+        low, high = table["eta_low"], table["eta_high"]
+        if len(low) == 0 or len(low) != len(high):
+            return f"{name}: no bins or unequal eta_low/eta_high columns"
+        width = high - low
+        if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high)) and np.all(width > tolerance)):
+            return f"{name}: bins must have finite, positive widths"
+        if not np.allclose(low[1:], high[:-1], rtol=0, atol=tolerance):
+            i = int(np.argmax(np.abs(low[1:] - high[:-1]) > tolerance))
+            return f"{name}: bins are not contiguous (bin {i} ends at {high[i]:g}, bin {i + 1} starts at {low[i + 1]:g})"
+    if len(tk["eta_low"]) != len(tr["eta_low"]) or not (
+            np.allclose(tk["eta_low"], tr["eta_low"], rtol=0, atol=tolerance)
+            and np.allclose(tk["eta_high"], tr["eta_high"], rtol=0, atol=tolerance)):
+        return ("tkLayout and trace bins differ (lower or upper edges): run trace_regions.py with --bins and "
+                "--eta-max of the tkLayout CSV")
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("tklayout", type=Path)
@@ -208,8 +231,9 @@ def main():
 
     tk = read_csv(args.tklayout)
     tr = read_csv(args.trace)
-    if len(tk["eta_low"]) != len(tr["eta_low"]) or not np.allclose(tk["eta_low"], tr["eta_low"], atol=1e-6):
-        sys.exit("tkLayout and trace bins differ: run trace_regions.py with --bins and --eta-max of the tkLayout CSV")
+    problem = check_bins(tk, tr)
+    if problem:
+        sys.exit(problem)
     edges = np.append(tr["eta_low"], tr["eta_high"][-1])
     c = combine(tk, tr, scan_profile(args.scans, edges))
 

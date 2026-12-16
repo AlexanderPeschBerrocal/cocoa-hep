@@ -121,8 +121,8 @@ public:
     const G4Region *TrackerRegion();
     bool InTracker(const G4LogicalVolume *lv);
     int  VolumeIndex(const G4LogicalVolume *lv);
-    // Calorimeter cell volumes are named ECAL<n>_... / HCAL<n>_..., the same
-    // convention as SteppingAction::CellIndex.
+    // A placement of one of COCOA's ECAL or HCAL cell (or ring) volumes,
+    // registered at construction (VolumeRoles); never decided by name.
     static bool IsCalorimeterCell(const G4VPhysicalVolume *pv);
 
     std::vector<Truth_vertex>   conv_vtx;

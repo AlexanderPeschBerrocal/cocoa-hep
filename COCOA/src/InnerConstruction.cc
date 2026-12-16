@@ -1,4 +1,5 @@
 #include "InnerConstruction.hh"
+#include "VolumeRoles.hh"
 
 #include "G4Box.hh"
 #include "G4ChordFinder.hh"
@@ -956,7 +957,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 	    supName += "_outermostInner";
 	}
 	
-	new G4PVPlacement(
+	auto* detectorPV = new G4PVPlacement(
 					0,               //* rotation
 					G4ThreeVector(0, 0,  -1* direction*Abs_Position), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
 					Trk_LV_posdir,          //* its logical volume
@@ -983,6 +984,12 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 					fCheckOverlaps
 		);
 	if (backingExtra != 0) variationPlacements.push_back(backingPV);
+	if ( isOutermostLayer ) {
+	    // The extrapolation to the outermost layer finds these placements by
+	    // pointer, not by name (issue #161).
+	    VolumeRoles::RegisterOutermostTrackerLayer( detectorPV );
+	    VolumeRoles::RegisterOutermostTrackerLayer( backingPV );
+	}
 
 	Trk_LV_posdir->SetVisAttributes(VisAtt);
 	VisAtt->SetForceSolid(true);
@@ -1036,7 +1043,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 	
   	G4Tubs *Inner_trkPix = new G4Tubs("Inner_trkPix",r_inn_trkPix,r_out_trkPix, length_var, 0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV = new G4LogicalVolume(Inner_trkPix, elSi, "Inner_trkPix_LV");
-	new G4PVPlacement(
+	auto* detectorPV = new G4PVPlacement(
 					0,                // no rotation
 					G4ThreeVector(0., 0., 0. ),
 					Inner_trkPix_LV,          // its logical volume
@@ -1059,6 +1066,10 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 					fCheckOverlaps
 	);
 	if (backingExtra != 0) variationPlacements.push_back(backingPV);
+	if ( isOutermostLayer ) {
+	    VolumeRoles::RegisterOutermostTrackerLayer( detectorPV );
+	    VolumeRoles::RegisterOutermostTrackerLayer( backingPV );
+	}
 	Inner_trkPix_LV->SetVisAttributes(VisAtt);
 	VisAtt->SetForceSolid(true);
 	Inner_trkPix_LV_iron->SetVisAttributes(VisAtt);

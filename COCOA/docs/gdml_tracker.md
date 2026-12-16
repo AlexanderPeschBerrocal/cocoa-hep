@@ -18,7 +18,9 @@ tracker. It is not a replacement of the toy tracker for the benchmarks B0–B4.
 
 `config/config_cms_tracker.json` (minimum bias, otherwise `config_minbias.json`)
 and `config/config_geantino_scan_cms_tracker.json` (its material scan) use the
-CMS tracker. The GDML file is not in the repository; see
+CMS tracker. The GDML file is not in the repository: it is made from CMSSW
+with `util/cmssw/dump_cms_tracker.sh`, see
+[CMS geometries from CMSSW](#cms-geometries-from-cmssw-issue-137) and
 [The CMS Phase-1 tracker](#the-cms-phase-1-tracker).
 
 ## What COCOA does
@@ -45,9 +47,11 @@ CMS tracker. The GDML file is not in the repository; see
   nuclear interactions, `Volumes.in_tracker`) works unchanged. Regions and
   production cuts stored in the file are not imported; COCOA's cuts apply.
 - **Names.** Every volume, placement, solid and material the file defines is
-  renamed to `name_prefix` + its name without the `0x...` pointer suffix of
-  Geant4's GDML writer (`CMS_Tracker`, `CMS_Silicon`). NIST materials (`G4_*`)
-  keep their names. Elements and isotopes only lose the suffix. The prefix
+  renamed to `name_prefix` + its name without memory addresses: the `0x...`
+  suffix of Geant4's GDML writer and addresses inside names, as in DD4hep-based
+  CMS dumps (`CMS_Tracker`, `CMS_Silicon`). Without them, the geometry
+  fingerprint is the same for every dump of the same geometry. NIST materials
+  (`G4_*`) keep their names. Elements and isotopes only lose the addresses. The prefix
   keeps imported names apart from COCOA's: calorimeter cells are recognised by
   names starting with `ECAL`/`HCAL`, so the prefix may not start with `ECAL`,
   `HCAL` or `Inner`. The `Volumes` and `Materials` trees also list what the
@@ -78,6 +82,80 @@ CMS tracker. The GDML file is not in the repository; see
   concept for imported trackers (e.g. a density scale per sub-detector, extra
   volumes in gaps) would be a separate feature.
 
+## CMS geometries from CMSSW (issue #137)
+
+CMSSW (Apache-2.0, on `/cvmfs/cms.cern.ch`) writes the Geant4 geometry of any of
+its geometry scenarios as GDML (`g4SimHits.FileNameGDML`). `util/cmssw/`
+contains the dump configuration and a driver that sets up CMSSW, dumps a
+scenario and extracts the tracker and the beam pipe for `Tracker_gdml`:
+
+```bash
+COCOA/util/cmssw/dump_cms_tracker.sh 2018 <outdir>          # CMSSW_16_1_4 by default
+# -> <outdir>/cms_2018_full.gdml, cms_2018_tracker.gdml, cms_2018.log, cms_2018.provenance.txt
+```
+
+`--with-timing` keeps the Phase-2 Barrel Timing Layer (file
+`cms_<scenario>_tracker_with_timing.gdml`); `--reuse-dump` extracts from an
+existing `cms_<scenario>_full.gdml` instead of running CMSSW again.
+`CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
+created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
+15–45 s and up to 1.3 GB. The provenance file records the release, scenario,
+era, commands and SHA-256 of both files. The files are not in the repository;
+the dumps of all scenarios below are kept locally in
+`geometry_examples/cmssw_CMSSW_16_1_4/` (with a README listing them). The
+validated scenarios (CMSSW_16_1_4, el9_amd64_gcc13, 2026-12-16):
+
+| Phase | Scenario | Era | Geometry | `Tracker_gdml` volumes | Internal overlaps |
+|---|---|---|---|---|---|
+| Phase-0 | `2016` | – | DDD | `Tracker`, `BeamTube1`–`3` | 37 (real, up to mm; TOB, TIB rails, BCM1F/PLT) |
+| Phase-1 | `2017`, `2018` | – | DDD | `Tracker`, `BeamTube1`–`3` | 0 |
+| Phase-1, Run 3 | `2024`, `2026` | `Run3_2024`, `Run3_2026` | DD4hep | `tracker_Tracker`, `beampipe_BeamTube1`, `_2`, `_4` | 6 (rounding: 1.5 nm, 47 fm) |
+| Phase-2 | `Run4D121` (baseline, tracker T35), `Run4D114` (T39) | `Phase2C22I13M9`, `Phase2C17I13M9` | DDD | `Tracker`, `BeamTube1`, `2`, `4` | 0 |
+| Phase-1, material variants | `2018FlatMinus10Percent`, `…Minus05…`, `…Plus05…`, `…Plus10…`, `2018ZeroMaterial` | – | DDD | as `2018` | 0 |
+| Run 3, material variants | `2024FlatMinus10Percent` … `2024ZeroMaterial` | `Run3_2024` | DD4hep | as `2024` | 6 (rounding) |
+
+Other scenarios (`Configuration/Geometry/README.md` in CMSSW lists them, e.g.
+`2015`, `2021`–`2025`, `Run4D104`–`D125`, and the material variants of
+`2017Plan1` and `2021`–`2025`) work the same way with `dump_gdml_cfg.py
+scenario=… era=… dd4hep=…`; the era registers the sensitive detectors of the
+scenario, and Run-3 eras need `dd4hep=1`.
+
+**Official tracker-material variants.** `<year>FlatMinus10Percent`,
+`FlatMinus05Percent`, `FlatPlus05Percent`, `FlatPlus10Percent` scale the
+density of every passive tracker material by 0.90, 0.95, 1.05, 1.10;
+`ZeroMaterial` sets it to about zero. The silicon sensors, the beam pipe
+(beryllium, aluminium 2219), PEEK, air and vacuum are not scaled (294 of the
+300 tracker materials are). The tracker X0 therefore changes by less than the
+nominal percentage: −10 % gives 0.926 of nominal at |η| ≈ 0.1 and 0.905–0.911
+at |η| ≥ 1; `ZeroMaterial` keeps 26 % at |η| ≈ 0.1 and 5–11 % at |η| ≥ 1
+(mostly silicon). The geometry is otherwise identical to the nominal year.
+
+Notes:
+
+- **The Phase-2 `Tracker` volume also holds the Barrel Timing Layer** of the
+  MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m). The driver drops it
+  (`gdml_extract.py --drop BarrelTimingLayer`); `--with-timing` keeps it. The
+  endcap timing layer is outside `Tracker`.
+- **Names.** DD4hep-based dumps prefix names with their namespace
+  (`tracker_Tracker`) and their solids carry a second memory address inside the
+  name. COCOA removes every address from imported names, so the geometry
+  fingerprint is the same for every dump of a scenario.
+- Dumps of the same scenario differ in the memory addresses only: imported in
+  COCOA they give the same geometry fingerprint and the same X0 per geantino.
+- 2017 and 2018 have the same tracker, so have 2024 and 2026, and Run4D114 and
+  Run4D121 (in material: their trackers differ in pixel sensor types only).
+
+X/X0 of the tracker and the beam pipe inside it, geantino scan (4000 geantinos,
+|η| < 3, ±0.05 windows):
+
+| \|η\| | 0.1 | 0.5 | 1.0 | 1.3 | 1.6 | 2.0 | 2.4 | 2.8 |
+|---|---|---|---|---|---|---|---|---|
+| 2016 (Phase-0) | 0.386 | 0.649 | 1.275 | 1.979 | 1.912 | 1.650 | 1.232 | 0.940 |
+| 2018 (Phase-1) | 0.383 | 0.653 | 1.283 | 1.850 | 1.798 | 1.496 | 1.292 | 1.525 |
+| 2024 (Phase-1, Run 3) | 0.381 | 0.650 | 1.279 | 1.848 | 1.801 | 1.496 | 1.293 | 1.525 |
+| Run4D121 (Phase-2, without BTL) | 0.367 | 0.417 | 0.600 | 0.811 | 0.778 | 0.726 | 1.039 | 0.965 |
+| Run4D121 with BTL | 0.751 | 0.836 | 1.187 | 1.575 | 0.796 | 0.726 | 1.039 | 0.965 |
+
 ## The CMS Phase-1 tracker
 
 The example configs use the tracker of the CMS 2018 geometry scenario, written
@@ -88,22 +166,19 @@ pipe inside `Inner_LV`:
 geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml
 ```
 
-The file is not in the repository. CMSSW writes the Geant4 geometry of a
-scenario as GDML with `g4SimHits.FileNameGDML`; `util/gdml_extract.py` then
-keeps the tracker:
+It is made with `util/cmssw/dump_cms_tracker.sh 2018 <outdir>` (see
+[above](#cms-geometries-from-cmssw-issue-137)), which runs
 
 ```bash
 python3 COCOA/util/gdml_extract.py cms_2018_full.gdml cms_2018_tracker.gdml \
     --keep Tracker --keep BeamTube1 --keep BeamTube2 --keep BeamTube3
 ```
 
-The extract keeps the `Tracker` volume and the three beam-pipe sections along
-it with their contents and their mothers (`OCMS`, `CMSE`, `BEAM`) for the
-placement, and drops everything else, including per-volume production cuts and
-regions. A comment at the top records the input file, its SHA-256 and the kept
-volumes; the same input gives the same file. A script that sets up CMSSW,
-dumps a scenario and extracts the tracker, for the Phase-0, Phase-1 and
-Phase-2 geometries and the official material variants, comes with issue #137.
+on the CMSSW dump. The extract keeps the `Tracker` volume and the three
+beam-pipe sections along it with their contents and their mothers (`OCMS`,
+`CMSE`, `BEAM`) for the placement, and drops everything else, including
+per-volume production cuts and regions. A comment at the top records the input
+file, its SHA-256 and the kept volumes; the same input gives the same file.
 
 `Tracker` is an air-filled polycone (r ≤ 1233 mm, |z| ≤ 2932 mm, inner radius
 25 mm at |z| < 1069 mm); `BeamTube1` is the beryllium pipe (r ≤ 22.5 mm,
@@ -114,10 +189,16 @@ z = 3120–3162 mm (|η| ≈ 4.6), would also fit into `Inner_LV` but is left ou
 **History.** The import was first validated (table below) with `cms2018.gdml`,
 a GDML dump of an older, unrecorded CMSSW release that could not be loaded as
 is (a boolean solid in the muon system referred to a physical volume). Its
-tracker has the same structure as the CMSSW_16_1_4 dump (all 394,874 volume
-instances); one material differs (`SupplyTubeConn3_Upgrade`, X0 12 % larger
-in CMSSW_16_1_4), and the X0 per geantino agrees within 1 %. The file is no
-longer used.
+tracker has the same structure as the CMSSW_16_1_4 dump of 2018 (all 394,874
+volume instances, the same counts per volume). On the same 4000 geantinos the
+X0 agrees to a median relative difference of 1.5e-7, at most 1 %, 0.15 % less
+in the new dump on average; the only difference is the material
+`SupplyTubeConn3_Upgrade` (pixel supply-tube connector), whose X0 is 12 %
+larger in CMSSW_16_1_4 at the same density. A Phase-0 file, `cms.gdml`, was
+also an older CMSSW dump: it differs from the CMSSW_16_1_4 dumps of 2015 and
+2016 in the forward-pixel services (8 pilot-blade port cards, three materials;
+8 % of geantinos differ by more than 1 % in X0). Both old files are no longer
+used.
 
 ### What is imported, and what is not
 
@@ -132,7 +213,7 @@ which are then imported with it:
 |---|---|
 | 2018 (the example) | nothing |
 | 2016 (Phase-0), 2024 (Run 3) | the luminosity detectors BCM1F and PLT, near the beam pipe, far forward |
-| Phase-2 (Run4D121) | the Barrel Timing Layer of the MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m); the CMSSW dump script of #137 drops it |
+| Phase-2 (Run4D121) | the Barrel Timing Layer of the MIP timing detector (0.38 X0 at η ≈ 0, r ≈ 1.15 m); `dump_cms_tracker.sh` drops it (`gdml_extract.py --drop BarrelTimingLayer`) |
 
 The beam pipe is not inside `Tracker` (CMS places it in `BEAM`), hence the
 `BeamTube*` entries; without them there is no beam pipe at all.

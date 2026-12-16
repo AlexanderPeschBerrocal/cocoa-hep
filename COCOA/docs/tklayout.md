@@ -223,6 +223,107 @@ python3 COCOA/util/tklayout/compare_material.py tklayout.csv trace.csv scan*.roo
 (`Tracker`, `Phase2Pixel*`, `Phase2OT*`, `…Module`, `tkLayout_SenSi`,
 `BeamTube*`), so it works for any tkLayout layout taken through CMSSW (#139).
 
+## From a tkLayout layout to COCOA (issue #139)
+
+A layout designed or changed in tkLayout reaches COCOA through CMSSW:
+1. tkLayout exports the CMSSW XML.
+2. A Phase-2 CMSSW scenario is dumped as GDML with that XML in place of its
+   own tracker files.
+3. The tracker is extracted and imported with `Tracker_gdml`.
+
+```bash
+# 1. CMSSW XML of the layout (20 s; -m -N 20000 adds the material profiles, 4 min)
+COCOA/util/tklayout/run_tklayout.sh LAYOUT.cfg OUT --xml
+# 2. GDML of Run4D121 with that tracker (47 s; CMSSW_16_1_4 from CVMFS, area in OUTDIR/cmssw)
+COCOA/util/cmssw/dump_cms_tracker.sh Run4D121 OUTDIR --tracker-xml OUT/tkgeometry/xml/<layout>
+#    -> OUTDIR/cms_Run4D121_<layout>_tracker.gdml (+ _full.gdml, .log, .provenance.txt)
+# 3. COCOA: "Tracker_gdml": {"file": ".../cms_Run4D121_<layout>_tracker.gdml",
+#                            "volumes": ["Tracker", "BeamTube1", "BeamTube2", "BeamTube4"]}
+#    overlap check: "Check_Geometry_overlap_only": true (3 s with 8 x 8 calorimeter cells)
+```
+
+**What is replaced and what is kept.**
+- `--tracker-xml` (`dump_gdml_cfg.py trackerxml=…`) replaces the scenario's
+  twelve files that tkLayout writes:
+  - `tracker.xml`, `otst.xml`, `pixel.xml`, `pixbar.xml`, `pixfwd.xml`;
+  - `trackerStructureTopology.xml`, `pixelStructureTopology.xml`;
+  - `trackersens.xml`, `pixelsens.xml`;
+  - `trackerProdCuts.xml`, `pixelProdCuts.xml`, `trackerRecoMaterial.xml`.
+
+  It stops if any of them is missing from the scenario or the directory.
+- These tracker files of the scenario stay:
+  - `PhaseII/trackerParameters.xml`, the DetId bit layout;
+  - `pixfwdCommon.xml` and `trackermaterial.xml` (two versions);
+  - `PhaseII/TiltedTracker404/trackerbar.xml` and `trackerfwd.xml`;
+  - `cmsTracker.xml`, which places `Tracker` in CMS;
+  - `trackerProdCutsBEAM.xml`.
+- The rest of CMS stays as well, including the beam pipe and the MIP timing
+  detector.
+- The `Tracker` envelope comes from the exported `tracker.xml`: r = 25–1233 mm,
+  |z| ≤ 2935 mm. COCOA's tracker region contains it.
+- The Barrel Timing Layer sits inside `Tracker` at r = 1140.5–1191.1 mm,
+  |z| ≤ 2910 mm. It is not part of the export, and tkLayout does not know
+  about it:
+  - The outer-tracker services already reach r = 1132 mm. A layout that grows
+    outward by more than about 8 mm overlaps it in CMSSW.
+  - CMSSW does not check overlaps, and the extraction drops the layer, so for
+    COCOA this does not matter. It does matter for using the layout in CMSSW
+    itself.
+  - A layout that needs more DetId bits than `trackerParameters.xml` allocates
+    is not covered (not tested).
+- Before CMSSW reads the files, tube and polycone solids are checked
+  (rMin < rMax, dz > 0). The export of `OT800_IT711` by tkLayout `d9497dc2`
+  (January 2024) contains a tube with rMin = 278.513 > rMax = 278.413 mm
+  (`serviceR278Z2736`); CMSSW's copy of that export lacks exactly this volume.
+  The export of today's tkLayout does not have it.
+
+**Validation** (2026-12-16, CMSSW_16_1_4, tkLayout `551e6d1c`):
+
+| Check | Result |
+|---|---|
+| Mechanism: CMSSW's own T35 files through `--tracker-xml` | tracker GDML identical to the direct Run4D121 dump (ignoring memory addresses) |
+| Official layout: `OT800_IT711` exported by today's tkLayout | x/X0 within 1.7 % of tkLayout at \|η\| = 0.1–3.6 (air excluded); the inner tracker at \|η\| = 2.4 is now 0.713 against tkLayout's 0.712 (0.741 in CMSSW's 2024 export; see the previous section) |
+| Overlaps of that export (Geant4, in COCOA) | 9 of 9915 placements, all in the inner-tracker endcap: support tubes `supportR167Z…` (r = 167.7–169.7 mm) overlap the service tubes `serviceR166Z…` and `serviceR168Z…` (r = 166.6–168.6 and 168.7–170.7 mm) by about 1 mm, at z ≈ 690–1280 mm (from the volume names). In CMSSW's T35 these supports are at r = 170 mm and do not overlap; the change is in tkLayout `main` (on the way to T40) |
+| Modified layout: TB2S layer 2 moved from r = 860 to 800 mm | modules at r = 782–814 mm; tkLayout moved the layer's services and supports with it (`serviceR883…` → `serviceR823…`, `supportR887…` → `supportR827…`); no new overlaps (the same 9), no new tkLayout warnings |
+| Material change in COCOA (geantino scans, 2 × 200k) against tkLayout | +0.0125 ± 0.0008 X0 at \|η\| = 1.0–1.25 in COCOA, +0.0125 in tkLayout; peak +0.07 X0 at \|η\| ≈ 1.17 (the layer's end); elsewhere no change beyond ±0.001 averaged over η intervals 0.25 wide (figure) |
+
+![material change of the modified layout](figures/tklayout_cmssw_chain_TB2S_change.png)
+
+The ±0.01 X0 ripple below |η| = 1.1, seen in COCOA but hardly in tkLayout,
+has the cause described in the previous section. CMSSW keeps the module
+hybrids beside the sensors, and their η positions change with the radius.
+tkLayout spreads the module material over the sensor area.
+
+**Changing a layout without editing the tkLayout tree.** tkLayout resolves
+`@include` relative to the real path of the file that contains it. A tree of
+symbolic links therefore picks up an edited file only when every file on the
+include chain above it is also a real copy:
+
+```bash
+L=/user/$USER/layouts; cp -rs ~/tkLayout/geometries/CMS_Phase2 $L/        # tree of links
+cd $L/CMS_Phase2/OuterTracker/Tilted
+for f in TB2S_V616.cfg OT_V800.cfg; do cp --remove-destination "$(readlink -f $f)" $f; done
+sed -i 's/placeRadiusHint 860.*/placeRadiusHint 800/' TB2S_V616.cfg          # the change
+cp ../../OT800_IT711.cfg ../../OT800_IT711_TB2SL2r800.cfg                     # name of the variant
+```
+
+Check the change in the report: `barrelCoordinates.csv`, or the layout with
+all includes resolved, `tkgeometry/xml/<layout>/<layout>_<date>.cfg`.
+
+**Practicality.** One round trip takes about 70 s, from layout to a GDML that
+COCOA has checked for overlaps: 20 s export, 47 s CMSSW, 3 s COCOA. A material
+check against tkLayout adds a geantino scan (15 min for 200k geantinos on 8
+cores) and `trace_regions.py --jobs 8` (15 s). So the chain is practical for
+scripted series of variations, as long as each variation is a change of the
+tkLayout configuration. Points to watch:
+- Neither tkLayout nor CMSSW checks overlaps; COCOA's check does.
+- The Barrel Timing Layer limits outward changes in CMSSW (see above).
+- Pin the tkLayout revision: `main` changes on the way to T40 (TBPX material,
+  positions; see the overlaps above). The provenance file records the
+  revision, the layout and the checksum of every exported file.
+- The export writes the user's name and host into each XML header as the
+  person responsible for the cross-check. Keep exports out of the repository.
+
 ## Outputs that programs can read
 
 In `www/layouts/<layout>/`:

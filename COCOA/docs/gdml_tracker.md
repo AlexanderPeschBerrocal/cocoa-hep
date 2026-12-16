@@ -97,6 +97,10 @@ COCOA/util/cmssw/dump_cms_tracker.sh 2018 <outdir>          # CMSSW_16_1_4 by de
 `--with-timing` keeps the Phase-2 Barrel Timing Layer (file
 `cms_<scenario>_tracker_with_timing.gdml`); `--reuse-dump` extracts from an
 existing `cms_<scenario>_full.gdml` instead of running CMSSW again.
+`--tracker-xml DIR [--tag NAME]` (Phase-2 scenarios) replaces the scenario's
+tracker with a tracker exported by tkLayout (`tklayout --xml`); the outputs
+are then named `cms_<scenario>_<NAME>_*`. See
+[tklayout.md](tklayout.md#from-a-tklayout-layout-to-cocoa-issue-139).
 `CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
 created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
 15–45 s and up to 1.3 GB. The provenance file records the release, scenario,

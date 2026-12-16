@@ -102,27 +102,126 @@ The two have the same outer tracker. Their inner trackers differ by less than
 0.01 X0 when averaged over ±0.05 in η, and by up to 0.06 X0 in single narrow
 bins.
 
-## Results for `OT800_IT711` (2000 material tracks)
+## Material budget: tkLayout against the same tracker in COCOA (issue #140)
 
-x/X0 at |η| ± 0.05 (`util/tklayout/tklayout_material.py`):
+The comparison uses two descriptions of the CMS Phase-2 tracker T35:
+- tkLayout's own estimate for `OT800_IT711` (`-m -N 20000`);
+- the geometry CMSSW builds from tkLayout's XML export of that layout:
+  Run4D121, `geometry_examples/cmssw_CMSSW_16_1_4/cms_Run4D121_tracker.gdml`
+  ([gdml_tracker.md](gdml_tracker.md)), imported into COCOA with
+  `Tracker_gdml`.
 
-| \|η\| | 0.1 | 0.5 | 1.0 | 1.3 | 1.6 | 2.0 | 2.4 | 2.8 |
+![tkLayout against CMSSW T35](figures/tklayout_vs_cmssw_T35_material.png)
+
+**Method.**
+- `util/tklayout/trace_regions.py` traces straight rays from the origin
+  through the GDML file, up to the end of COCOA's tracker region. It uses
+  Geant4's radiation and interaction lengths from the `Materials` tree of the
+  COCOA scan.
+- It splits the material the way tkLayout does:
+  - inner tracker (`Phase2Pixel*`);
+  - outer tracker (`Phase2OT*`, plus the support tube placed directly in
+    `Tracker`);
+  - beam pipe;
+  - air;
+  - tkLayout's tracking-volume locations.
+- `util/tklayout/compare_material.py` matches these with tkLayout's profiles
+  and with a COCOA geantino scan of the same GDML (200k geantinos, |η| < 4).
+  Columns and the matching are described in the scripts.
+
+**Closure.** The trace, air included, reproduces COCOA's Geant4 scan within
+0.3 % at the |η| values of the table, and within 0.7 % in every η window 0.1
+wide. So the split below describes what COCOA simulates.
+
+x/X0 at |η| ± 0.05:
+
+| \|η\| | 0.1 | 0.5 | 1.0 | 1.3 | 1.6 | 2.0 | 2.4 | 2.8 | 3.2 | 3.6 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| COCOA geantino scan (Geant4) | 0.368 | 0.424 | 0.609 | 0.811 | 0.778 | 0.732 | 1.041 | 0.964 | 0.476 | 0.393 |
+| trace of the GDML without air | 0.365 | 0.419 | 0.603 | 0.805 | 0.768 | 0.723 | 1.034 | 0.955 | 0.468 | 0.386 |
+| tkLayout (inner + outer full volume + beam pipe) | 0.359 | 0.414 | 0.604 | 0.805 | 0.766 | 0.711 | 0.989 | 0.949 | 0.467 | 0.385 |
+| tkLayout / trace | 0.985 | 0.993 | 1.003 | 1.001 | 1.001 | 0.984 | 0.956 | 0.992 | 0.999 | 0.999 |
+| inner tracker: tkLayout / CMSSW | 0.096 / 0.097 | 0.115 / 0.116 | 0.150 / 0.152 | 0.256 / 0.258 | 0.246 / 0.249 | 0.341 / 0.348 | 0.712 / 0.741 | 0.876 / 0.878 | 0.439 / 0.440 | 0.344 / 0.344 |
+| outer tracker: tkLayout / CMSSW | 0.261 / 0.266 | 0.296 / 0.300 | 0.450 / 0.447 | 0.545 / 0.542 | 0.515 / 0.513 | 0.362 / 0.366 | 0.264 / 0.281 | 0.054 / 0.058 | – | – |
+| air (CMSSW only) | 0.004 | 0.004 | 0.006 | 0.007 | 0.010 | 0.009 | 0.009 | 0.009 | 0.009 | 0.008 |
+
+tkLayout / CMSSW (air excluded), averaged over η intervals 0.5 wide:
+
+| \|η\| | 0–0.5 | 0.5–1 | 1–1.5 | 1.5–2 | 2–2.5 | 2.5–3 | 3–3.5 | 3.5–4 |
 |---|---|---|---|---|---|---|---|---|
-| outer tracker, full volume | 0.264 | 0.305 | 0.451 | 0.545 | 0.517 | 0.360 | 0.264 | 0.051 |
-| inner tracker, full volume | 0.094 | 0.114 | 0.149 | 0.253 | 0.245 | 0.339 | 0.709 | 0.879 |
-| sum | 0.358 | 0.419 | 0.600 | 0.798 | 0.762 | 0.699 | 0.973 | 0.930 |
-| CMSSW Run4D121 (T35) in COCOA, geantino scan ([gdml_tracker.md](gdml_tracker.md)) | 0.367 | 0.417 | 0.600 | 0.811 | 0.778 | 0.726 | 1.039 | 0.965 |
+| total x/X0 | 1.002 | 1.007 | 0.995 | 0.998 | 0.993 | 0.993 | 0.999 | 0.999 |
+| inner tracker | 0.990 | 0.988 | 0.988 | 0.986 | 0.981 | 0.993 | 0.999 | 0.998 |
+| inner tracker, tkLayout as of the export (`d9497dc2`) | 0.993 | 0.995 | 0.995 | 0.995 | 0.997 | 0.999 | 1.000 | 0.998 |
+| outer tracker | 1.007 | 1.014 | 0.997 | 1.008 | 1.012 | 0.995 | – | – |
+| total λ/λ_I | 0.960 | 0.965 | 0.949 | 0.957 | 0.954 | 0.951 | 0.970 | 0.975 |
 
-The two agree within 4 % up to |η| = 2 and within 7 % beyond. This is a first
-look; the comparison is open:
-- whether "full volume" and COCOA's tracker region cover the same services;
-- the beam pipe, which tkLayout counts only in its "tracking volume" total;
-- the outer tracker in CMSSW comes from a 2021 export.
+**Differences, explained.**
+- **Air.** CMSSW fills the tracker with air (0.004–0.010 X0, 1–2 %);
+  tkLayout has none. The comparison above leaves it out of the CMSSW numbers.
+- **Inner tracker, 1–2 % low in tkLayout at |η| = 1.5–2.5** (4 % at 2.4).
+  tkLayout has changed since the export:
+  - CMSSW's inner-tracker XML was written by tkLayout `d9497dc2` (January
+    2024).
+  - That revision, built with `-Werror` removed, agrees with CMSSW within 0.5 %
+    (0.736 against 0.741 at |η| = 2.4).
+  - The outer-tracker XML was written by tkLayout `70dcfbb7` (February 2021,
+    layout `OT800_IT615`). That revision's outer tracker differs from today's
+    by at most 0.005 X0 (1 %), so the outer-tracker differences below are
+    not a version effect.
+- **Narrow structures.** In η windows of ±0.05, the ratio scatters by up to
+  ±7 %, e.g. +7 % in the outer tracker at |η| ≈ 0.62 and −6 % at 2.4–2.8. The
+  sign changes within a few hundredths in η, and over intervals 0.5 wide the
+  scatter averages out to 2 %. Two causes:
+  - tkLayout estimates material per crossed element: the element's thickness,
+    corrected for the angle of incidence. It does not trace path lengths
+    through the volumes CMSSW builds.
+  - tkLayout samples one track per η value at a pseudo-random φ (about 67
+    tracks per bin with `-N 20000`). The φ sequence is fixed; `--randseed`
+    does not change it.
 
-These belong to #140.
+  The sharp edges of rods, rings and service blocks therefore land slightly
+  differently.
+- **λ/λ_I, 3–5 % low in tkLayout.**
+  - tkLayout takes the interaction length of each element from its table
+    (`chemical_elements.csv`, PDG-like).
+  - Geant4 computes it as 35 g/cm² · A^(1/3), which for carbon (84.0 against
+    80.2 g/cm²), O, N and especially H (43.3 against 35.1) is shorter.
+  - The tracker is dominated by carbon fibre, plastics and cooling fluid.
+    Silicon agrees within 1.3 %.
+  - This is a property of the material tables, not of the geometry.
+- **Tracking-volume locations.** tkLayout divides its "tracking volume" plot
+  by location: beam pipe, under the inner tracking volume, inner, between,
+  outer. These run from the first to the last module whose sensor a track
+  crosses. With that rule, the trace puts 0.01–0.05 X0 more into "between"
+  and "beyond", and correspondingly less into "outer", than tkLayout:
+  - In CMSSW, a module's hybrids sit beside its sensor, so a ray can cross
+    them without a hit.
+  - tkLayout spreads a module's material over its sensor area, so that
+    material always comes with a hit.
 
-The run took 64 s with `-m -r -N 2000 --xml`. The report is 53 MB, the XML
-export 7.5 MB.
+  With `--hit module` (any module crossing counts), every location agrees
+  within 0.01 X0 up to |η| = 2. The totals do not depend on this.
+- **Beam pipe.** tkLayout adds a constant 0.0023 X0 / sin θ (0.8 mm of
+  beryllium). Inside COCOA's tracker region the CMSSW beam pipe has the same
+  material (to 0.001 X0 up to |η| = 4).
+
+**Reproduce** (outputs of 2026-12-16 in `/net/data_cms3a-1/pesch/tklayout/`):
+
+```bash
+# tkLayout profiles (about 4 min)
+COCOA/util/tklayout/run_tklayout.sh ~/tkLayout/geometries/CMS_Phase2/OT800_IT711.cfg OUT -m -N 20000 --html-dir OT800_IT711_N20000
+python3 COCOA/util/tklayout/tklayout_material.py OUT/www/layouts/OT800_IT711_N20000 --csv tklayout.csv
+# COCOA geantino scan of the same GDML: config_geantino_scan_cms_tracker.json with
+# "file": ".../cms_Run4D121_tracker.gdml", "volumes": ["Tracker", "BeamTube1", "BeamTube2", "BeamTube4"]
+# and a macro with /generator/geantino/eta -4 4 (8 x 25k geantinos: 15 min)
+# trace (300 bins x 256 rays: 3 min on 8 cores with --first-bin/--last-bin)
+python3 COCOA/util/tklayout/trace_regions.py cms_Run4D121_tracker.gdml scan.root trace.csv --rays 256
+python3 COCOA/util/tklayout/compare_material.py tklayout.csv trace.csv scan*.root --out cmp --label "..."
+```
+
+`trace_regions.py` relies on the volume names of trackers exported by tkLayout
+(`Tracker`, `Phase2Pixel*`, `Phase2OT*`, `…Module`, `tkLayout_SenSi`,
+`BeamTube*`), so it works for any tkLayout layout taken through CMSSW (#139).
 
 ## Outputs that programs can read
 
@@ -166,6 +265,10 @@ python3 COCOA/util/tklayout/tklayout_material.py <OUTDIR>/www/layouts/OT800_IT71
 The script prints x/X0 and λ/λ_I for:
 - the whole tracker in the tracking volume;
 - the outer and inner tracker, each in the tracking volume and in the full
-  volume.
+  volume;
+- the whole tracker in the tracking volume by location (beam pipe, under the
+  inner tracking volume, inner, between, outer).
 
-With `--csv` it writes every η bin.
+With `--csv` it writes every η bin. To compare with the same tracker in
+COCOA, see the material-budget section above (`trace_regions.py`,
+`compare_material.py`).

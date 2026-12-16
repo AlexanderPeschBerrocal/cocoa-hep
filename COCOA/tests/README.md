@@ -20,6 +20,7 @@ python COCOA/tests/test_service_shift.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
+python COCOA/tests/test_tklayout_material.py
 ```
 
 The configuration suite (a few seconds) checks that unknown keys at any level,
@@ -98,6 +99,20 @@ materials) is dropped, every reference in the output is defined, `--drop`
 removes a volume and what only it used, the output is deterministic with a
 valid provenance comment, and unknown, ambiguous or kept-and-dropped volumes
 are rejected.
+
+The tkLayout-material suite (a few seconds, needs PyROOT and numpy) checks
+`util/tklayout/trace_regions.py` and `compare_material.py`
+([docs/tklayout.md](../docs/tklayout.md), issue #140) on a synthetic tracker
+GDML written by the test with the naming of tkLayout geometries exported from
+CMSSW. Traced in the transverse plane, every x/X0 must equal a thickness over
+the radiation length given in a synthetic `Materials` tree (not TGeo's), per
+group (beam pipe, inner and outer tracker, tracker-level support), kind
+(module, service, air) and tkLayout tracking-volume location. An outer module
+whose sensor covers half of φ must start the outer tracking volume only for
+rays through its sensor; with `--hit module` for every ray. Volumes outside
+`Tracker` and the beam pipe must not be counted, the command line must write
+the documented columns, and `compare_material.py` must form the matched
+quantities.
 
 The GDML-tracker suite (about 1.5 minutes, needs PyROOT) imports
 `fixtures/synthetic_tracker.gdml`, a small GDML file with a lead shell inside a mother rotated by 180° about x and placed twice,

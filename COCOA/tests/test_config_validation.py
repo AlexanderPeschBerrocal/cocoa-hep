@@ -15,6 +15,7 @@ Checks:
 import copy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,15 @@ def main():
                 break
         process.kill()
         process.wait()
+        # Configs that import a tracker GDML which is not in the repository
+        # (docs/gdml_tracker.md) can only be read where the file exists.
+        gdml = json.loads(re.sub(r"^\s*//.*$", "", config_path.read_text(), flags=re.M)) \
+            .get("Geometry_definition", {}).get("Tracker_gdml")
+        if gdml and not accepted and not (config_path.parent / gdml["file"]).exists():
+            assert "Tracker_gdml.file: cannot read" in "".join(seen), \
+                f"{config_path.name} rejected:\n{''.join(seen)[-800:]}"
+            print(f"PASS {config_path.name}: keys accepted; {gdml['file']} not present", flush=True)
+            continue
         assert accepted, f"{config_path.name} rejected:\n{''.join(seen)[-800:]}"
         print(f"PASS {config_path.name}: accepted", flush=True)
 

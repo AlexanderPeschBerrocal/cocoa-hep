@@ -27,6 +27,11 @@ class InnerConstruction {
         void PixelTrk_EndCap( long double r_inn_trkPix, long double r_out_trkPix, G4VisAttributes* VisAtt, int direction);
 
     private:
+        // COCOA's own tracker: layers, backing, ID support, detailed material
+        // and variation volumes, with the field volume MagField_LV.
+        void BuildCocoaTracker();
+        // Tracker read from a GDML file instead (Geometry_definition.Tracker_gdml).
+        void ImportGdmlTracker();
         void BuildDetailedTrackerMaterial();
         void BuildPixelSupportTube();
         // Volumes added by the tracker geometry variation (extra volumes and

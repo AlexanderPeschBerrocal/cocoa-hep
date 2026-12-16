@@ -22,6 +22,7 @@
 #include "G4SubtractionSolid.hh"
 #include "G4PVParameterised.hh"
 #include "DetectorGeometryDefinitions.hh"
+#include "GdmlTrackerImport.hh"
 #include "G4ReflectionFactory.hh"
 #include "G4UniformMagField.hh"
 #include "G4FieldManager.hh"
@@ -86,6 +87,32 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
 					fCheckOverlaps
 	);
 
+	if ( config_obj.tracker_gdml.Enabled() ) {
+	    ImportGdmlTracker();
+	} else {
+	    BuildCocoaTracker();
+	}
+	
+	auto* trackerRegion = new G4Region("TrackerRegion");
+	GlobalLV->SetRegion(trackerRegion);
+	trackerRegion->AddRootLogicalVolume(GlobalLV);
+
+	if (config_obj.fieldValue!=0)
+	{
+		G4UniformMagField* magField = new G4UniformMagField(G4ThreeVector(0.,0.,config_obj.fieldValue));
+		G4FieldManager* fieldMgr= new G4FieldManager(magField);
+		MagFieldLV->SetFieldManager(fieldMgr,true);
+		fieldMgr->SetDetectorField(magField);
+		fieldMgr->CreateChordFinder(magField);
+		fieldMgr->GetChordFinder()->SetDeltaChord(0.01);
+	}
+
+}
+InnerConstruction::~InnerConstruction()
+{;}
+
+void InnerConstruction::BuildCocoaTracker()
+{
 	// Field volume and ID support use the nominal 350 um backing, so that they
 	// stay in place when Layer_backing_thickness_mm changes (issue #82).
 	float       SpaceForLayers        = r_inn - ( r_out_trkStr3 + widthiron_add );
@@ -131,24 +158,40 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
 	  }
 	  BuildVariationVolumes();
 	  CheckVariationOverlaps();
-	
-	auto* trackerRegion = new G4Region("TrackerRegion");
-	GlobalLV->SetRegion(trackerRegion);
-	trackerRegion->AddRootLogicalVolume(GlobalLV);
-
-	if (config_obj.fieldValue!=0)
-	{
-		G4UniformMagField* magField = new G4UniformMagField(G4ThreeVector(0.,0.,config_obj.fieldValue));
-		G4FieldManager* fieldMgr= new G4FieldManager(magField);
-		MagFieldLV->SetFieldManager(fieldMgr,true);
-		fieldMgr->SetDetectorField(magField);
-		fieldMgr->CreateChordFinder(magField);
-		fieldMgr->GetChordFinder()->SetDeltaChord(0.01);
-	}
-
 }
-InnerConstruction::~InnerConstruction()
-{;}
+
+void InnerConstruction::ImportGdmlTracker()
+{
+    // Tracker read from a GDML file (Geometry_definition.Tracker_gdml,
+    // docs/gdml_tracker.md): none of COCOA's tracker components is built,
+    // and the imported volumes are placed directly in Inner_LV, which also
+    // carries the magnetic field (up to r_inn_calo, the radius up to which
+    // COCOA's track emulation assumes the field).
+    const auto& variation = config_obj.tracker_variation;
+    if ( !variation.source.empty() )
+        throw std::runtime_error( "Tracker geometry variation '" + variation.name + "' (" + variation.source +
+                                  ") cannot be combined with Tracker_gdml: variations modify COCOA's tracker." );
+
+    const std::vector<G4VPhysicalVolume*> placements =
+        GdmlTrackerImport::Place( config_obj.tracker_gdml, GlobalLV, fCheckOverlaps );
+    MagFieldLV = GlobalLV;
+    magFieldHalfLength = static_cast<const G4Tubs*>( GlobalLV->GetSolid() )->GetZHalfLength();
+
+    // The imported volumes must fit into Inner_LV and must not overlap each
+    // other (e.g. a beam pipe and the tracker); always checked.
+    G4int overlapping = 0;
+    for ( auto* placement : placements )
+        if ( placement->CheckOverlaps( 2000, 0., false, 1 ) )
+            ++overlapping;
+    if ( overlapping > 0 )
+        throw std::runtime_error( std::to_string( overlapping ) + " volume(s) imported from " + config_obj.tracker_gdml.file +
+                                  " overlap each other or stick out of the tracker volume Inner_LV (r < " +
+                                  std::to_string( static_cast<double>( r_inn / mm ) ) + " mm, |z| < " +
+                                  std::to_string( static_cast<double>( magFieldHalfLength / mm ) ) +
+                                  " mm); see the warnings above." );
+    G4cout << "Tracker_gdml: " << placements.size() << " imported placement(s) checked, no overlaps." << G4endl;
+}
+
 
 void InnerConstruction::BuildDetailedTrackerMaterial()
 {

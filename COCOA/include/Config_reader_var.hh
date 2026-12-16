@@ -2,6 +2,7 @@
 #define __CONFIG_READER_VAR_H__
 
 #include <string>
+#include <vector>
 #include "G4NistManager.hh"
 #include "TrackerGeometryVariation.hh"
 
@@ -91,6 +92,17 @@ struct Truth_record_var
     float nuclear_secondary_hadron_ekin_min     = 300.f; // kinetic energy of a non-primary hadron
     float nuclear_daughter_ekin_min             = 0.f;   // kinetic energy of a stored daughter
 };
+// Tracker read from a GDML file in place of COCOA's own tracker
+// (Geometry_definition.Tracker_gdml, docs/gdml_tracker.md).
+struct Tracker_gdml_var
+{
+    std::string file;                  // resolved path; empty: COCOA's own tracker
+    std::vector<std::string> volumes;  // logical volumes to place (names without 0x suffix)
+    std::string name_prefix;           // prepended to every imported name
+    std::string md5;                   // checksum of the file as read
+    bool Enabled() const { return !file.empty(); }
+};
+
 class Config_reader_var
 {
 private:
@@ -122,6 +134,7 @@ public:
     bool use_ID_support;
     bool use_detailed_tracker_material;
     TrackerGeometryVariation tracker_variation;
+    Tracker_gdml_var tracker_gdml;
 
     long double r_inn_calo;
     long double Layer_gap;

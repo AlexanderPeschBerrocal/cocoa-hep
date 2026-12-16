@@ -19,6 +19,7 @@ python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
 python COCOA/tests/test_service_shift.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
 python COCOA/tests/test_random_seed.py /path/to/build/COCOA
+python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -92,6 +93,12 @@ tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values, and a
 6 mm backing that pushes the detailed services into the cable bundle, must
 stop the run with status 1; without an inner detector `RunInfo` must record no
 backing.
+
+The primary-deposit suite (about 1 minute) simulates 20 muons of 20 GeV at
+|η| < 1 with sampling fractions 1. Each must deposit more than 1 GeV in cells
+(`particle_dep_energy`, about 2 GeV for a minimum-ionising particle), mostly
+as charged energy: a primary's own steps count (issue #7; before, only its
+descendants' deposits did, and most muons stayed below 1 GeV).
 
 The random-seed suite (about 1 minute) runs three neutrino-only events, so
 that every written cell is electronic noise (topo-cluster seed threshold

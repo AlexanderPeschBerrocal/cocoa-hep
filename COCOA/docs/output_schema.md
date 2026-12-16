@@ -70,7 +70,7 @@ has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
 | `particle_track_idx` | int | Row in `track_*` of the emulated track; -1 if none. |
 | `particle_eta_extrap_calo`, `particle_phi_extrap_calo` | float | η, φ of the highest-energy same-PDG descendant step in the calorimeter. |
 | `particle_eta_extrap_its`, `particle_phi_extrap_its` | float | Same in the outermost inner-detector layer. |
-| `particle_dep_energy` | float | Energy deposited in topo-clustered cells. |
+| `particle_dep_energy` | float | Energy deposited in topo-clustered cells by the particle and its descendants (divided by the sampling fraction). Before issue #7 the particle's own steps were not counted, only its descendants' (a 20 GeV muon: 0.5 instead of 2.2 GeV; pions +1 %, electrons +0.2 %). |
 | `particle_end_x`, `_y`, `_z` | float | Position where the track ended (end of its last step). |
 | `particle_end_e` | float | Total energy at the start of the last step. For a photon this is the energy at its final interaction (e.g. the conversion). |
 | `particle_end_px`, `_py`, `_pz` | float | Momentum at the start of the last step. |

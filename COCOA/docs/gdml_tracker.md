@@ -18,7 +18,9 @@ tracker. It is not a replacement of the toy tracker for the benchmarks B0–B4.
 
 `config/config_cms_tracker.json` (minimum bias, otherwise `config_minbias.json`)
 and `config/config_geantino_scan_cms_tracker.json` (its material scan) use the
-CMS tracker. The GDML file is not in the repository; see
+CMS tracker. The GDML file is not in the repository: it is made from CMSSW
+with `util/cmssw/dump_cms_tracker.sh`, see
+[CMS geometries from CMSSW](#cms-geometries-from-cmssw-issue-137) and
 [The CMS Phase-1 tracker](#the-cms-phase-1-tracker).
 
 ## What COCOA does
@@ -98,8 +100,10 @@ existing `cms_<scenario>_full.gdml` instead of running CMSSW again.
 `CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
 created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
 15–45 s and up to 1.3 GB. The provenance file records the release, scenario,
-era, commands and SHA-256 of both files. The validated scenarios
-(CMSSW_16_1_4, el9_amd64_gcc13, 2026-12-16):
+era, commands and SHA-256 of both files. The files are not in the repository;
+the dumps of all scenarios below are kept locally in
+`geometry_examples/cmssw_CMSSW_16_1_4/` (with a README listing them). The
+validated scenarios (CMSSW_16_1_4, el9_amd64_gcc13, 2026-12-16):
 
 | Phase | Scenario | Era | Geometry | `Tracker_gdml` volumes | Internal overlaps |
 |---|---|---|---|---|---|
@@ -152,15 +156,7 @@ X/X0 of the tracker and the beam pipe inside it, geantino scan (4000 geantinos,
 | Run4D121 (Phase-2, without BTL) | 0.367 | 0.417 | 0.600 | 0.811 | 0.778 | 0.726 | 1.039 | 0.965 |
 | Run4D121 with BTL | 0.751 | 0.836 | 1.187 | 1.575 | 0.796 | 0.726 | 1.039 | 0.965 |
 
-**The 2018 dump and `cms2018.gdml`** have the same tracker structure (all
-394,874 volume instances, the same counts per volume); on the same 4000
-geantinos the X0 agrees to a median relative difference of 1.5e-7, at most
-1 %, 0.15 % less on average. The only difference is the material
-`SupplyTubeConn3_Upgrade` (pixel supply-tube connector), whose X0 is 12 %
-larger in CMSSW_16_1_4 at the same density. Material names differ in spelling
-(`Aluminium_2219` vs `Aluminium2219`). The 2018 dump has no undefined solid.
-
-## The CMS Phase-1 tracker (`cms2018.gdml`)
+## The CMS Phase-1 tracker
 
 The example configs use the tracker of the CMS 2018 geometry scenario, written
 as GDML by CMSSW_16_1_4 (Apache-2.0) and reduced to the tracker and the beam
@@ -170,22 +166,19 @@ pipe inside `Inner_LV`:
 geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml
 ```
 
-The file is not in the repository. CMSSW writes the Geant4 geometry of a
-scenario as GDML with `g4SimHits.FileNameGDML`; `util/gdml_extract.py` then
-keeps the tracker:
+It is made with `util/cmssw/dump_cms_tracker.sh 2018 <outdir>` (see
+[above](#cms-geometries-from-cmssw-issue-137)), which runs
 
 ```bash
 python3 COCOA/util/gdml_extract.py cms_2018_full.gdml cms_2018_tracker.gdml \
     --keep Tracker --keep BeamTube1 --keep BeamTube2 --keep BeamTube3
 ```
 
-The extract keeps the `Tracker` volume and the three beam-pipe sections along
-it with their contents and their mothers (`OCMS`, `CMSE`, `BEAM`) for the
-placement, and drops everything else, including per-volume production cuts and
-regions. A comment at the top records the input file, its SHA-256 and the kept
-volumes; the same input gives the same file. A script that sets up CMSSW,
-dumps a scenario and extracts the tracker, for the Phase-0, Phase-1 and
-Phase-2 geometries and the official material variants, comes with issue #137.
+on the CMSSW dump. The extract keeps the `Tracker` volume and the three
+beam-pipe sections along it with their contents and their mothers (`OCMS`,
+`CMSE`, `BEAM`) for the placement, and drops everything else, including
+per-volume production cuts and regions. A comment at the top records the input
+file, its SHA-256 and the kept volumes; the same input gives the same file.
 
 `Tracker` is an air-filled polycone (r ≤ 1233 mm, |z| ≤ 2932 mm, inner radius
 25 mm at |z| < 1069 mm); `BeamTube1` is the beryllium pipe (r ≤ 22.5 mm,
@@ -196,10 +189,16 @@ z = 3120–3162 mm (|η| ≈ 4.6), would also fit into `Inner_LV` but is left ou
 **History.** The import was first validated (table below) with `cms2018.gdml`,
 a GDML dump of an older, unrecorded CMSSW release that could not be loaded as
 is (a boolean solid in the muon system referred to a physical volume). Its
-tracker has the same structure as the CMSSW_16_1_4 dump (all 394,874 volume
-instances); one material differs (`SupplyTubeConn3_Upgrade`, X0 12 % larger
-in CMSSW_16_1_4), and the X0 per geantino agrees within 1 %. The file is no
-longer used.
+tracker has the same structure as the CMSSW_16_1_4 dump of 2018 (all 394,874
+volume instances, the same counts per volume). On the same 4000 geantinos the
+X0 agrees to a median relative difference of 1.5e-7, at most 1 %, 0.15 % less
+in the new dump on average; the only difference is the material
+`SupplyTubeConn3_Upgrade` (pixel supply-tube connector), whose X0 is 12 %
+larger in CMSSW_16_1_4 at the same density. A Phase-0 file, `cms.gdml`, was
+also an older CMSSW dump: it differs from the CMSSW_16_1_4 dumps of 2015 and
+2016 in the forward-pixel services (8 pilot-blade port cards, three materials;
+8 % of geantinos differ by more than 1 % in X0). Both old files are no longer
+used.
 
 ### What is imported, and what is not
 

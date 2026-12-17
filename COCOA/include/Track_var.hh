@@ -47,7 +47,9 @@ public:
     double q_p;
     double mass;
     double pt;
-    int position_in_list;
+    // Row in the event's track list; -1 for a default-constructed track,
+    // e.g. the absent conversion partner of a supercluster (issue #26).
+    int position_in_list = -1;
 
     bool Is_track_reconstracted;
     bool Is_inside_R;

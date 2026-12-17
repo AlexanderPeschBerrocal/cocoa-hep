@@ -15,6 +15,7 @@ class Tracks_data
         Tracks_data();
         // ~Tracks_data();
         void Clear();
+        void ClearLayerCoordinates();   // track_{x,y,z}_layer_* buffers
         void set_tree_branches(TTree *outTree, int NLayers, std::string Type_of_running = "");
         void Fill_perigee_var();
         static Tracks_data &GetHigh() 

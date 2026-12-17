@@ -24,6 +24,7 @@ python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
 python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
 python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_input_checks.py /path/to/build/COCOA
+python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -303,6 +304,16 @@ comment after `/run/beamOn` is dropped, an echo mentioning
 and -1 and `--seed` 5.2 and 12abc are rejected. A repeated configuration key,
 text after the closing brace and a second object or trailing text in a
 variation file are rejected; comments and the shipped variations are accepted.
+
+The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
+alternate a pi+ (one track) and a photon (no track): every
+`track_{x,y,z}_layer_*` branch has one entry per track row and is empty
+without tracks (it repeated the previous event's coordinates). Forty events
+with an electron and two photons, with superclustering and particle flow,
+give one `supercluster_topos` row per supercluster (also with two clusters),
+`supercluster_conv_track` either -1 or a track row (both occur), the same in a
+second run with the same seed (it was uninitialised), and no validator
+failure without the #8, #25 and #26 exemptions.
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

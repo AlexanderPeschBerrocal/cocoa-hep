@@ -12,14 +12,12 @@ void Tracks_data::Fill_perigee_var()
 {
     Particle_flow_data &pflow_pbj = Particle_flow_data::GetInstance();
     int size_pflow = pflow_pbj.pflow_list.size();
+    // Every event starts from empty layer coordinates: they were cleared only
+    // when the event had tracks, so an event without tracks repeated the
+    // previous event's coordinates (issue #8).
+    ClearLayerCoordinates();
     if (Tracks_list.size()!=0)
     {
-        for (int ilay = 0; ilay < nLayers; ilay++)
-        {
-            track_extrap_branches["track_x_layer_" + std::to_string(ilay)]->clear();
-            track_extrap_branches["track_y_layer_" + std::to_string(ilay)]->clear();
-            track_extrap_branches["track_z_layer_" + std::to_string(ilay)]->clear();
-        }
         int nTracks = Tracks_list.size();
         for (int track = 0; track < nTracks; track++)
         {
@@ -106,8 +104,13 @@ void Tracks_data::Clear()
     TrckPDGID.clear();
     TrckPosInRealList.clear();
     track_LHED.clear();
+    ClearLayerCoordinates();
+}
 
-    //  track_extrap_branches.clear();
+void Tracks_data::ClearLayerCoordinates()
+{
+    for (auto &branch : track_extrap_branches)
+        branch.second->clear();
 }
 
 

@@ -27,12 +27,9 @@ void Superclustering_data::fill_supercluster_data()
 {
     int n_superclusters = super_list.size();
 
-    //Find out total size needed
-    int needed_size = 0;
-    for(int isuper=0; isuper<n_superclusters; isuper++)
-        needed_size += super_list.at(isuper).get_clusters().size();
-
-    topo_idx_list.resize(needed_size);
+    // One row of constituent topo-cluster indices per supercluster; the outer
+    // vector had one row per constituent, i.e. trailing empty rows (issue #26).
+    topo_idx_list.resize(n_superclusters);
     for(int isuper=0; isuper<n_superclusters; isuper++)
     {
         super_e.push_back(super_list.at(isuper).total_energy);
@@ -56,6 +53,8 @@ void Superclustering_data::fill_supercluster_data()
         track_eta.push_back(track_eta_i);
         track_pt.push_back(super_list.at(isuper).get_track().pt);
         track_idx.push_back(super_list.at(isuper).get_track().position_in_list);
+        // -1 without a conversion partner: the default track's index was
+        // never set and wrote stack garbage (issue #26, formerly #25).
         conv_track_idx.push_back(super_list.at(isuper).get_conv_track().position_in_list);
         super_pdgid.push_back(super_list.at(isuper).get_track().pdgcode);
         super_N.push_back(n_topos);

@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <string> 
 #include "OutputRunAction.hh"
 #include "DetectorConstruction.hh"
@@ -283,7 +284,16 @@ int main(int argc, char **argv)
 		}
 	}
 	Config_reader_var &config_var = Config_reader_var::GetInstance();
-	Config_reader_func config_json_func(path_to_config, config_var, geometry_variation_path == "");
+	// Value types are checked by the reader (issue #179); a JsonCpp exception
+	// that still escapes is reported as a configuration error, not SIGABRT.
+	try
+	{
+		Config_reader_func config_json_func(path_to_config, config_var, geometry_variation_path == "");
+	}
+	catch (const std::exception &error)
+	{
+		fatal_error("configuration " + path_to_config + ": invalid value: " + error.what());
+	}
 	if (geometry_variation_path != "")
 	{
 		try
@@ -453,9 +463,21 @@ int main(int argc, char **argv)
 		apply_command("/generator/pythia8/setSeed " + std::to_string(pythia_seed));
 		//UImanager->ApplyCommand(G4String("/control/execute ") + macro_file_path);
 
-		ifstream filestream(macro_file_path);
-		if (!filestream)
-			throw std::runtime_error("cannot open macro file: " + macro_file_path);
+		// Read the macro once, byte for byte, and run the commands from that
+		// snapshot. RunInfo.macro_text is the same snapshot: re-reading the
+		// path at the end lost a piped macro (/dev/stdin) and could record a
+		// file edited during the run (issue #180).
+		{
+			ifstream macro_stream(macro_file_path, std::ios::binary);
+			if (!macro_stream)
+				throw std::runtime_error("cannot open macro file: " + macro_file_path);
+			std::ostringstream bytes;
+			bytes << macro_stream.rdbuf();
+			if (macro_stream.bad())
+				throw std::runtime_error("cannot read macro file: " + macro_file_path);
+			config_var.macro_text = bytes.str();
+		}
+		std::istringstream filestream(config_var.macro_text);
 		string line;
 
 		//Parse the file line by line in order to overwrite with user input (e.g. nEvents)

@@ -59,18 +59,6 @@ std::string HostName()
     return buffer;
 }
 
-std::string ReadFile(const std::string &path)
-{
-    if (path.empty())
-        return "";
-    std::ifstream in(path);
-    if (!in)
-        return "";
-    std::stringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
-
 // MD5 over every placed volume: path, copy number, placement, solid parameters
 // and material properties (not only the name). Identical geometries give
 // identical fingerprints, different ones different fingerprints.
@@ -240,7 +228,7 @@ void Run_metadata::Write(int n_events_processed)
     std::string config_path = config.config_path;
     std::string config_json = config.config_json_text;
     std::string macro_path = config.macro_path_used;
-    std::string macro_text = ReadFile(config.macro_path_used);
+    std::string macro_text = config.macro_text;   // read once before execution (#180)
     std::string macro_applied = config.macro_applied;
     std::string output_path = config.Output_file_path;
     Long64_t run_seed = config.run_seed;

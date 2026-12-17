@@ -171,6 +171,7 @@ public:
     std::string config_json_text;
     std::string command_line;
     std::string macro_path_used;
+    std::string macro_text;   // the macro as read, byte for byte (RunInfo.macro_text)
     // Macro commands as applied, after the --seed, --input and --nEvents overrides.
     std::string macro_applied;
     long long   run_seed = 0;

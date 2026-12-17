@@ -287,7 +287,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `physics_list` | string | Geant4 physics list. |
 | `command_line` | string | Full command line. |
 | `config_path`, `config_json` | string | Path and verbatim content of the JSON config. |
-| `macro_path`, `macro_text` | string | Path and verbatim content of the macro. |
+| `macro_path`, `macro_text` | string | Path and verbatim content of the macro, byte for byte as read once before execution (also from a pipe such as `/dev/stdin`; before issue #180 the path was read again at the end, which lost piped macros and could record later edits). |
 | `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
@@ -484,7 +484,10 @@ instead of silently falling back to the default. An explicit `null` anywhere in
 the configuration, also in arrays and nested objects, is rejected with its path
 (e.g. `'Geometry_definition.Layer_backing_material' is null; omit the key to use
 its default`), since the reader cannot tell it from an omitted key (issue
-#204). Invalid JSON is reported the same way. The tracker geometry variation is validated by its own reader.
+#204). Every value is also checked for its type before it is used (true/false,
+number, integer, string or a list of these; `ConfigTypes` in
+`src/Config_reader_func.cc`), e.g. `'Fiducial_cuts.pt_min_gev' must be a number,
+got an object` (issue #179: such a value aborted COCOA). Invalid JSON is reported the same way. The tracker geometry variation is validated by its own reader.
 
 ## Geometry export
 

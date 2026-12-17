@@ -7,9 +7,16 @@ Checks:
 - unknown keys (top level, nested, two levels deep), a section that is not an
   object and invalid JSON stop the run with exit status 1 and a message naming
   the key, before any geometry is built;
-- every shipped config/*.json passes the key check;
+- a value of the wrong type (an object or a string for a number, a string for
+  true/false, a list element of the wrong type, a negative pixel count, a
+  fraction for an integer) stops the run the same way, naming the file, the
+  key and the expected type (issue #179: JsonCpp aborted with SIGABRT);
+- every shipped config/*.json passes the key and type checks;
 - RunInfo.macro_applied records the commands as applied, including the
-  --seed, --input and --nEvents overrides, while macro_text stays verbatim.
+  --seed, --input and --nEvents overrides, while macro_text stays verbatim;
+- a macro piped through /dev/stdin is recorded in macro_text byte for byte,
+  with comments, blank lines, a CRLF line and lines after /run/beamOn (issue
+  #180: it was recorded empty).
 """
 
 import copy
@@ -63,14 +70,30 @@ def main():
         "deep": (rename(["Geometry_definition", "Detector_granularity"], "Number_of_pixels_ECAL", "Number_of_pixel_ECAL"),
                  ["unknown key 'Geometry_definition.Detector_granularity.Number_of_pixel_ECAL'"]),
         "not_object": (lambda config: config.__setitem__("Fiducial_cuts", 5), ["'Fiducial_cuts' must be an object"]),
+        "type_object_for_number": (lambda config: config["Fiducial_cuts"].__setitem__("pt_min_gev", {"typo": 1}),
+                                   ["'Fiducial_cuts.pt_min_gev' must be a number, got an object"]),
+        "type_string_for_number": (lambda config: config["TopoClustering"].__setitem__("sigma_threshold_for_seed_cells", "4"),
+                                   ["'TopoClustering.sigma_threshold_for_seed_cells' must be a number, got a string"]),
+        "type_string_for_bool": (lambda config: config.__setitem__("Save_truth_particle_graph", "yes"),
+                                 ["'Save_truth_particle_graph' must be true or false, got a string"]),
+        "type_list_element": (lambda config: config["Geometry_definition"].__setitem__("Noise_in_ECAL", [13, "34", 41]),
+                              ["'Geometry_definition.Noise_in_ECAL' must be a list of numbers, got a list"]),
+        "type_negative_pixels": (lambda config: config["Geometry_definition"]["Detector_granularity"].__setitem__(
+                                     "Number_of_pixels_ECAL", [-8, 8, 8]),
+                                 ["'Geometry_definition.Detector_granularity.Number_of_pixels_ECAL' must be a list of "
+                                  "non-negative integers"]),
+        "type_fraction_for_integer": (lambda config: config["Graph_construction"].__setitem__("max_layer_sep", 1.5),
+                                      ["'Graph_construction.max_layer_sep' must be an integer, got a number"]),
         "two_keys": (lambda config: (rename([], "Type_of_running", "Typ_of_running")(config),
                                      rename(["Truth_record"], "Record_secondary_conversions", "Record_secondary_conversion")(config)),
                      ["2 invalid key(s)", "'Typ_of_running'", "'Truth_record.Record_secondary_conversion'"]),
     }
     for name, (change, expected) in cases.items():
-        result = run(mutated(name, change), "/dev/null", timeout=60)
+        config_path = mutated(name, change)
+        result = run(config_path, "/dev/null", timeout=60)
         text = result.stdout + result.stderr
         assert result.returncode == 1, f"{name}: exit {result.returncode}"
+        assert f"configuration {config_path}" in text, f"{name}: message lacks the file:\n{text[-800:]}"
         for fragment in expected:
             assert fragment in text, f"{name}: message lacks {fragment!r}:\n{text[-800:]}"
         assert CONFIG_READ_MARKER not in text, f"{name}: run continued after the key check"
@@ -128,6 +151,23 @@ def main():
                        f"/generator/hepmcAscii/open {hepmc}", "/run/beamOn 1"], applied
     assert "/does/not/exist.hmc" in verbatim and "/run/beamOn 50" in verbatim
     print("PASS macro_applied: overrides recorded, macro_text verbatim", flush=True)
+
+    # A piped macro (#180): macro_text is the bytes read, not a re-read of the path.
+    piped = (f"# piped macro\n\n/generator/select hepmcAscii\r\n/generator/hepmcAscii/open {hepmc}\n"
+             "   \n/run/beamOn 1\n# after the run\n/control/verbose 0\n").encode()
+    output_root = output / "piped.root"
+    result = subprocess.run([str(executable), "-c", str(small), "-m", "/dev/stdin", "-s", "7", "-o", str(output_root)],
+                            cwd=output, input=piped, capture_output=True, timeout=600)
+    assert result.returncode == 0, (result.stdout[-800:] + result.stderr[-800:]).decode(errors="replace")
+    with uproot.open(output_root) as f:
+        recorded = f["RunInfo"]["macro_text"].array(library="np")[0]
+        applied = f["RunInfo"]["macro_applied"].array(library="np")[0].splitlines()
+        n_events = len(f["Out_Tree"]["event_id"].array(library="np"))
+    assert recorded.encode() == piped, f"macro_text differs from the piped bytes: {recorded!r}"
+    # RunInfo is written at the end of the run, inside /run/beamOn: macro_applied
+    # ends there, macro_text holds the whole macro.
+    assert applied[-1] == "/run/beamOn 1" and n_events == 1, (applied, n_events)
+    print("PASS piped macro: macro_text equals the piped bytes, including the lines after /run/beamOn", flush=True)
 
 
 if __name__ == "__main__":

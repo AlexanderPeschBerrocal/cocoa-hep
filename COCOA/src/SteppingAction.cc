@@ -246,7 +246,6 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	G4ThreeVector momentum      = aTrack->GetDynamicParticle()->GetMomentum();
 	G4TouchableHandle touch1 = astep->GetPreStepPoint()->GetTouchableHandle();
 	G4LogicalVolume *lvol    = touch1->GetVolume()->GetLogicalVolume();
-	G4int ParentID           = aTrack->GetParentID();
 	G4int trackID            = aTrack->GetTrackID();
 	G4int trackPdgId         = aTrack->GetDefinition()->GetPDGEncoding();
 	const G4String &volume_name = touch1->GetVolume()->GetName();
@@ -323,9 +322,10 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	if ((int)trajectories.fAllTrajectoryInfo.size() == 0)
 		return;
 	// ----- assigning the trajectory to step ---- //
-	// The family of the track's parent. A Geant4 primary's own steps have no
-	// parent family and are not attributed to a cell.
-	const int mTraj    = ParentID > 0 ? trajectories.PrimaryOf( ParentID ) : -1;
+	// The family of the depositing track: the primary it descends from, or the
+	// primary itself. (Looking up the parent instead dropped every deposit of a
+	// primary's own steps, issue #7.)
+	const int mTraj    = primary_idx;
 	const bool foundTraj = mTraj >= 0;
 
 	// ==================================================

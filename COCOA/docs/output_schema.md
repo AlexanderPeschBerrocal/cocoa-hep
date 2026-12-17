@@ -576,7 +576,9 @@ Mapping of the former photon branches:
     `supercluster`, the jet tables) has equal lengths within the table, and
     every index branch is in range: links between truth tables, `cell_*` →
     `particle_*`/`conv_el_*`/`pflow_*`, `cell_topo_idx` (1-based topo label),
-    `track_parent_idx` (→ `particle_*`, plus conversion legs), graph edges,
+    `track_parent_idx` (→ `particle_*`, plus conversion legs; a particle may
+    only point at its own track, and the track of a particle must be the one
+    it points at), graph edges,
     `particle_to_node_idx` (graph nodes: cells, then tracks), jet constituents,
     supercluster members, and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
@@ -605,7 +607,11 @@ Mapping of the former photon branches:
   and `conv_el_*` branches against their schema-2 replacements. It checks that
   a cell with a schema-1 `cell_conv_el_idx` keeps it or now points to a
   secondary-photon leg, and that a newly attributed cell points to a
-  secondary-photon leg. It compares edges as sets (schema 1 stored
+  secondary-photon leg. The links this mapping uses (`primary_photon_particle_idx`,
+  `conv_el_vtx_idx`, `conv_vtx_in_particle_idx`, `cell_conv_el_idx`) are
+  checked per event first; an out-of-range or negative link (other than the
+  allowed −1) is reported as `invalid link: …` and the checks that need it
+  are skipped. It compares edges as sets (schema 1 stored
   duplicates) and skips events in which schema 1 linked a node outside the
   particle table. The branches schema 2 changed or removed on purpose are
   handled by this mapping; `--ignore` also skips the mapping check of an

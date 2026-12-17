@@ -71,8 +71,9 @@ field volume and never reaches material. With the default
 `Max_charged_track_length_in_field_mm` (1 km) it must be killed after just over
 1 km and counted in `RunInfo`, while a 1 GeV pi+ in the same run is not
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
-counted separately. A negative or non-numeric limit must stop the run with
-status 1.
+counted separately. A negative or non-numeric limit, and an explicit `null`
+(issue #193: it silently selected the 1 km default), must stop the run with
+status 1 before any event.
 
 The calorimeter-option suite (about 2 minutes) compares a 400-geantino
 material scan with one volume per calorimeter cell (default) and with

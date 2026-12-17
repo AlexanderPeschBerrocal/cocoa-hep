@@ -1,5 +1,6 @@
 #include "Track_var.hh"
 #include "TRandom.h"
+#include <algorithm>
 
 Track_struct::Track_struct(){};
 
@@ -48,11 +49,17 @@ void Track_struct::smearing()
     CSVReader &csv = CSVReader::GetInstance();
     // auto runData
     // 	= static_cast<DataStorage*>(G4RunManager::GetRunManager()->GetNonConstCurrentRun());
-    float sigma_a0 = csv.hits_sigma_A0.GetBinContent(csv.hits_sigma_A0.FindBin(pt));
-    float sigma_z0 = csv.hits_sigma_Z0.GetBinContent(csv.hits_sigma_Z0.FindBin(pt));
-    float sigma_qp = csv.hits_sigma_QP.GetBinContent(csv.hits_sigma_QP.FindBin(pt));
-    float sigma_theta = csv.hits_sigma_Theta.GetBinContent(csv.hits_sigma_Theta.FindBin(pt));
-    float sigma_phi = csv.hits_sigma_Phi.GetBinContent(csv.hits_sigma_Phi.FindBin(pt));
+    // Below the first edge of a resolution table (100 MeV) the underflow bin
+    // gave sigma = 0, an unsmeared track; use the first bin there (issue #101,
+    // item from #52). The last bin extends to 1e11 MeV.
+    auto sigma = [this](const TH1F &table) {
+        return table.GetBinContent(std::clamp(table.GetXaxis()->FindFixBin(pt), 1, table.GetNbinsX()));
+    };
+    float sigma_a0 = sigma(csv.hits_sigma_A0);
+    float sigma_z0 = sigma(csv.hits_sigma_Z0);
+    float sigma_qp = sigma(csv.hits_sigma_QP);
+    float sigma_theta = sigma(csv.hits_sigma_Theta);
+    float sigma_phi = sigma(csv.hits_sigma_Phi);
     a0 += sigma_a0 * gRandom->Gaus(0, 1);
     z0 += sigma_z0 * gRandom->Gaus(0, 1);
     q_p += sigma_qp * gRandom->Gaus(0, 1);

@@ -40,7 +40,7 @@ class TrackHelix(object):
         self.theta = theta
         self.phi0 = phi0
         self.d0 = d0
-        self.z0 = d0
+        self.z0 = z0
         self.vx = vertex[0]
         self.vy = vertex[1]
         self.vz = vertex[2]
@@ -56,7 +56,7 @@ class TrackHelix(object):
 
     def get_d0_z0(self):
         x0 = self.vx + self.q * self.rho * (np.sin(self.phi0))
-        y0 = self.vx - self.q * self.rho * (np.cos(self.phi0))
+        y0 = self.vy - self.q * self.rho * (np.cos(self.phi0))
         r0 = np.sqrt(x0*x0 + y0*y0)
         a0sqr = (r0 - self.rho)**2
 

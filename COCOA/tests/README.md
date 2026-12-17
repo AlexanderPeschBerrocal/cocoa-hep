@@ -25,6 +25,7 @@ python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
 python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
+python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -319,6 +320,16 @@ give one `supercluster_topos` row per supercluster (also with two clusters),
 `supercluster_conv_track` either -1 or a track row (both occur), the same in a
 second run with the same seed (it was uninitialised), and no validator
 failure without the #8, #25 and #26 exemptions.
+
+The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
+Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit
+(`RunInfo.n_calo_deposits_outside_cells` = 0; before, 246 deposits at the
+|eta| = 3 edge were dropped). Thirty-two smeared 500 GeV mu- tracks
+(`PFlow_debug_E_p_template`) must bend according to the sign of their
+measured q/p, also when smearing flipped it (before, all followed the truth
+charge, with a negative momentum). The Phoenix `TrackHelix` must keep `z0`
+and, for a vertex with x != y, put the fallback perigee circle through the
+vertex.
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

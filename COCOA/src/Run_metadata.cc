@@ -286,6 +286,8 @@ void Run_metadata::Write(int n_events_processed)
     float time_kill_ekin = limits.time_kill_ekin;
     Long64_t n_calorimeter_entry_kills = limits.calorimeter_entry_kills;
     float calorimeter_entry_kill_ekin = limits.calorimeter_entry_kill_ekin;
+    Long64_t n_calo_deposits_outside_cells = limits.calo_deposits_outside_cells;
+    double calo_deposits_outside_cells_mev = limits.calo_deposits_outside_cells_mev;
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
     int use_id_support = config.use_ID_support;
@@ -366,6 +368,8 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("killed_time_ekin_mev", &time_kill_ekin, "killed_time_ekin_mev/F");
     run_info.Branch("n_tracks_killed_calorimeter_entry", &n_calorimeter_entry_kills, "n_tracks_killed_calorimeter_entry/L");
     run_info.Branch("killed_calorimeter_entry_ekin_mev", &calorimeter_entry_kill_ekin, "killed_calorimeter_entry_ekin_mev/F");
+    run_info.Branch("n_calo_deposits_outside_cells", &n_calo_deposits_outside_cells, "n_calo_deposits_outside_cells/L");
+    run_info.Branch("calo_deposits_outside_cells_mev", &calo_deposits_outside_cells_mev, "calo_deposits_outside_cells_mev/D");
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
     run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");

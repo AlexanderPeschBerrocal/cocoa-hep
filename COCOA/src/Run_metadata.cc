@@ -215,7 +215,9 @@ void Run_metadata::Write(int n_events_processed)
     float fiducial_dr_cut = config.fiducial_cuts.dR_cut;
     float magnetic_field = config.fieldValue / tesla;
     const Track_limits &limits = Track_limits::Get();
-    float max_charged_track_length_in_field = config.max_charged_track_length_in_field / mm;
+    // Double, as used by the transport: as float, distinct limits were recorded
+    // as the same value and a tiny positive limit as 0, the "disabled" value (#194).
+    double max_charged_track_length_in_field = config.max_charged_track_length_in_field / mm;
     Long64_t n_field_length_kills = limits.field_length_kills;
     float field_length_kill_ekin = limits.field_length_kill_ekin;
     Long64_t n_step_limit_kills = limits.step_limit_kills;
@@ -293,7 +295,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("fiducial_eta_max", &fiducial_eta_max, "fiducial_eta_max/F");
     run_info.Branch("fiducial_dr_cut", &fiducial_dr_cut, "fiducial_dr_cut/F");
     run_info.Branch("magnetic_field_tesla", &magnetic_field, "magnetic_field_tesla/F");
-    run_info.Branch("max_charged_track_length_in_field_mm", &max_charged_track_length_in_field, "max_charged_track_length_in_field_mm/F");
+    run_info.Branch("max_charged_track_length_in_field_mm", &max_charged_track_length_in_field, "max_charged_track_length_in_field_mm/D");
     run_info.Branch("n_tracks_killed_field_length", &n_field_length_kills, "n_tracks_killed_field_length/L");
     run_info.Branch("killed_field_length_ekin_mev", &field_length_kill_ekin, "killed_field_length_ekin_mev/F");
     run_info.Branch("n_tracks_killed_step_limit", &n_step_limit_kills, "n_tracks_killed_step_limit/L");

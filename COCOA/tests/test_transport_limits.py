@@ -13,12 +13,19 @@ material. Checks:
   that is counted separately;
 - a negative or non-numeric limit stops the run with status 1, and so does an
   explicit JSON null, before any event (issue #193: null was taken as an
-  omitted key and silently enabled the 1 km default).
+  omitted key and silently enabled the 1 km default);
+- with track profiling on, the kill line and the track line of the killed
+  looper report the same path in the field volume, also with the limit
+  disabled (issue #192: the kill line said 0 there);
+- RunInfo records the limit in double precision: two limits that differ
+  below float precision stay distinct and a tiny positive limit is not
+  recorded as 0, the "disabled" value (issue #194).
 """
 
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import resource
 import subprocess
@@ -68,7 +75,7 @@ def main():
 
     omit = object()   # leave the key out; None writes an explicit JSON null
 
-    def run(name, limit, expected=0, message="Max_charged_track_length_in_field_mm"):
+    def run(name, limit, expected=0, message="Max_charged_track_length_in_field_mm", profile=False):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -84,7 +91,8 @@ def main():
                    "-s", "7", "-o", str(folder / "events.root")]
         start = time.monotonic()
         with (folder / "run.log").open("w") as log:
-            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+            env = dict(os.environ, COCOA_PROFILE_TRACKS="0.5") if profile else None
+            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600, env=env)
         elapsed = time.monotonic() - start
         log_text = (folder / "run.log").read_text(errors="replace")
         if expected:
@@ -105,8 +113,29 @@ def main():
                    for pdg, length in zip(particles["particle_pdgid"], particles["particle_track_length"])}
         return info, lengths, elapsed
 
+    def profiled_lengths(name):
+        """Field length of every killed track: (kill line, track line), by (event, track ID) (#192)."""
+        records = {}
+        for line in (output / name / "run.log").read_text(errors="replace").splitlines():
+            if line.startswith(("COCOA_PROFILE kill ", "COCOA_PROFILE track ")):
+                fields = dict(item.split("=", 1) for item in line.split()[2:] if "=" in item)
+                key = (int(fields["event"]), int(fields["track_id"]))
+                records.setdefault(key, {})[line.split()[1]] = float(fields["field_length_mm"])
+        killed = {key: r for key, r in records.items() if "kill" in r}
+        assert killed and all("track" in r for r in killed.values()), records
+        return killed
+
+    def check_profile(name, reason_length):
+        killed = profiled_lengths(name)
+        for key, r in killed.items():
+            assert r["kill"] > 0 and abs(r["kill"] - r["track"]) <= 1e-5 * r["track"], (name, key, r)
+        lengths = [r["kill"] for r in killed.values()]
+        assert all(reason_length(x) for x in lengths), (name, lengths)
+        print(f"PASS {name}: kill and track lines agree on the field path ({', '.join(f'{x / 1e3:.1f} m' for x in lengths)})",
+              flush=True)
+
     # Default limit: the looper dies after just over 1 km, the pion is untouched.
-    info, lengths, elapsed = run("default", omit)
+    info, lengths, elapsed = run("default", omit, profile=True)
     assert np.isclose(info["max_charged_track_length_in_field_mm"], 1.0e6), info
     assert info["n_tracks_killed_field_length"] == 1, info
     assert info["n_tracks_killed_step_limit"] == 0, info
@@ -114,15 +143,29 @@ def main():
     assert 1.0e6 < lengths[11] < 1.01e6, lengths
     assert lengths[211] < 1.0e4, lengths
     print(f"PASS default: looper killed after {lengths[11] / 1e3:.1f} m and counted ({elapsed:.0f} s)", flush=True)
+    check_profile("default", lambda x: 1.0e6 < x < 1.01e6)
 
     # Limit disabled: only the step limit stops the looper.
-    info, lengths, elapsed_off = run("disabled", 0)
+    info, lengths, elapsed_off = run("disabled", 0, profile=True)
     assert info["max_charged_track_length_in_field_mm"] == 0, info
     assert info["n_tracks_killed_field_length"] == 0, info
     assert info["n_tracks_killed_step_limit"] == 1, info
     assert lengths[11] > 1.0e7, lengths
     print(f"PASS disabled: step limit killed the looper after {lengths[11] / 1e6:.1f} km ({elapsed_off:.0f} s)",
           flush=True)
+    check_profile("disabled", lambda x: x > 1.0e7)
+
+    # The limit is recorded as used (#194): distinct below float precision,
+    # and a tiny positive limit is active, not 0.
+    recorded = {}
+    for name, limit in (("limit_a", 1000.0000001), ("limit_b", 1000.0000002), ("limit_tiny", 1e-50)):
+        info, _, _ = run(name, limit)
+        recorded[name] = info["max_charged_track_length_in_field_mm"]
+        assert recorded[name] == limit, (name, recorded[name], limit)
+        assert info["n_tracks_killed_field_length"] >= 1, (name, info["n_tracks_killed_field_length"])
+    assert recorded["limit_a"] != recorded["limit_b"] and recorded["limit_tiny"] > 0, recorded
+    print(f"PASS RunInfo limit in double precision: {float(recorded['limit_a'])!r}, {float(recorded['limit_b'])!r}, "
+          f"{float(recorded['limit_tiny'])!r} mm", flush=True)
 
     run("negative", -1.0, expected=1)
     run("string", "10 m", expected=1)

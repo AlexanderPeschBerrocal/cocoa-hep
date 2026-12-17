@@ -195,7 +195,7 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		aTrack->SetTrackStatus( fStopAndKill );
 		++limits.field_length_kills;
 		limits.field_length_kill_ekin += aTrack->GetKineticEnergy() / MeV;
-		TrackProfiler::Kill( aTrack, "field_length", m_field_length );
+		TrackProfiler::Kill( aTrack, "field_length" );
 	    }
 	}
 	if ( aTrack->GetCurrentStepNumber() > Track_limits::kMaxSteps &&
@@ -204,7 +204,7 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	    aTrack->SetTrackStatus( fStopAndKill );
 	    ++limits.step_limit_kills;
 	    limits.step_limit_kill_ekin += aTrack->GetKineticEnergy() / MeV;
-	    TrackProfiler::Kill( aTrack, "step_limit", m_field_length );
+	    TrackProfiler::Kill( aTrack, "step_limit" );
 	}
 
 	// Calorimeter transport cuts (docs/output_schema.md, Configuration keys).
@@ -227,7 +227,7 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		aTrack->SetTrackStatus( fStopAndKill );
 		++count;
 		ekin += aTrack->GetKineticEnergy() / MeV;
-		TrackProfiler::Kill( aTrack, reason, m_field_length );
+		TrackProfiler::Kill( aTrack, reason );
 	    };
 	    if ( config_json_var.kill_particles_entering_calorimeter &&
 		 Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() ) )

@@ -14,7 +14,17 @@ segmentation):
 - for every event, X0 and lambda per scan layer agree with an independent ray
   trace through the exported GDML along the recorded (eta, phi). A label
   shifted by 0.001 in eta (the old off-by-one) fails this comparison;
-- invalid /generator/geantino ranges stop the run with status 1.
+- invalid /generator/geantino ranges stop the run with status 1, also with a
+  unit, a third value or text after the bounds (issue #199: they were dropped
+  silently, "1 1 deg" scanned 1 rad); an inline comment is allowed;
+- 100 rays within 4e-8 of eta = 1.5 (a barrel/endcap transition) are stored
+  with 100 distinct directions in double precision; the calorimeter material
+  switches once along the stored eta, and replaying the rays next to the
+  switch from their stored direction gives the same material (issue #198:
+  as float all 100 were stored as 1.5);
+- with Calorimeter_time_cut_ns or Kill_particles_entering_calorimeter set, a
+  fixed-direction ray gets the same X0 and lambda per layer as without (issue
+  #200: geantinos were cut and the layers behind written as 0).
 """
 
 import copy
@@ -133,6 +143,7 @@ def main():
             text = (folder / "run.log").read_text(errors="replace")
             assert result.returncode == 1, f"{name}: exit {result.returncode}; see {folder}"
             assert "COCOA: fatal error" in text and "/generator/geantino/" in text, name
+            assert "Event 0 starts" not in text, f"{name}: rejected only after events started"
             print(f"PASS {name}: rejected", flush=True)
             return None
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
@@ -177,6 +188,56 @@ def main():
     run("bad_eta_large", base, "/generator/select particleGun\n/generator/geantino/eta -20 1\n/run/beamOn 1\n", expected=1)
     run("bad_phi_large", base, "/generator/select particleGun\n/generator/geantino/phi -7 1\n/run/beamOn 1\n", expected=1)
     run("bad_phi_text", base, "/generator/select particleGun\n/generator/geantino/phi abc 1\n/run/beamOn 1\n", expected=1)
+    for name, command in (("bad_phi_unit", "phi 1 1 deg"), ("bad_phi_third_value", "phi 1 1 3"),
+                          ("bad_eta_trailing_text", "eta 0.3 0.3 garbage")):
+        run(name, base, f"/generator/select particleGun\n/generator/geantino/{command}\n/run/beamOn 1\n", expected=1)
+
+    def fixed(name, config, eta_range, phi, n):
+        folder = run(name, config, f"/generator/select particleGun\n/generator/geantino/eta {eta_range}\n"
+                                   f"/generator/geantino/phi {phi} {phi}\n/run/beamOn {n}\n")
+        with uproot.open(folder / "events.root") as f:
+            a = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi", "geantino_radiation_length_layers",
+                                      "geantino_interaction_length_layers"], library="np")
+            info = f["RunInfo"].arrays(library="np")
+        return a, info
+
+    # #199: an inline comment after the bounds is allowed.
+    a, _ = fixed("comment_after_bounds", base, "0.3 0.3 # fixed direction", 0.7, 1)
+    assert a["geantino_init_eta"][0] == 0.3 and a["geantino_init_phi"][0] == 0.7
+    print("PASS inline comment after the bounds accepted", flush=True)
+
+    # #198: directions in double precision across a transition.
+    a, _ = fixed("narrow_eta", base, "1.49999996 1.50000004", 0.7, 100)
+    eta = a["geantino_init_eta"]
+    assert eta.dtype == np.float64 and len(np.unique(eta)) == 100, (eta.dtype, len(np.unique(eta)))
+    calo = np.array([x[1:].sum() for x in a["geantino_radiation_length_layers"]])
+    order = np.argsort(eta)
+    hit = calo[order] > 1.0
+    assert 0 < hit.sum() < 100 and int(np.sum(hit[1:] != hit[:-1])) == 1, \
+        "the calorimeter material must switch exactly once along the stored eta"
+    switch = int(np.argmax(hit[1:] != hit[:-1]))
+    for k in (switch, switch + 1):
+        stored = float(eta[order][k])
+        b, _ = fixed(f"replay_{k}", base, f"{stored!r} {stored!r}", 0.7, 1)
+        assert b["geantino_init_eta"][0] == stored
+        assert np.allclose(b["geantino_radiation_length_layers"][0], a["geantino_radiation_length_layers"][order[k]],
+                           rtol=1e-6, atol=1e-9), f"replay of eta {stored!r} differs"
+    print(f"PASS narrow eta: 100 distinct stored directions, one material switch at eta "
+          f"{float(eta[order][switch]):.10f} / {float(eta[order][switch + 1]):.10f}, both rays replay", flush=True)
+
+    # #200: calorimeter transport cuts do not truncate a geantino.
+    reference, _ = fixed("cuts_none", base, "0.3 0.3", 0.7, 1)
+    assert reference["geantino_radiation_length_layers"][0][1:].sum() > 50, "reference ray must cross the calorimeter"
+    for name, change, counter in (("cuts_time", {"Calorimeter_time_cut_ns": 1}, "n_tracks_killed_time"),
+                                  ("cuts_entry", {"Kill_particles_entering_calorimeter": True},
+                                   "n_tracks_killed_calorimeter_entry")):
+        config = copy.deepcopy(base)
+        config["Geometry_definition"].update(change)
+        a, info = fixed(name, config, "0.3 0.3", 0.7, 1)
+        for column in ("geantino_radiation_length_layers", "geantino_interaction_length_layers"):
+            assert np.allclose(a[column][0], reference[column][0], rtol=1e-6, atol=1e-9), (name, column)
+        assert info[counter][0] == 0, (name, counter, info[counter][0])
+        print(f"PASS {name}: X0 and lambda per layer unchanged, no geantino killed", flush=True)
     print("PASS: geantino scan", flush=True)
 
 

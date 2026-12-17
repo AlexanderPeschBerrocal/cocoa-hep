@@ -255,12 +255,17 @@ event is one geantino from the origin. Its direction is drawn uniformly in
 ```
 
 using the run's random engine (reproducible with `--seed`). `phi 0 0` gives
-the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10, |phi| > 2π)
-stops the run with status 1. `Out_Tree` then holds only:
+the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10, |phi| > 2π,
+or anything after the two bounds such as a unit `deg` or a third value; φ is
+always in rad) stops the run with status 1 (issue #199); an inline comment
+(`# ...`) after the bounds is allowed. The calorimeter transport cuts
+(`Calorimeter_time_cut_ns`, `Kill_particles_entering_calorimeter`, the neutron
+cut) do not apply to geantinos, so a scan always crosses the whole detector
+(issue #200). `Out_Tree` then holds only:
 
 | Branch | Type | Description |
 |---|---|---|
-| `geantino_init_eta`, `geantino_init_phi` | float | Direction of this event's geantino. |
+| `geantino_init_eta`, `geantino_init_phi` | double | Direction of this event's geantino as sampled; replaying it with `eta x x` / `phi y y` gives the same path. Float before issue #198, which mapped distinct rays near a boundary to the same direction. |
 | `geantino_radiation_length_layers`, `geantino_interaction_length_layers` | vector<float> | X/X0 and X/λ traversed, per layer: index 0 = every volume that is neither a calorimeter layer nor an iron gap (tracker, services, ID support, beam pipe), then the ECAL layers, the iron gap and the HCAL layers. |
 
 Bin in `geantino_init_eta` to get φ-averaged maps. The tracker material is
@@ -451,7 +456,7 @@ The tracker truth (conversions, nuclear interactions, X0 traversed) and the
 calorimeter-face columns are unchanged, but the calorimeter loses the late
 part of hadronic showers: in 600 minimum-bias events 22 % fewer HCAL cells
 have a deposit, and the HCAL energy is 1–5 % lower. Both cuts are off by
-default.
+default. None of the calorimeter cuts applies to geantinos (issue #200).
 
 `Kill_particles_entering_calorimeter: true` kills every particle when it enters
 a calorimeter cell, after the truth record has stored the calorimeter-face

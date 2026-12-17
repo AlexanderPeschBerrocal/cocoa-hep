@@ -9,8 +9,11 @@
 class Detector_analysis_var
 {
 private:
-    float eta = 0; // direction of the current geantino (set by the generator)
-    float phi = 0;
+    // Direction of the current geantino as sampled by the generator, in double
+    // precision: as float, distinct rays near a boundary were stored with the
+    // same direction (issue #198).
+    double eta = 0;
+    double phi = 0;
     std::vector<float> rad_length;
     std::vector<float> int_length;
     std::string Type_Of_Running;
@@ -26,7 +29,7 @@ public:
         static Detector_analysis_var det_ana;
         return det_ana;
     };
-    void set_direction(float Eta, float Phi);
+    void set_direction(double Eta, double Phi);
     void add_lengths(float x0, float lambda, int layer);
     void set_tree_branches(TTree *outTree, std::string type_of_running);
     void transverse_energy_calculation(std::vector<std::vector<std::vector<Cell>>> fcell_array);

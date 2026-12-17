@@ -8,7 +8,7 @@ Detector_analysis_var::Detector_analysis_var()
     int_length.resize(Geometry.kNLayers + 2);
 }
 
-void Detector_analysis_var::set_direction(float Eta, float Phi)
+void Detector_analysis_var::set_direction(double Eta, double Phi)
 {
     eta = Eta;
     phi = Phi;

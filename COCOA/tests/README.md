@@ -202,7 +202,14 @@ build the same geometry (`RunInfo.geometry_fingerprint`) as its physics config,
 the directions must cover the requested ranges, and X0 and lambda per scan layer
 must agree with an independent TGeo ray trace through the exported GDML along
 the recorded direction (a label shifted by 0.001 in eta fails this). Invalid
-`/generator/geantino/eta|phi` ranges must stop the run with status 1.
+`/generator/geantino/eta|phi` ranges must stop the run with status 1, also with
+a unit, a third value or text after the bounds (issue #199); an inline comment
+is allowed. 100 rays within 4e-8 of eta = 1.5 must be stored with distinct
+directions (double, issue #198), the calorimeter material must switch once
+along them, and the two rays at the switch must replay from their stored
+direction. A fixed ray must keep its X0 and lambda per layer with
+`Calorimeter_time_cut_ns` or `Kill_particles_entering_calorimeter` set (issue
+#200).
 
 The truth-graph suite (about 2 minutes) writes p p -> pi+ pi0 K0S with
 pi0 -> gamma gamma and a displaced K0S -> pi+ pi- twice: with the beams as

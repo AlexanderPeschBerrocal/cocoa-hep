@@ -5,7 +5,7 @@
 #   run_tklayout.sh LAYOUT.cfg OUTDIR [tklayout options ...]
 #
 # e.g. run_tklayout.sh ~/tkLayout/geometries/CMS_Phase2/OT800_IT702.cfg \
-#          /net/data_cms3a-1/$USER/tklayout -m -r --xml
+#          /path/to/output/tklayout -m -r --xml
 #
 # tkLayout reads its directories from a configuration file (normally
 # ~/.tkgeometryrc, here a generated one passed with TKGEOMETRYRC, so that the
@@ -17,7 +17,7 @@
 #
 # The report has about 1000 files; writing them to NFS takes minutes. With
 # TKLAYOUT_WORK set to a directory on a local disk, the report is written there
-# and copied to OUTDIR afterwards (e.g. 40 s instead of 4 min on lx3bgpu2).
+# and copied to OUTDIR afterwards (e.g. 40 s instead of 4 min in one test).
 #
 # Environment: TKLAYOUT_DIR (tkLayout source and build, default ~/tkLayout;
 # build it with `source setup_el9.sh && make -j 16`), TKLAYOUT_SETUP (script

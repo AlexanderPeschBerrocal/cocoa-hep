@@ -6,13 +6,19 @@ Regression check for code changes:
   exactly, NaN == NaN) and have the same type. A branch of the reference that
   is missing in the candidate is a difference; a branch that is new in the
   candidate is reported.
-- Truth-graph edges are compared per event as multisets (duplicates count),
-  after checking that every endpoint is a valid node row. Against a schema-1
-  reference they are compared as sets, because schema 1 stored duplicates.
+- Truth-graph edges (node_edge_start, node_edge_end, and any further common
+  node_edge_* column as an edge attribute) are compared per event as
+  multisets (duplicates count), after checking that both files store them
+  with the same types and that every endpoint is a valid node row. Against a
+  schema-1 reference they are compared as sets, because schema 1 stored
+  duplicates. --ignore must name both endpoints or neither (issue #159).
 - The run-level trees are compared: Materials and Volumes completely, RunInfo
   except for provenance that differs by nature (PROVENANCE: host, times,
   paths, git commit, command line). The configuration is compared without its
-  output paths. Fields new in the candidate are reported.
+  output paths. Fields new in the candidate are reported. Every RunInfo row is
+  compared and the row counts must agree; a file with more than one row (e.g.
+  merged with hadd) is reported, as its event and geometry indices are not
+  checked (#124).
 - If the reference uses output schema version 1 (primary_photon_* branches)
   and the candidate version 2, the former photon branches are compared with
   the corresponding particle_* columns, and the former conversion legs with
@@ -121,7 +127,7 @@ def leaf_dtype(array: ak.Array) -> str:
     return str(ak.flatten(array, axis=None).layout.dtype) if array.ndim > 1 else str(np.asarray(array).dtype)
 
 
-def edge_multisets(arrays: ak.Array, via_node_idx: bool = False) -> tuple[list[Counter], int]:
+def edge_multisets(arrays: ak.Array, via_node_idx: bool = False, attributes: tuple = ()) -> tuple[list[Counter], int]:
     """Per event, the multiset of (start, end) edges, and the number of invalid endpoints.
 
     Schema 1 stored the endpoints as positions in the internal list of
@@ -132,6 +138,8 @@ def edge_multisets(arrays: ak.Array, via_node_idx: bool = False) -> tuple[list[C
     """
     starts = ak.to_list(arrays["node_edge_start"])
     ends = ak.to_list(arrays["node_edge_end"])
+    # Further edge columns (attributes of an edge) are part of its key.
+    extra = [ak.to_list(arrays[k]) for k in attributes]
     n_nodes = ak.to_list(ak.num(arrays["node_pdg_id"], axis=1)) if "node_pdg_id" in arrays.fields else [None] * len(starts)
     node_idx = ak.to_list(arrays["node_idx"]) if via_node_idx else None
     result, invalid = [], 0
@@ -139,11 +147,12 @@ def edge_multisets(arrays: ak.Array, via_node_idx: bool = False) -> tuple[list[C
         edges = Counter()
         # Unequal start/end lengths: the unmatched endpoints are invalid.
         invalid += abs(len(s) - len(e))
-        for x, y in zip(s, e):
+        for j, (x, y) in enumerate(zip(s, e)):
             if n_nodes[i] is not None and not (0 <= x < n_nodes[i] and 0 <= y < n_nodes[i]):
                 invalid += 1
                 continue
-            edges[(node_idx[i][x], node_idx[i][y]) if via_node_idx else (x, y)] += 1
+            key = (node_idx[i][x], node_idx[i][y]) if via_node_idx else (x, y)
+            edges[key + tuple(column[i][j] for column in extra)] += 1
         result.append(edges)
     return result, invalid
 
@@ -190,6 +199,16 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
             print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
         for k in ("geometry_fingerprint_version", "geometry_fingerprint_v1"):
             newer.pop(k, None)
+    # Every row is compared; only element 0 was compared before (issue #159).
+    rows = {side: {len(v) for v in info.values()} for side, info in (("reference", r), ("candidate", n))}
+    if any(len(counts) != 1 for counts in rows.values()) or rows["reference"] != rows["candidate"]:
+        print(f"  RunInfo row counts differ: reference {sorted(rows['reference'])}, candidate {sorted(rows['candidate'])}")
+        failures.append("RunInfo rows")
+        return
+    n_rows = rows["reference"].pop()
+    if n_rows != 1:
+        print(f"  RunInfo has {n_rows} rows in both files (merged outputs?): every row is compared, but the event and "
+              "geometry indices of merged files are not checked (#124)")
     differing, missing = [], []
     for k in sorted(r):
         if k in PROVENANCE or k in ignore:
@@ -200,7 +219,7 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         if r[k].dtype != n[k].dtype:
             same = False
         elif k == "config_json":
-            same = normalized_config(str(r[k][0])) == normalized_config(str(n[k][0]))
+            same = all(normalized_config(str(x)) == normalized_config(str(y)) for x, y in zip(r[k], n[k]))
         else:
             same = np.array_equal(r[k], n[k])
         if not same:
@@ -227,7 +246,17 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
     legacy = "primary_photon_particle_idx" in ref_keys and "particle_end_x" in new_keys
 
     common = sorted((ref_keys & new_keys) - ignore)
-    edges = [k for k in common if k.startswith("node_edge_")]
+    # The two endpoints are compared together, as edges; one alone has no
+    # meaning, so ignoring only one of them would leave the other unchecked
+    # (issue #159).
+    endpoints = ("node_edge_start", "node_edge_end")
+    ignored_endpoints = [k for k in endpoints if k in ignore]
+    if len(ignored_endpoints) == 1:
+        print(f"--ignore {ignored_endpoints[0]} without the other endpoint: ignore both node_edge_start and "
+              "node_edge_end, or neither")
+        failures.append("node_edge_*: partial --ignore")
+    use_edges = all(k in common for k in endpoints)
+    edges = [k for k in common if k.startswith("node_edge_")] if use_edges else []
     # Schema 1 -> 2: branches whose rows or meaning changed on purpose are not
     # compared raw. They are checked through the mapping below instead.
     remapped = [k for k in common if legacy and k in LEGACY_REMAPPED]
@@ -256,12 +285,21 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
     if added:
         print(f"{len(added)} branches new in the candidate: {', '.join(added[:12])}" + (" ..." if len(added) > 12 else ""))
 
-    if len(edges) == 2:
+    if edges:
+        # Same types first: the multisets compare numerically equal integer and
+        # floating values as equal keys (issue #159).
+        edge_retyped = [k for k in edges if leaf_dtype(r[k]) != leaf_dtype(n[k])]
+        for k in edge_retyped:
+            print(f"  type changed: {k} ({leaf_dtype(r[k])} -> {leaf_dtype(n[k])})")
+        failures += edge_retyped
+        attributes = tuple(k for k in edges if k not in endpoints)
+        if attributes:
+            print(f"edge attributes compared with their edges: {', '.join(attributes)}")
         # Against a schema-1 reference, bring the candidate's node-row endpoints
         # into the schema-1 numbering first (node_idx is compared raw above).
         normalize = legacy and "node_idx" in n.fields
-        ref_edges, ref_invalid = edge_multisets(r)
-        new_edges, new_invalid = edge_multisets(n, via_node_idx=normalize)
+        ref_edges, ref_invalid = edge_multisets(r, attributes=attributes)
+        new_edges, new_invalid = edge_multisets(n, via_node_idx=normalize, attributes=attributes)
         if legacy:
             # Schema 1 stored duplicate edges (docs/output_schema.md); compare as sets.
             ref_edges = [set(e) for e in ref_edges]

@@ -6,6 +6,7 @@ Requires uproot, awkward and numpy. Retains artifacts in a temporary directory.
 
 import copy
 import json
+import re
 from pathlib import Path
 import resource
 import subprocess
@@ -18,24 +19,94 @@ import numpy as np
 import uproot
 
 
-def check_endcap_silicon(gdml):
-    """Endcap silicon disks use the declared thicknesses: 150 um pixels, 320 um strips (#40)."""
+def declared_disk_positions(cocoa):
+    """|z| of the endcap disks declared in DetectorGeometryDefinitions.hh, in mm."""
+    header = (cocoa / "include/DetectorGeometryDefinitions.hh").read_text()
+    return {kind: sorted(float(z) for z in re.findall(rf"pos_EndCap_trk{tag}\d+\s*=\s*([0-9.]+)\s*\*\s*mm", header))
+            for kind, tag in (("pixel", "Pix"), ("strip", "Str"))}
+
+
+def check_endcap_silicon(gdml, declared):
+    """Endcap silicon disks (#40, #190): every placed disk is G4_Si, 150 um (pixel)
+    or 320 um (strip) thick, one disk at each declared position on each side,
+    and a backing behind it with a positive gap. Raises AssertionError naming
+    the disk."""
     root = ET.parse(gdml).getroot()
+    bare = lambda name: re.sub(r"0x[0-9a-fA-F]+$", "", name)
     solids = {s.get("name"): s for s in root.find("solids")}
-    thickness = {"pixel": [], "strip": []}
-    for volume in root.find("structure").iter("volume"):
-        if not volume.get("name").startswith("Inner_Cone_Gap"):
-            continue
-        tube = solids[volume.find("solidref").get("ref")]
-        assert tube.tag == "tube" and tube.get("lunit") == "mm", volume.get("name")
-        # Strip disks start at r_inn_trkStr0 = 405 mm, pixel disks at <= 271 mm.
-        kind = "strip" if float(tube.get("rmin")) >= 405 else "pixel"
-        thickness[kind].append(float(tube.get("z")))  # GDML z is the full length
-    assert len(thickness["pixel"]) == 20 and len(thickness["strip"]) == 10, \
-        {kind: len(values) for kind, values in thickness.items()}
-    assert np.allclose(thickness["pixel"], 0.150, rtol=0, atol=1e-9), thickness["pixel"]
-    assert np.allclose(thickness["strip"], 0.320, rtol=0, atol=1e-9), thickness["strip"]
-    print("PASS endcap silicon: 20 pixel disks 150 um, 10 strip disks 320 um", flush=True)
+    volumes = {v.get("name"): v for v in root.find("structure").iter("volume")}
+    sensors, backings = [], []
+    for mother in volumes.values():
+        for placement in mother.findall("physvol"):
+            volume = volumes[placement.find("volumeref").get("ref")]
+            name = bare(volume.get("name"))
+            if name not in ("Inner_Cone_Gap", "Inner_trkPix_LV_iron"):
+                continue
+            tube = solids[volume.find("solidref").get("ref")]
+            if tube.tag != "tube" or float(tube.get("z")) >= 20:
+                continue   # barrel backings are long tubes
+            assert tube.get("lunit") == "mm", (name, tube.attrib)
+            position = placement.find("position")
+            assert position is None or position.get("unit") in (None, "mm"), position.attrib
+            disk = dict(z=float(position.get("z", 0)) if position is not None else 0.0,
+                        rmin=float(tube.get("rmin")), rmax=float(tube.get("rmax")), length=float(tube.get("z")),
+                        material=bare(volume.find("materialref").get("ref")))
+            # Strip disks start at r_inn_trkStr0 = 405 mm, pixel disks at <= 271 mm.
+            disk["kind"] = "strip" if disk["rmin"] >= 405 else "pixel"
+            (sensors if name == "Inner_Cone_Gap" else backings).append(disk)
+    describe = lambda d: f"{d['kind']} disk at z = {d['z']:+.3f} mm"
+    for disk in sensors:
+        assert disk["material"] == "G4_Si", f"{describe(disk)} is {disk['material']}, not G4_Si"
+        expected = 0.150 if disk["kind"] == "pixel" else 0.320
+        assert abs(disk["length"] - expected) < 1e-9, f"{describe(disk)} is {disk['length']} mm thick, not {expected}"
+    for kind, positions in declared.items():
+        placed = sorted(round(d["z"], 6) for d in sensors if d["kind"] == kind)
+        expected = sorted([-z for z in positions] + positions)
+        assert placed == expected, (f"{kind} disks at z = {placed} mm, declared +-{positions} mm "
+                                    f"(missing {sorted(set(expected) - set(placed))}, "
+                                    f"extra or duplicate {sorted(z for z in placed if placed.count(z) > expected.count(z))})")
+    gaps = {"pixel": [], "strip": []}
+    for disk in sensors:
+        behind = [b for b in backings if b["kind"] == disk["kind"] and abs(b["rmin"] - disk["rmin"]) < 1e-6
+                  and np.sign(b["z"]) == np.sign(disk["z"]) and abs(b["z"]) > abs(disk["z"])]
+        assert behind, f"{describe(disk)} has no backing behind it"
+        nearest = min(behind, key=lambda b: abs(b["z"] - disk["z"]))
+        gap = abs(nearest["z"] - disk["z"]) - (nearest["length"] + disk["length"]) / 2
+        assert gap > 0, f"{describe(disk)} overlaps its backing (gap {gap * 1e3:.1f} um)"
+        gaps[disk["kind"]].append(gap)
+    print(f"PASS endcap silicon: {sum(d['kind'] == 'pixel' for d in sensors)} pixel disks 150 um, "
+          f"{sum(d['kind'] == 'strip' for d in sensors)} strip disks 320 um, all G4_Si, one per declared z on each side, "
+          f"backing gaps {min(gaps['pixel']) * 1e3:.0f} um (pixel) and {min(gaps['strip']) * 1e3:.0f} um (strip)",
+          flush=True)
+
+def check_endcap_corruptions(gdml, declared, output):
+    """Each corruption of the export must be rejected, naming the disk (#190)."""
+    text = gdml.read_text()
+    strip_tube = re.search(r'<tube[^>]*rmin="405"[^>]*z="0\.32"[^>]*/>', text).group(0)
+    material_si = re.search(r'<materialref ref="(G4_Si[^"]*)"/>', text).group(1)
+    # Another material for a sensor: iron if the export has it, else the backing's.
+    other = re.search(r'<material [^>]*name="(G4_Fe[^"]*)"', text) or \
+        re.search(r'<volume name="Inner_trkPix_LV_iron[^"]*">\s*<materialref ref="([^"]*)"/>', text)
+    sensor_volume = re.search(r'<volume name="Inner_Cone_Gap[^"]*">\s*<materialref ref="G4_Si[^"]*"/>', text).group(0)
+    corruptions = {
+        "strip thickness 150 um": (text.replace(strip_tube, strip_tube.replace('z="0.32"', 'z="0.15"')), "thick"),
+        "first disk at z = 2650 mm moved to 1300 mm": (re.sub(r'(<physvol[^>]*>\s*<volumeref ref="Inner_Cone_Gap[^"]*"/>\s*'
+                                                 r'<position [^>]*z=")2650(")', r"\g<1>1300\g<2>", text, count=1),
+                                          "duplicate"),
+    }
+    corruptions[f"sensor of {re.sub(r'0x[0-9a-fA-F]+$', '', other.group(1))}"] = (
+        text.replace(sensor_volume, sensor_volume.replace(material_si, other.group(1))), "not G4_Si")
+    for name, (corrupted, message) in corruptions.items():
+        assert corrupted != text, f"corruption '{name}' did not apply"
+        path = output / f"corrupted_{name.replace(' ', '_')}.gdml"
+        path.write_text(corrupted)
+        try:
+            check_endcap_silicon(path, declared)
+        except AssertionError as error:
+            assert message in str(error) and "disk" in str(error), (name, str(error))
+            print(f"PASS endcap silicon check rejects {name}: {error}", flush=True)
+        else:
+            raise AssertionError(f"endcap silicon check accepts {name}")
 
 
 def main():
@@ -99,7 +170,10 @@ def main():
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
 
     nominal = run("nominal")
-    check_endcap_silicon(nominal / "events.geometry.gdml")
+    gdml = nominal / "events.geometry.gdml"
+    declared = declared_disk_positions(cocoa)
+    check_endcap_silicon(gdml, declared)
+    check_endcap_corruptions(gdml, declared, output)
     variants = {}
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)

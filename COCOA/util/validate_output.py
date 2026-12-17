@@ -145,6 +145,15 @@ def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
     return bool(flat_ok) and integral
 
 
+def first_failure(ok: ak.Array) -> str:
+    """' (first at event E, row R)' for the first False of a per-event boolean array, else ''."""
+    for event, row in enumerate(ak.to_list(ok)):
+        for index, value in enumerate(row):
+            if not value:
+                return f" (first at event {event}, row {index})"
+    return ""
+
+
 def run_configuration(run_info: dict) -> dict | None:
     """The run's configuration from RunInfo.config_json (// comment lines allowed), or None."""
     import re
@@ -198,6 +207,9 @@ def run_checks(d: Data) -> Checker:
     c.check(int(run_info["schema_version"][0]) == 2, "RunInfo.schema_version == 2")
     c.check(int(run_info["n_events_processed"][0]) == n_events, "RunInfo.n_events_processed equals the number of entries")
     c.check(len(str(run_info["geometry_fingerprint"][0])) == 32, "RunInfo.geometry_fingerprint is an MD5 hex digest")
+    if "geometry_fingerprint_version" in run_info:   # files from before issue #171 do not have it
+        c.check(int(run_info["geometry_fingerprint_version"][0]) == 2 and len(str(run_info["geometry_fingerprint_v1"][0])) == 32,
+                "RunInfo.geometry_fingerprint_version is 2 and geometry_fingerprint_v1 an MD5 hex digest")
     if str(run_info["cocoa_git_commit"][0]) == "unknown":
         print("  note: RunInfo.cocoa_git_commit is 'unknown' (built outside a git checkout)")
     variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
@@ -433,6 +445,46 @@ def run_checks(d: Data) -> Checker:
     if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):
         return c
     print("Physics consistency")
+    # Material and volume of the same step point (#170): every logical volume
+    # has one material (no parameterised volumes), so the recorded material is
+    # the volume's. Truth vertices are recorded in the tracker only.
+    volume_material = np.asarray(volumes["material_idx"])
+    volume_in_tracker = np.asarray(volumes["in_tracker"]) if "in_tracker" in volumes else None
+    for prefix in ("conv_vtx", "nucl_vtx", "particle_end"):
+        material, volume = a[f"{prefix}_material_idx"], a[f"{prefix}_volume_idx"]
+        if not (valid_index(material, n_materials) and valid_index(volume, n_volumes)):
+            continue   # reported by the link checks
+        known = (material >= 0) & (volume >= 0)
+        counts = ak.num(volume[known])
+        flat = ak.to_numpy(ak.flatten(volume[known])).astype(np.int64)
+        same = ak.unflatten(ak.to_numpy(ak.flatten(material[known])) == volume_material[flat], counts)
+        c.check(bool(ak.all(same)), f"{prefix}_material_idx is the material of {prefix}_volume_idx (Volumes.material_idx)"
+                + first_failure(same))
+        if volume_in_tracker is None:
+            continue
+        if prefix == "particle_end":
+            end_in_tracker = ak.to_numpy(ak.flatten(a["particle_end_in_tracker"][known]))
+            consistent = ak.unflatten(volume_in_tracker[flat] == end_in_tracker, counts)
+            c.check(bool(ak.all(consistent)), "particle_end_in_tracker matches Volumes.in_tracker of the end volume"
+                    + first_failure(consistent))
+        else:
+            in_tracker = ak.unflatten(volume_in_tracker[flat] == 1, counts)
+            c.check(bool(ak.all(in_tracker)), f"{prefix}_volume_idx is a tracker volume" + first_failure(in_tracker))
+    # Recorded nuclear processes (#172): hadronic inelastic, capture, fission.
+    subtype_ok = (a["nucl_vtx_process_subtype"] == 121) | (a["nucl_vtx_process_subtype"] == 131) | \
+                 (a["nucl_vtx_process_subtype"] == 141)
+    c.check(bool(ak.all(subtype_ok)), "nucl_vtx_process_subtype is 121, 131 or 141" + first_failure(subtype_ok))
+    # Incoming Geant4 track IDs (#172): positive, and a primary's is its own.
+    for vtx in ("conv_vtx", "nucl_vtx"):
+        track_id = a[f"{vtx}_in_g4_track_id"]
+        positive = track_id > 0
+        c.check(bool(ak.all(positive)), f"{vtx}_in_g4_track_id > 0" + first_failure(positive))
+        primary = a[f"{vtx}_in_particle_idx"]
+        if "particle_g4_track_id" in keys and valid_index(primary, n_particle):
+            linked = primary >= 0
+            own = a["particle_g4_track_id"][primary[linked]] == track_id[linked]
+            c.check(bool(ak.all(own)), f"{vtx}_in_g4_track_id equals particle_g4_track_id of the linked primary"
+                    + first_failure(own))
     if all(f"gen_{q}" in keys for q in ("n_final", "e_final", "n_dropped", "e_dropped")):
         # Generator particles removed by the fiducial cuts (#47).
         c.check(bool(np.all((ak.to_numpy(a["gen_n_dropped"]) >= 0) & (a["gen_n_dropped"] <= a["gen_n_final"]))),

@@ -10,8 +10,9 @@ Then:
   included) and reports a new failure for each deliberate corruption, applied
   in memory, including particles that claim another particle's track (#185)
   and the validator batch #176-#178, #186-#189, #196 (each with a valid
-  control that must not fail); the #15 exemption applies only to
-  high-granularity files;
+  control that must not fail), and valid but inconsistent material/volume
+  links, process codes and incoming track IDs (#170, #172); the #15
+  exemption applies only to high-granularity files;
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
@@ -240,6 +241,9 @@ def main():
     def returned(d):
         """The photon comes back from the calorimeter and is absorbed in the tracker with less energy (#176)."""
         d = set_value(d, "particle_end_in_tracker", 1, pe, pi)
+        inside = int(np.flatnonzero(np.asarray(data.volumes["in_tracker"]) == 1)[0])   # ends in a tracker volume
+        d = set_value(d, "particle_end_volume_idx", inside, pe, pi)
+        d = set_value(d, "particle_end_material_idx", int(data.volumes["material_idx"][inside]), pe, pi)
         d = set_value(d, "particle_end_process_type", 2, pe, pi)       # electromagnetic,
         d = set_value(d, "particle_end_process_subtype", 12, pe, pi)   # photoelectric absorption
         return set_value(d, "particle_end_e", 0.3 * e_photon, pe, pi)
@@ -259,7 +263,29 @@ def main():
         return ak.with_field(d, ak.Array(rows), "particle_truth_node_idx")
     n_layers = validate.layer_count(validate.run_configuration(data.run_info), data.tree)
     assert n_layers == 6, n_layers
+    n_mat = len(data.materials["material_idx"])
+    outside = int(np.flatnonzero(np.asarray(data.volumes["in_tracker"]) == 0)[0])
+    outside_material = int(data.volumes["material_idx"][outside])
+    def shift_material(column):
+        return lambda d: ak.with_field(d, (d[column] + 1) % n_mat, column)
+    def vertex_outside_tracker(d):
+        e = first("conv_vtx_volume_idx")
+        return set_value(set_value(d, "conv_vtx_volume_idx", outside, e), "conv_vtx_material_idx", outside_material, e)
+    primary_nucl = first("nucl_vtx_in_particle_idx")
+    assert ak.to_list(a["nucl_vtx_in_particle_idx"])[primary_nucl][0] >= 0, "first nuclear vertex must be a primary's"
     corruptions.update({
+        "conv_vtx_material_idx not the volume's material (#170)": shift_material("conv_vtx_material_idx"),
+        "nucl_vtx_material_idx not the volume's material (#170)": shift_material("nucl_vtx_material_idx"),
+        "particle_end_material_idx not the volume's material (#170)": shift_material("particle_end_material_idx"),
+        "conversion in a non-tracker volume (#170)": vertex_outside_tracker,
+        "particle_end_in_tracker flipped (#170)": lambda d: ak.with_field(d, 1 - d["particle_end_in_tracker"],
+                                                                          "particle_end_in_tracker"),
+        "nucl_vtx_process_subtype 14 (#172)": lambda d: ak.with_field(d, 0 * d["nucl_vtx_process_subtype"] + 14,
+                                                                     "nucl_vtx_process_subtype"),
+        "conv_vtx_in_g4_track_id -1 (#172)": lambda d: ak.with_field(d, 0 * d["conv_vtx_in_g4_track_id"] - 1,
+                                                                    "conv_vtx_in_g4_track_id"),
+        "nucl_vtx_in_g4_track_id of another track (#172)": lambda d: set_value(
+            d, "nucl_vtx_in_g4_track_id", ak.to_list(d["nucl_vtx_in_g4_track_id"])[primary_nucl][0] + 1000, primary_nucl),
         "particle_pt -1 (#187)": lambda d: set_value(d, "particle_pt", -1.0, first("particle_pt")),
         "NaN nucl_dau_px (#187)": lambda d: set_value(d, "nucl_dau_px", float("nan"), first("nucl_dau_px")),
         "NaN nucl_dau_pz (#187)": lambda d: set_value(d, "nucl_dau_pz", float("nan"), first("nucl_dau_pz")),

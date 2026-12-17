@@ -7,6 +7,8 @@
 #include "GeometryMaterialWriter.hh"
 #include "Truth_record_data.hh"
 
+#include "G4BooleanSolid.hh"
+#include "G4DisplacedSolid.hh"
 #include "G4Element.hh"
 #include "G4IonisParamMat.hh"
 #include "G4LogicalVolume.hh"
@@ -14,6 +16,8 @@
 #include "G4Material.hh"
 #include "G4Navigator.hh"
 #include "G4SystemOfUnits.hh"
+#include "G4TessellatedSolid.hh"
+#include "G4VFacet.hh"
 #include "G4TransportationManager.hh"
 #include "G4Tubs.hh"
 #include "G4VPhysicalVolume.hh"
@@ -70,9 +74,19 @@ std::string ReadFile(const std::string &path)
 // MD5 over every placed volume: path, copy number, placement, solid parameters
 // and material properties (not only the name). Identical geometries give
 // identical fingerprints, different ones different fingerprints.
+//
+// Version 2 (issue #171) writes the solids' StreamInfo at 17 significant
+// digits and, explicitly at round-trip precision, the operands and operand
+// transforms of Boolean solids and every facet vertex of tessellated solids.
+// Version 1 wrote StreamInfo at 6 digits, so a Boolean cut moved by 0.1 um or a
+// moved mesh vertex kept the fingerprint. Version 1 is still computed
+// (RunInfo.geometry_fingerprint_v1) to match files written before.
 class GeometryFingerprint
 {
 public:
+    static constexpr int kVersion = 2;
+    explicit GeometryFingerprint(int version = kVersion) : m_version(version) {}
+
     std::string Compute(const G4VPhysicalVolume *world)
     {
         Add(world, "");
@@ -109,9 +123,58 @@ private:
         if (cached != m_solids.end())
             return cached->second;
         std::ostringstream description;
-        description.precision(6);
+        description.precision(m_version >= 2 ? 17 : 6);
         solid->StreamInfo(description);
+        if (m_version >= 2)
+            ExactSolid(solid, description);
         return m_solids.emplace(solid, description.str()).first->second;
+    }
+
+    // Parameters StreamInfo does not give at round-trip precision.
+    static void ExactSolid(const G4VSolid *solid, std::ostringstream &out)
+    {
+        char number[32];
+        auto put = [&](double value) {
+            std::snprintf(number, sizeof(number), " %.17g", value);
+            out << number;
+        };
+        if (const auto *displaced = dynamic_cast<const G4DisplacedSolid *>(solid))
+        {
+            const G4ThreeVector t = displaced->GetObjectTranslation();
+            const G4RotationMatrix r = displaced->GetObjectRotation();
+            out << "\n[displaced";
+            for (double v : {t.x(), t.y(), t.z(), r.xx(), r.xy(), r.xz(), r.yx(), r.yy(), r.yz(), r.zx(), r.zy(), r.zz()})
+                put(v);
+            ExactSolid(displaced->GetConstituentMovedSolid(), out);
+            out << "]";
+        }
+        else if (const auto *boolean = dynamic_cast<const G4BooleanSolid *>(solid))
+        {
+            out << "\n[" << boolean->GetEntityType() << " " << boolean->GetName();
+            ExactSolid(boolean->GetConstituentSolid(0), out);
+            ExactSolid(boolean->GetConstituentSolid(1), out);
+            out << "]";
+        }
+        else if (const auto *mesh = dynamic_cast<const G4TessellatedSolid *>(solid))
+        {
+            out << "\n[tessellated " << mesh->GetNumberOfFacets();
+            for (G4int i = 0; i < mesh->GetNumberOfFacets(); ++i)
+            {
+                const G4VFacet *facet = mesh->GetFacet(i);
+                out << " f" << facet->GetNumberOfVertices();
+                for (G4int j = 0; j < facet->GetNumberOfVertices(); ++j)
+                {
+                    const G4ThreeVector v = facet->GetVertex(j);
+                    for (double c : {v.x(), v.y(), v.z()})
+                        put(c);
+                }
+            }
+            out << "]";
+        }
+        else
+        {
+            out << "\n[" << solid->GetEntityType() << " " << solid->GetName() << "]";
+        }
     }
 
     // The name alone is not enough: materials with different properties can
@@ -144,6 +207,7 @@ private:
         return m_materials.emplace(material, description.str()).first->second;
     }
 
+    int m_version;
     TMD5 m_md5;
     std::unordered_map<const G4VSolid *, std::string> m_solids;
     std::unordered_map<const G4Material *, std::string> m_materials;
@@ -189,6 +253,8 @@ void Run_metadata::Write(int n_events_processed)
                                          ->GetNavigatorForTracking()
                                          ->GetWorldVolume();
     std::string geometry_fingerprint = world ? GeometryFingerprint().Compute(world) : "";
+    int geometry_fingerprint_version = GeometryFingerprint::kVersion;
+    std::string geometry_fingerprint_v1 = world ? GeometryFingerprint(1).Compute(world) : "";
 
     float tracker_r_max = 0.f;
     float tracker_abs_z_max = 0.f;
@@ -282,6 +348,8 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("n_events_processed", &n_processed, "n_events_processed/I");
     run_info.Branch("type_of_running", &type_of_running);
     run_info.Branch("geometry_fingerprint", &geometry_fingerprint);
+    run_info.Branch("geometry_fingerprint_version", &geometry_fingerprint_version, "geometry_fingerprint_version/I");
+    run_info.Branch("geometry_fingerprint_v1", &geometry_fingerprint_v1);
     run_info.Branch("tracker_region_r_max_mm", &tracker_r_max, "tracker_region_r_max_mm/F");
     run_info.Branch("tracker_region_abs_z_max_mm", &tracker_abs_z_max, "tracker_region_abs_z_max_mm/F");
     run_info.Branch("calorimeter_max_abs_eta", &calorimeter_max_abs_eta, "calorimeter_max_abs_eta/F");

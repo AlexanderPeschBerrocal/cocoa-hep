@@ -179,6 +179,17 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         print(f"  RunInfo missing in the {'candidate' if n is None else 'reference'}")
         failures.append("RunInfo")
         return
+    # A file from before fingerprint version 2 (issue #171) is compared through
+    # geometry_fingerprint_v1, which the newer file also records.
+    versioned = ("geometry_fingerprint_version" in r, "geometry_fingerprint_version" in n)
+    if versioned[0] != versioned[1]:
+        r, n = dict(r), dict(n)
+        newer = n if versioned[1] else r
+        if "geometry_fingerprint_v1" in newer:
+            newer["geometry_fingerprint"] = newer["geometry_fingerprint_v1"]
+            print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
+        for k in ("geometry_fingerprint_version", "geometry_fingerprint_v1"):
+            newer.pop(k, None)
     differing, missing = [], []
     for k in sorted(r):
         if k in PROVENANCE or k in ignore:

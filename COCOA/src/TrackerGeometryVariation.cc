@@ -228,12 +228,13 @@ TrackerGeometryVariation TrackerGeometryVariation::FromJson(const Json::Value &r
         if (!shifts.isObject())
             Fail(source, "'barrel_service_dr_mm' must be an object of layer index: shift");
         for (const auto &key : shifts.getMemberNames()) {
-            std::size_t used = 0;
-            int layer = -1;
-            try { layer = std::stoi(key, &used); } catch (...) {}
-            if (used != key.size() || layer < 0 || layer > 8)
-                Fail(source, "barrel_service_dr_mm: layer '" + key + "' must be 0-8 "
-                             "(0-4 pixel, 5-8 strip barrel layers)");
+            // Only the literal keys "0" to "8": aliases such as "01", "+1" or " 1"
+            // would name a layer twice, and the later value would silently
+            // replace the earlier one (issue #167).
+            if (key.size() != 1 || key[0] < '0' || key[0] > '8')
+                Fail(source, "barrel_service_dr_mm: layer '" + key + "' must be one of the keys "
+                             "\"0\" to \"8\" (0-4 pixel, 5-8 strip barrel layers)");
+            const int layer = key[0] - '0';
             const double shift = Number(shifts, key, "barrel_service_dr_mm", source, true);
             // The carbon support starts 0.2 mm behind the layer backing; a
             // larger inward shift would push it into the backing (issue #41).

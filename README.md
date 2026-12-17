@@ -43,6 +43,14 @@ make -j<# cpu cores>
 cd ..
 ```
 
+Package locations given on the command line (for example
+`cmake -DGeant4_DIR=/path/to/lib64/cmake/Geant4 ..`, likewise `ROOT_DIR` and
+`TBB_DIR`) take precedence over the environment of `setup_cvmfs.sh`; the
+environment only fills locations that are not set. When switching to another
+installation or LCG release in an existing build directory, reconfigure with
+`cmake --fresh ..` (or delete `CMakeCache.txt`), so that no dependency path of
+the previous environment stays in the cache.
+
 ## Run
 From within `COCOA` directory:
 

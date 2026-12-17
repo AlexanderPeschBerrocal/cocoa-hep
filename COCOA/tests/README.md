@@ -26,6 +26,7 @@ python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
+python COCOA/tests/test_cmake_package_paths.py
 ```
 
 The configuration suite (a few seconds) checks that unknown keys at any level,
@@ -112,7 +113,10 @@ non-boolean switch must stop the run with status 1.
 The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a
 +20 mm shift of barrel layer 6 moves its carbon support and its eight cooling
 pipes by exactly 20 mm and leaves the front-end boards unchanged; -0.1 mm is
-accepted, -10 mm is rejected when the variation is read.
+accepted, -10 mm is rejected when the variation is read. Shifting layers 5
+and 6 in one variation moves each by its own amount, and a layer key other than
+the literal "0" to "8" ("01", "+1", " 1", "1.0", "-0", "9") is rejected, so no
+two keys can name the same layer (#167).
 
 The fiducial-cuts suite (about 3 minutes) checks the cut policy: a K0L with
 pT = 990 MeV decaying beyond the calorimeter inner radius into a photon pair is
@@ -275,6 +279,14 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 `pi/2` in both viewers (issue #175: read as 0, as degrees, or as 0), errors for
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
+
+The CMake package-path suite (about 1 minute, configure only, needs the
+`GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the
+Geant4, ROOT and TBB installations available under a second path and checks
+that the environment alone gives `Geant4_DIR`, `ROOT_DIR` and `TBB_DIR`, that
+`-D` paths are kept although the environment disagrees (also on reconfigure;
+before #165 they were deleted), and that a path taken from the environment
+follows it when it changes, with a warning to reconfigure with `--fresh`.
 
 ## Generator converter suite
 

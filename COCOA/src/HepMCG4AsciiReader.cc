@@ -41,6 +41,8 @@
 namespace {
 const std::string kStartListing = "HepMC::IO_GenEvent-START_EVENT_LISTING";
 const std::string kEndListing = "HepMC::IO_GenEvent-END_EVENT_LISTING";
+// Optional event records before the first vertex, in the order HepMC2 reads them.
+const std::string kHeaderRecords = "NUCHF";
 
 bool IsRecord(const std::string& line, char key)
 {
@@ -133,6 +135,12 @@ bool HepMCG4AsciiReader::NextLine(std::string& line)
 // incoming plus outgoing). HepMC2 itself accepts an event that ends early,
 // silently dropping the missing particles, and hangs if the file ends before
 // the first vertex.
+// Only the records HepMC2 reads are accepted, in the order it reads them: the
+// optional N, U, C, H and F records (each at most once, in this order) before
+// the first vertex, then V and P records. HepMC2 hangs on any other line
+// before the first vertex (issue #169). The U record must name supported units
+// (MEV or GEV, MM or CM): HepMC2 only prints an error for others and keeps
+// reading, and a second U record would silently rescale the event (issue #168).
 std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
 {
   std::string line;
@@ -163,11 +171,35 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
   std::string record = line + "\n";
   long vertices = 0, particles = 0, declared_particles = 0;
   long pending = 0;   // particles the current vertex still has to list
+  std::size_t next_header = 0;   // index in kHeaderRecords of the next allowed record
   while (NextLine(line)) {
-    if (IsRecord(line, 'E') || line == kEndListing || line == kStartListing) {
+    if (IsRecord(line, 'E') || line == kEndListing || line == kStartListing ||
+        line.compare(0, 14, "HepMC::Version") == 0) {
       lookahead = line;
       has_lookahead = true;
       break;
+    }
+    if (line.find_first_not_of(" \t") == std::string::npos)
+      continue;
+    const std::string where = " at line " + std::to_string(line_number);
+    const std::size_t header = kHeaderRecords.find(line[0]);
+    if (header != std::string::npos && IsRecord(line, line[0])) {
+      if (vertices > 0)
+        Fail(event_id + " has a " + line.substr(0, 1) + " record after its first vertex" + where);
+      if (header < next_header)
+        Fail(event_id + " has a repeated or misplaced " + line.substr(0, 1) + " record" + where +
+             " (the records before the first vertex must be at most one each of N, U, C, H, F,"
+             " in this order)");
+      next_header = header + 1;
+      if (line[0] == 'U') {
+        const std::vector<std::string> units = Tokens(line);
+        if (units.size() != 3 || (units[1] != "MEV" && units[1] != "GEV") ||
+            (units[2] != "MM" && units[2] != "CM"))
+          Fail(event_id + " has unsupported units '" + line + "'" + where +
+               " (supported: U MEV|GEV MM|CM)");
+      }
+      record += line + "\n";
+      continue;
     }
     if (IsRecord(line, 'V')) {
       if (pending > 0) break;   // previous vertex incomplete; reported below
@@ -185,6 +217,10 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
              std::to_string(line_number) + ")");
       --pending;
       ++particles;
+    } else {
+      Fail(event_id + " has an unexpected line" + where + ": '" + line +
+           "' (HepMC2 IO_GenEvent events contain only N, U, C, H, F, V and P records;"
+           " comments are not supported)");
     }
     record += line + "\n";
   }

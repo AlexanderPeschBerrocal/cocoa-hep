@@ -19,6 +19,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -595,6 +597,119 @@ void ascii_input()
     expect_error([&] { reader.GeneratePrimaryVertex(&exhausted); },
                  "Cannot read requested HepMC event");
 }
+// Issues #168 and #169: event records HepMC2 does not read, or reads with
+// unsupported or conflicting units, are rejected with the event and line; the
+// optional N, U, C, H and F records and every supported unit pair still work.
+void ascii_records(Converter& converter, TruthRecordGraph& graph)
+{
+    struct Scratch {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("cocoa-hepmc-records-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Scratch() { std::filesystem::create_directory(path); }
+        ~Scratch() { std::filesystem::remove_all(path); }
+    } scratch;
+    // tests/fixtures/photon.hmc with placeholders for the unit record and for
+    // extra lines before and after the vertex.
+    auto photon = [](const std::string& units, const std::string& before_vertex = "",
+                     const std::string& after_vertex = "") {
+        return "HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n"
+               "E 0 -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\n" + units + before_vertex +
+               "V -1 0 1.2e+01 2.4e+01 -3.6e+01 6.0e+01 0 2 0\n" + after_vertex +
+               "P 10001 22 1.0e+04 0 0 1.0e+04 0 1 0 0 0 0\n"
+               "P 10002 22 1.0e+02 0 0 1.0e+02 0 1 0 0 0 0\n"
+               "HepMC::IO_GenEvent-END_EVENT_LISTING\n";
+    };
+    AsciiReader reader;
+    int n_file = 0;
+    auto read = [&](const std::string& text) {
+        const auto file = scratch.path / ("case" + std::to_string(n_file++) + ".hmc");
+        { std::ofstream out(file); out << text; }
+        reader.SetFileName(file.string());
+        reader.Initialize();
+        return std::unique_ptr<HepMC::GenEvent>(reader.GenerateHepMCEvent());
+    };
+    auto rejected = [&](const std::string& text, const std::string& message) {
+        expect_error([&] { read(text); }, message);
+    };
+
+    // #168: unsupported and conflicting units (line 4 is the U record).
+    rejected(photon("U KEV MM\n"), "unsupported units 'U KEV MM' at line 4");
+    rejected(photon("U MEV M\n"), "unsupported units 'U MEV M' at line 4");
+    rejected(photon("U MEV\n"), "unsupported units 'U MEV' at line 4");
+    rejected(photon("U MEV MM\n", "U GEV MM\n"), "repeated or misplaced U record at line 5");
+    // #169: unknown lines before the first vertex made HepMC2 hang.
+    rejected(photon("U MEV MM\n", "X 0\n"), "unexpected line at line 5: 'X 0'");
+    rejected(photon("U MEV MM\n", "GARBAGE\n"), "unexpected line at line 5: 'GARBAGE'");
+    rejected(photon("U MEV MM\n", "# comment\n"), "unexpected line at line 5: '# comment'");
+    rejected(photon("U MEV MM\n", "", "# comment\n"), "unexpected line at line 6: '# comment'");
+    // Optional records out of order, repeated, or after the first vertex.
+    rejected(photon("U MEV MM\n", "N 1 \"0\"\n"), "repeated or misplaced N record at line 5");
+    rejected(photon("U MEV MM\n", "C 1.0 0.1\nC 1.0 0.1\n"), "repeated or misplaced C record at line 6");
+    rejected(photon("U MEV MM\n", "", "C 1.0 0.1\n"), "C record after its first vertex at line 6");
+    // The file name and the event are part of every message.
+    rejected(photon("U KEV MM\n"), "case");
+    rejected(photon("U KEV MM\n"), "event 0 (line 3)");
+
+    // Supported units give the same Geant4 primaries; a blank line inside the
+    // event is ignored.
+    const struct { const char* units; double p, x; } unit_cases[] = {
+        {"U MEV MM\n", 1., 1.}, {"U GEV MM\n", 1.e-3, 1.}, {"U MEV CM\n", 1., 0.1}, {"U GEV CM\n", 1.e-3, 0.1}};
+    for (const auto& c : unit_cases) {
+        auto scale = [](double v, double f) { std::ostringstream s; s.precision(17); s << v * f; return s.str(); };
+        const std::string text =
+            "HepMC::IO_GenEvent-START_EVENT_LISTING\nE 0 -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\n" +
+            std::string(c.units) + "\nV -1 0 " + scale(12., c.x) + " " + scale(24., c.x) + " " +
+            scale(-36., c.x) + " " + scale(60., c.x) + " 0 2 0\n" +
+            "P 10001 22 " + scale(1.e4, c.p) + " 0 0 " + scale(1.e4, c.p) + " 0 1 0 0 0 0\n" +
+            "P 10002 22 " + scale(1.e2, c.p) + " 0 0 " + scale(1.e2, c.p) + " 0 1 0 0 0 0\n" +
+            "HepMC::IO_GenEvent-END_EVENT_LISTING\n";
+        graph.clear();
+        auto event = read(text);
+        G4Event output;
+        converter.HepMC2G4(event.get(), &output);
+        require(output.GetNumberOfPrimaryVertex() == 1 &&
+                output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+                std::string("one primary for ") + c.units);
+        auto* primary_vertex = output.GetPrimaryVertex();
+        close(primary_vertex->GetX0(), 12., std::string("x for ") + c.units);
+        close(primary_vertex->GetZ0(), -36., std::string("z for ") + c.units);
+        close(primary_vertex->GetPrimary()->GetTotalEnergy(), 10000., std::string("energy for ") + c.units);
+    }
+
+    // HepMC2's own writer with every optional record (N, U, C, H, F) and two
+    // events in one file.
+    const auto full = scratch.path / "full.hmc";
+    {
+        HepMC::IO_GenEvent writer(full.string(), std::ios::out);
+        for (int i = 0; i < 2; ++i) {
+            HepMC::GenEvent input(HepMC::Units::GEV, HepMC::Units::CM);
+            input.set_event_number(i);
+            input.weights()["nominal"] = 1.;
+            HepMC::GenCrossSection xs;
+            xs.set_cross_section(1.0, 0.1);
+            input.set_cross_section(xs);
+            input.set_heavy_ion(HepMC::HeavyIon(1, 2, 3, 4, 5, 6, 7, 8, 9, 1.f, 2.f, 3.f, 4.f));
+            input.set_pdf_info(HepMC::PdfInfo(21, 21, 0.1, 0.2, 91., 0.3, 0.4));
+            vertex(input, 0.)->add_particle_out(particle(22, 1, 10.));
+            writer.write_event(&input);
+        }
+    }
+    {
+        std::ifstream source(full);
+        std::string text((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+        for (const char* key : {"\nN ", "\nU GEV CM", "\nC ", "\nH ", "\nF "})
+            require(text.find(key) != std::string::npos, std::string("writer emitted ") + key);
+    }
+    reader.SetFileName(full.string());
+    reader.Initialize();
+    for (int i = 0; i < 2; ++i) {
+        std::unique_ptr<HepMC::GenEvent> event(reader.GenerateHepMCEvent());
+        require(event->event_number() == i && event->particles_size() == 1 &&
+                event->cross_section() && event->heavy_ion() && event->pdf_info() &&
+                event->momentum_unit() == HepMC::Units::GEV, "optional records kept");
+    }
+}
+
 void vertex_finiteness(Converter& converter, TruthRecordGraph& graph)
 {
     for (auto momentum_unit : {HepMC::Units::MEV, HepMC::Units::GEV}) {
@@ -741,6 +856,7 @@ int main(int argc, char** argv)
         else if (name == "overlapping_family") overlapping_family(converter, graph);
         else if (name == "generated_mass") generated_mass(converter, graph);
         else if (name == "ascii_input") ascii_input();
+        else if (name == "ascii_records") ascii_records(converter, graph);
         else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);
         else if (name == "ancestry_graph") ancestry_graph(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);

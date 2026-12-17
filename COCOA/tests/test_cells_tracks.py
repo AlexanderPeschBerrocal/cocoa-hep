@@ -10,12 +10,18 @@ deposit in a calorimeter cell volume is stored in a cell:
 RunInfo.n_calo_deposits_outside_cells is 0 (before the fix this sample lost
 246 deposits, 0.96 GeV, through acos rounding and the bin index at eta = +3).
 
-#101: 32 mu- with pT = 500 GeV at eta = 2.2 in PFlow_debug_E_p_template mode
-(smeared tracks, unusable ones kept). Smearing flips the sign of q/p for some
-of them. Relative to the measured phi at the perigee, the extrapolated track
-at the last calorimeter layer bends one way for q/p > 0 and the other way for
-q/p < 0: the helix follows the measured charge. Before the fix all tracks bent
-the same way (truth charge) and the flipped tracks had a negative momentum.
+#101: 32 mu- and 32 mu+ with pT = 500 GeV at eta = 2.2 in
+PFlow_debug_E_p_template mode (smeared tracks, unusable ones kept). Smearing
+flips the sign of q/p for some of them and puts others close to q/p = 0.
+Relative to the measured phi at the perigee, the extrapolated track at the
+last calorimeter layer bends one way for q/p > 0 and the other way for
+q/p < 0, whatever the truth charge: the helix follows the measured charge, and
+all layer coordinates are finite. Tracks with p > 50 TeV are nearly straight
+(their bend is below the smeared-d0 offset) and are not compared. Before the fix the tracks bent according to
+the truth charge and the flipped ones had a negative momentum.
+Below the first edge of the resolution tables (100 MeV), 16 pi+/pi- with
+pT = 60 MeV in a 0.1 T field (so that they reach the calorimeter) get smeared
+parameters (before: sigma = 0, the truth values).
 
 #88: TrackHelix keeps z0, and for a vertex with x != y the fallback perigee
 circle passes through the vertex (it used the vertex x for the centre's y).
@@ -88,17 +94,44 @@ def main():
 
     # ---- #101 -----------------------------------------------------------------
     config = dict(base, Type_of_running="PFlow_debug_E_p_template", Skip_unuseable_tracks=False)
-    f = simulate("smeared_tracks", config, [[(13, 500000.0, 105.6583755, 2.2, 0.4)] for _ in range(32)], 13447)
-    a = f["Out_Tree"].arrays(["track_qoverp", "track_phi", "track_x_layer_5", "track_y_layer_5"])
+    muons = [[(13 if i % 2 else -13, 500000.0, 105.6583755, 2.2, 0.4)] for i in range(64)]
+    f = simulate("smeared_tracks", config, muons, 13447)
+    a = f["Out_Tree"].arrays(["track_qoverp", "track_phi", "track_pdgid", "track_x_layer_5", "track_y_layer_5"])
     qoverp = ak.to_numpy(ak.flatten(a["track_qoverp"]))
-    bend = np.sign(np.arctan2(ak.to_numpy(ak.flatten(a["track_y_layer_5"])), ak.to_numpy(ak.flatten(a["track_x_layer_5"])))
-                   - ak.to_numpy(ak.flatten(a["track_phi"])))
-    flipped, kept = bend[qoverp > 0], bend[qoverp < 0]
-    assert len(flipped) and len(kept), f"need both signs of q/p (q/p > 0: {len(flipped)}, < 0: {len(kept)})"
-    assert len(set(flipped)) == 1 and len(set(kept)) == 1 and flipped[0] == -kept[0], \
-        f"bending does not follow q/p: {flipped.tolist()} for q/p > 0, {kept.tolist()} for q/p < 0"
-    print(f"PASS #101: {len(flipped)} of {len(qoverp)} smeared mu- tracks have q/p > 0 and bend the other way",
-          flush=True)
+    truth_charge = -np.sign(ak.to_numpy(ak.flatten(a["track_pdgid"])))  # mu- is 13
+    x5, y5 = ak.to_numpy(ak.flatten(a["track_x_layer_5"])), ak.to_numpy(ak.flatten(a["track_y_layer_5"]))
+    assert len(qoverp) == 64, f"expected 64 tracks, got {len(qoverp)}"
+    assert np.all(np.isfinite(x5)) and np.all(np.isfinite(y5)), "non-finite extrapolated track coordinates"
+    bend = np.sign(np.angle(np.exp(1j * (np.arctan2(y5, x5) - ak.to_numpy(ak.flatten(a["track_phi"]))))))
+    # For |q/p| < 2e-8 / MeV (p > 50 TeV) the bending angle at the last layer
+    # (< 1e-4 rad) can be smaller than the offset from the smeared d0
+    # (|d0| / r ~ 2e-5 rad): its sign does not measure the charge.
+    curved = np.abs(qoverp) >= 2e-8
+    for q in (-1, 1):
+        positive = bend[curved & (truth_charge == q) & (qoverp > 0)]
+        negative = bend[curved & (truth_charge == q) & (qoverp < 0)]
+        assert len(positive) and len(negative), \
+            f"truth charge {q:+d}: need both signs of q/p (q/p > 0: {len(positive)}, < 0: {len(negative)})"
+        assert len(set(positive)) == 1 and len(set(negative)) == 1 and positive[0] == -negative[0], \
+            f"truth charge {q:+d}: bending does not follow q/p: {positive.tolist()} / {negative.tolist()}"
+    assert len(set(bend[curved & (qoverp > 0)])) == 1, "mu+ and mu- tracks with q/p > 0 bend differently"
+    flipped = int(np.sum(np.sign(qoverp) != truth_charge))
+    print(f"PASS #101: smeared mu+/mu- tracks bend with the sign of q/p ({flipped} of 64 flipped, "
+          f"{int(np.sum(~curved))} nearly straight with p > 50 TeV not compared), coordinates finite", flush=True)
+
+    # 0.1 T: a 60 MeV track (radius 2 m) reaches the calorimeter and gets helix
+    # parameters; in 3.8 T it would curl up and only get the -1e7 placeholders.
+    low = dict(config, Fiducial_cuts=dict(base["Fiducial_cuts"], pt_min_gev=0.0),
+               Geometry_definition=dict(base["Geometry_definition"], Magnetic_field=0.1))
+    pions = [[(211 if i % 2 else -211, 60.0, 139.57039, 0.5, 0.2 * i)] for i in range(16)]
+    a = simulate("low_pt_tracks", low, pions, 101)["Out_Tree"].arrays(["track_qoverp", "track_pdgid"])
+    qoverp = ak.to_numpy(ak.flatten(a["track_qoverp"])).astype(float)
+    truth = np.sign(ak.to_numpy(ak.flatten(a["track_pdgid"]))) / (60.0 * math.cosh(0.5))
+    assert len(qoverp) == 16, f"expected 16 low-pT tracks, got {len(qoverp)}"
+    assert np.all(np.abs(qoverp) < 1), f"low-pT tracks without helix parameters: {qoverp.tolist()}"
+    unsmeared = int(np.sum(np.abs(qoverp / truth - 1) < 1e-6))
+    assert unsmeared == 0, f"{unsmeared} of 16 tracks with pT = 60 MeV are not smeared (sigma = 0)"
+    print("PASS #101: all 16 tracks below the first resolution bin (pT = 60 MeV) are smeared", flush=True)
 
     # ---- #88 ------------------------------------------------------------------
     spec = importlib.util.spec_from_file_location("dump_phoenix_eventdata",

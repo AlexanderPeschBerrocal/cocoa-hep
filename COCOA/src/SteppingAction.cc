@@ -40,7 +40,9 @@
 #include "G4RunManager.hh"
 // #include "DataStorage.hh"
 #include "SteppingAction.hh"
+#include "CaloBinning.hh"
 #include "VolumeRoles.hh"
+#include <tuple>
 #include "Truth_record_data.hh"
 #include "DetectorConstruction.hh"
 #include "DetectorGeometryDefinitions.hh"
@@ -155,16 +157,11 @@ int *SteppingAction::CellIndex(const char* cellName, double XPos, double YPos, d
 	// pre-step point on the outer edge of the endcap was rounded to
 	// |eta| = 3 + 3e-15, outside every bin, and at eta = +3 or phi = 2 pi
 	// floor() gave the index one past the last bin: the whole deposit of the
-	// step was dropped (issue #103). Such points belong to the last bin. Inside
-	// the acceptance the binning is unchanged.
-	const double eta_tolerance = 1e-9;
-	if (std::abs(EtaPos) <= config_json_var.max_eta_endcap + eta_tolerance)
-	{
-		const int n_bins = geometry.number_of_pixels_flatten.at(R_Bin);
-		Phi_Bin = std::clamp((int)floor(PhiPos / geometry.layer_dphi_flatten.at(R_Bin)), 0, n_bins - 1);
-		Eta_Bin = std::clamp((int)floor((config_json_var.max_eta_endcap + EtaPos) / (geometry.layer_deta_flatten.at(R_Bin))),
-		                     0, n_bins - 1);
-	}
+	// step was dropped (issue #103). CaloEtaPhiBin assigns such points to the
+	// last bin; inside the acceptance the binning is unchanged.
+	std::tie(Eta_Bin, Phi_Bin) = CaloEtaPhiBin(EtaPos, PhiPos, geometry.number_of_pixels_flatten.at(R_Bin),
+	                                           geometry.layer_deta_flatten.at(R_Bin),
+	                                           geometry.layer_dphi_flatten.at(R_Bin), config_json_var.max_eta_endcap);
 
 	ZXYBin[0] = R_Bin;
 	ZXYBin[1] = Eta_Bin;

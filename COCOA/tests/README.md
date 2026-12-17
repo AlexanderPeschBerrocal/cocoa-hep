@@ -324,12 +324,26 @@ failure without the #8, #25 and #26 exemptions.
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit
 (`RunInfo.n_calo_deposits_outside_cells` = 0; before, 246 deposits at the
-|eta| = 3 edge were dropped). Thirty-two smeared 500 GeV mu- tracks
+|eta| = 3 edge were dropped). Sixty-four smeared 500 GeV mu+ and mu- tracks
 (`PFlow_debug_E_p_template`) must bend according to the sign of their
-measured q/p, also when smearing flipped it (before, all followed the truth
-charge, with a negative momentum). The Phoenix `TrackHelix` must keep `z0`
-and, for a vertex with x != y, put the fallback perigee circle through the
-vertex.
+measured q/p for either truth charge, also when smearing flipped it, and have
+finite coordinates (before, all followed the truth charge, with a negative
+momentum). Tracks above 50 TeV bend less than the smeared-d0 offset and are
+not compared. Sixteen 60 MeV pions in a 0.1 T field, below the first edge of
+the resolution tables, must be smeared (before, sigma was 0). The Phoenix
+`TrackHelix` must keep `z0` and, for a vertex with x != y, put the fallback
+perigee circle through the vertex.
+
+The readout binning itself (`include/CaloBinning.hh`, issue #103) has a
+header-only unit test: edges at |eta| = 3, acos rounding at the outer endcap
+edge, phi = 0 and 2 pi, both sides of every internal edge for 1 to 256 bins,
+and points outside the acceptance.
+
+```bash
+cmake -S COCOA -B "$BUILD" -DWITH_GEANT4_UIVIS=OFF -DCOCOA_BUILD_UNIT_TESTS=ON
+cmake --build "$BUILD" --target test_calo_binning
+ctest --test-dir "$BUILD" -R '^calo_binning$' --output-on-failure
+```
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

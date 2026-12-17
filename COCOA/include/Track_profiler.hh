@@ -149,9 +149,14 @@ inline void EndTrack(const G4Track *track) {
            << " time_s=" << elapsed << " stepping_action_s=" << t.stepping_s << G4endl;
 }
 
-// One line per track killed by a transport limit (reason: field_length or step_limit).
-inline void Kill(const G4Track *track, const char *reason, double field_length) {
+// One line per track killed by a transport limit (reason: field_length,
+// step_limit or a calorimeter cut). field_length_mm is the profiler's own path
+// in the field volume up to and including this step (Step() runs first), the
+// same value as in the track line: SteppingAction sums its own path only while
+// the length cutoff is enabled, so with it disabled the line said 0 (issue #192).
+inline void Kill(const G4Track *track, const char *reason) {
     if (!Enabled()) return;
+    const double field_length = Track().field_length;
     const G4VProcess *creator = track->GetCreatorProcess();
     const G4ThreeVector v = track->GetVertexPosition(), x = track->GetPosition();
     G4cout << "COCOA_PROFILE kill event=" << EventID() << " reason=" << reason

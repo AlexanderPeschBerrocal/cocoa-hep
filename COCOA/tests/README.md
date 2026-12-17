@@ -81,7 +81,11 @@ field volume and never reaches material. With the default
 affected. With the limit set to 0 the 100000-step limit must kill it instead,
 counted separately. A negative or non-numeric limit, and an explicit `null`
 (issue #193: it silently selected the 1 km default), must stop the run with
-status 1 before any event.
+status 1 before any event. With track profiling on, the kill line and the
+track line of the killed looper must report the same path in the field volume,
+also with the limit disabled (issue #192). `RunInfo` must record two limits
+that differ below float precision as distinct values and a limit of 1e-50 mm
+as positive (issue #194).
 
 The calorimeter-option suite (about 2 minutes) compares a 400-geantino
 material scan with one volume per calorimeter cell (default) and with

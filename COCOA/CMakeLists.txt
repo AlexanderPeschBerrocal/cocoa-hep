@@ -239,7 +239,7 @@ if(COCOA_BUILD_HEPMC_TESTS)
     ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${ROOT_LIBRARIES})
   foreach(_case units ancestor shared_ancestor world_boundary grouping
                 ancestor_boundary ancestor_multiple_parents ancestor_without_origin
-                angular_order overlapping_family generated_mass ascii_input vertex_finiteness ancestry_graph)
+                angular_order overlapping_family generated_mass ascii_input ascii_records vertex_finiteness ancestry_graph)
     add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
     set_tests_properties(hepmc_${_case} PROPERTIES TIMEOUT 30)
   endforeach()

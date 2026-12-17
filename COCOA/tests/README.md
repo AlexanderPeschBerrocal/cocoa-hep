@@ -234,7 +234,15 @@ ancestor/descendant selections, dynamical generator masses in MeV/GeV, and
 ASCII input failures, event offsets and exhaustion, and truncated files: an
 event that ends before its declared vertices or particles is rejected (HepMC2
 alone would drop the missing particles, or hang), while a complete event
-without the closing END_EVENT_LISTING line is accepted.
+without the closing END_EVENT_LISTING line is accepted. `ascii_records`
+checks that an event may contain only the records HepMC2 reads: at most one
+each of N, U, C, H and F before the first vertex, in this order, then V and P.
+Unsupported units (`U KEV MM`, `U MEV M`), a second U record, unknown lines and
+comments are rejected with the file, event and line (issue #168: HepMC2 kept
+reading, and a second `U GEV MM` multiplied the energies by 1000; issue #169:
+an unknown line before the first vertex made it hang). All four MeV/GeV and
+mm/cm combinations give the same Geant4 primary, and a file from HepMC2's own
+writer with all optional records reads unchanged.
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
 Pythia-specific cases exercise invalid settings, failed initialization,
 failed pp generation and exhausted single-particle retries.

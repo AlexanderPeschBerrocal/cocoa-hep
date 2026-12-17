@@ -53,9 +53,6 @@ JETS = {"true": "particle", "topo": "topo", "pflow": "pflow"}
 # high-granularity files (Low_Tree/High_Tree), elsewhere the check fails normally.
 KNOWN_DEFECTS = {
     "cell_pflow_object_idx has one row per cell": ("#37", "all"),
-    "supercluster_topos has one row per supercluster": ("#26", "all"),
-    "supercluster_conv_track -> track_*": ("#25", "all"),
-    "track_{x,y,z}_layer_* have one row per track": ("#8", "all"),
     "topo_* has one row per cell_topo_idx label": ("#15", "high_granularity"),
     "topo_jet_constituents_jetIndex has one row per topo_* row": ("#15", "high_granularity"),
 }

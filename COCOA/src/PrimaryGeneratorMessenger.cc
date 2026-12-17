@@ -72,6 +72,12 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger
       parameter->SetDefaultValue(value);
       command->SetParameter(parameter);
     }
+    // Catches anything after the two bounds (a unit such as "deg", a third
+    // number, text), which Geant4 would otherwise drop silently, so that
+    // SetNewValue can reject it (issue #199).
+    auto* rest = new G4UIparameter("unexpected", 's', true);
+    rest->SetDefaultValue("");
+    command->SetParameter(rest);
     return command;
   };
   fGeantinoEta = range_command("/generator/geantino/eta",
@@ -102,15 +108,19 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command,
   } else if ( command == fGeantinoEta || command == fGeantinoPhi ) {
     std::istringstream values(newValues);
     double low = 0, high = 0;
-    values >> low >> high;
+    const bool parsed = static_cast<bool>(values >> low >> high);
+    std::string extra;
+    // A unit, a third value or text after the bounds; an inline comment
+    // ("# ...") is allowed.
+    const bool trailing = parsed && static_cast<bool>(values >> extra) && extra[0] != '#';
     const bool is_eta = command == fGeantinoEta;
     // |eta| <= 10 and |phi| <= 2 pi: allows [0, 2 pi] and [-pi, pi], keeps the
     // span finite and the recorded (float) direction precise.
     const double limit = is_eta ? 10. : 2. * M_PI + 1e-9;
-    if ( !values || !std::isfinite(low) || !std::isfinite(high) || low > high ||
+    if ( !parsed || trailing || !std::isfinite(low) || !std::isfinite(high) || low > high ||
          std::max(std::abs(low), std::abs(high)) > limit ) {
       G4ExceptionDescription message;
-      message << command->GetCommandPath() << " needs two numbers min <= max"
+      message << command->GetCommandPath() << " needs exactly two numbers min <= max (in rad for phi, no unit)"
               << ( is_eta ? " with |eta| <= 10" : " with |phi| <= 2 pi" ) << ", got '" << newValues << "'";
       // Reported as a failed command; COCOAMain stops the run with status 1.
       command->CommandFailed(fParameterOutOfRange, message);

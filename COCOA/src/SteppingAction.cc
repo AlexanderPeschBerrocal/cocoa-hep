@@ -210,8 +210,11 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	// Calorimeter transport cuts (docs/output_schema.md, Configuration keys).
 	// They act outside the tracker region only, after the truth record has
 	// seen the step, so the tracker truth and the calorimeter-face columns
-	// are unaffected.
-	if ( aTrack->GetTrackStatus() != fStopAndKill )
+	// are unaffected. Geantinos are exempt: a material scan must cross the
+	// whole detector, and a geantino deposits nothing, so the cuts would only
+	// truncate its X0/lambda per layer (issue #200).
+	if ( aTrack->GetTrackStatus() != fStopAndKill &&
+	     aTrack->GetDefinition()->GetParticleType() != "geantino" )
 	{
 	    if ( !m_tracker_region_looked_up ) {
 		// Regions exist only after the run manager is initialised.

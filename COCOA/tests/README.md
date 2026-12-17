@@ -20,6 +20,7 @@ python COCOA/tests/test_service_shift.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
 python COCOA/tests/test_random_seed.py /path/to/build/COCOA
 python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
+python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -106,6 +107,16 @@ that every written cell is electronic noise (topo-cluster seed threshold
 must be set and follow the seed, the noise cells must differ between 101 and
 202, and the two runs with 101 must give identical events (issue #31: before,
 ROOT's `gRandom` was never seeded and every seed gave the same noise).
+
+The tracker-material suite (about 2 minutes) builds the detailed tracker of
+`config_minbias.json` and reads the exported geometry JSON. Without coolant
+(`"components": {"coolant": false}`) every cooling pipe keeps its bore, now
+filled with the surrounding medium: the aluminium is unchanged and each pipe is
+lighter by the water it held (issue #166: before, the bore was left out and
+filled with aluminium, +51 % mass). Two G4_C components with density scales
+that round alike (1.06251 and 1.0625, 0.000149 and 0.0001, in both orders) must
+each get their own density, and the same scale twice the same material (issue
+#174: before, the second could reuse the first one's material).
 
 The GDML-extraction suite (a second, standard library only) checks
 `util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep

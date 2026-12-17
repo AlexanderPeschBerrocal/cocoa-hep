@@ -304,19 +304,26 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
                 0., pipeOuterRadius, layer.halfLength, 0., config_obj.max_phi);
             auto* pipeLV = new G4LogicalVolume(
                 pipeSolid, aluminium, "Inner_Detailed_CoolingPipe_LV_" + suffix);
-            if (withCoolant) {
-                auto* coolantSolid = new G4Tubs(
-                    "Inner_Detailed_Coolant_Solid_" + suffix,
-                    0., pipeInnerRadius, layer.halfLength - 0.1 * mm,
-                    0., config_obj.max_phi);
-                auto* coolantLV = new G4LogicalVolume(
-                    coolantSolid, coolant, "Inner_Detailed_Coolant_LV_" + suffix);
-                new G4PVPlacement(
-                    nullptr, G4ThreeVector(), coolantLV,
-                    "Inner_Detailed_Coolant_PL_" + suffix,
-                    pipeLV, false, 0, fCheckOverlaps);
-                coolantLV->SetVisAttributes(coolantVis);
-            }
+            // The bore is a daughter in both configurations, so the aluminium
+            // wall and the 0.1 mm end caps stay the same. Without coolant it
+            // holds the surrounding medium; leaving it out would fill the
+            // whole pipe with aluminium (issue #166).
+            const std::string coreName = withCoolant ? "Coolant" : "CoolingPipeBore";
+            auto* coreSolid = new G4Tubs(
+                "Inner_Detailed_" + coreName + "_Solid_" + suffix,
+                0., pipeInnerRadius, layer.halfLength - 0.1 * mm,
+                0., config_obj.max_phi);
+            auto* coreLV = new G4LogicalVolume(
+                coreSolid, withCoolant ? coolant : MagFieldLV->GetMaterial(),
+                "Inner_Detailed_" + coreName + "_LV_" + suffix);
+            new G4PVPlacement(
+                nullptr, G4ThreeVector(), coreLV,
+                "Inner_Detailed_" + coreName + "_PL_" + suffix,
+                pipeLV, false, 0, fCheckOverlaps);
+            if (withCoolant)
+                coreLV->SetVisAttributes(coolantVis);
+            else
+                coreLV->SetVisAttributes(G4VisAttributes::GetInvisible());
             pipeLV->SetVisAttributes(pipeVis);
 
             for (G4int pipeIndex = 0; pipeIndex < pipesPerLayer; ++pipeIndex) {
@@ -568,12 +575,13 @@ G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
 {
     if (scale == 1.0)
         return base;
-    // The name is also the cache key, e.g. G4_C_x1p1000 for G4_C at 110 %.
-    // Four decimals keep names short and stable (they enter the geometry
-    // fingerprint and the Materials tree). A material of that name is reused
-    // only if its density matches; two scales that merely round alike (e.g.
-    // 1.10001 and 1.10002) get a full-precision name instead of silently
-    // sharing the first density.
+    // Named e.g. G4_C_x1p1000 for G4_C at 110 %. Four decimals keep names
+    // short and stable (they enter the geometry fingerprint and the Materials
+    // tree). An existing material is reused only if its density matches the
+    // request; otherwise the next candidate name is tried: full precision
+    // (1.10001 and 1.10002 round alike), then numbered suffixes, because the
+    // full-precision name can repeat the rounded one (1.0625 after 1.06251,
+    // issue #174). The density is checked for every candidate.
     const double density = base->GetDensity() * scale;
     auto make_name = [&](const char* format) {
         char factor[32];
@@ -585,17 +593,21 @@ G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
     auto matches = [density](const G4Material* material) {
         return std::abs(material->GetDensity() - density) <= 1e-9 * density;
     };
-    std::string name = make_name("%.4f");
-    if (auto* existing = G4Material::GetMaterial(name, false))
+    const std::string precise = make_name("%.17g");
+    std::vector<std::string> candidates{make_name("%.4f")};
+    if (precise != candidates.front())
+        candidates.push_back(precise);
+    for (std::size_t i = 0;; ++i)
     {
+        const std::string name = i < candidates.size()
+            ? candidates[i] : precise + "_" + std::to_string(i - candidates.size() + 2);
+        G4Material* existing = G4Material::GetMaterial(name, false);
+        if (!existing)
+            return new G4Material(name, density, base, base->GetState(),
+                                  base->GetTemperature(), base->GetPressure());
         if (matches(existing))
             return existing;
-        name = make_name("%.17g");
-        if (auto* precise = G4Material::GetMaterial(name, false))
-            return precise;
     }
-    return new G4Material(name, density, base, base->GetState(),
-                          base->GetTemperature(), base->GetPressure());
 }
 
 G4Material* InnerConstruction::ComponentMaterial(const std::string& component, G4Material* nominal)

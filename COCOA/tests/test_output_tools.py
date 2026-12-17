@@ -8,8 +8,10 @@ superclusters, jets, conversions, nuclear interactions and truth-graph edges.
 Then:
 - the validator passes on it (known defects allowed, conversion-leg tracks
   included) and reports a new failure for each deliberate corruption, applied
-  in memory, including particles that claim another particle's track (#185);
-  the #15 exemption applies only to high-granularity files;
+  in memory, including particles that claim another particle's track (#185)
+  and the validator batch #176-#178, #186-#189, #196 (each with a valid
+  control that must not fail); the #15 exemption applies only to
+  high-granularity files;
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
@@ -204,9 +206,120 @@ def main():
     else:
         event, index = next((e, i) for e, i, v in legs if v == 1)
         corruptions["calo_x set although not reached"] = lambda d: set_value(d, "conv_el_calo_reached", 0, event, index)
+    # --- Validator batch #176-#178, #186-#189, #196 ------------------------------
+    def leg_appended(sign):
+        """A leg at rest appended to the first conversion vertex of every event with one (#178)."""
+        def change(d):
+            for key in [k for k in d.fields if k.startswith("conv_el_")]:
+                extra = dict(q=sign, pdgid=-11 * sign, e=0.51099895, px=0., py=0., pz=0.,
+                             g4_track_id=999999, vtx_idx=0, calo_reached=0).get(key[len("conv_el_"):], float("nan"))
+                rows = ak.to_list(d[key])
+                for row in rows:
+                    if row:
+                        row.append(extra)
+                d = ak.with_field(d, ak.Array(rows), key)
+            return d
+        return change
+    r_max = float(data.run_info["tracker_region_r_max_mm"][0])
+    z_max = float(data.run_info["tracker_region_abs_z_max_mm"][0])
+    def legs_at(x, z):
+        """Every leg that reached the calorimeter moved to (x, 0, z) (#177)."""
+        def change(d):
+            reached = d["conv_el_calo_reached"] == 1
+            for axis, value in zip("xyz", (x, 0.0, z)):
+                d = ak.with_field(d, ak.where(reached, value, d[f"conv_el_calo_{axis}"]), f"conv_el_calo_{axis}")
+            return d
+        return change
+    photons = [(e, i) for e, (pdg, n, reach) in enumerate(zip(ak.to_list(a["particle_pdgid"]),
+                                                              ak.to_list(a["particle_n_scatters_tracker"]),
+                                                              ak.to_list(a["particle_calo_reached"])))
+               for i in range(len(pdg)) if pdg[i] == 22 and n[i] == 0 and reach[i] == 1]
+    assert photons, "sample has no unscattered photon reaching the calorimeter"
+    pe, pi = photons[0]
+    e_photon = ak.to_list(a["particle_e"])[pe][pi]
+    def returned(d):
+        """The photon comes back from the calorimeter and is absorbed in the tracker with less energy (#176)."""
+        d = set_value(d, "particle_end_in_tracker", 1, pe, pi)
+        d = set_value(d, "particle_end_process_type", 2, pe, pi)       # electromagnetic,
+        d = set_value(d, "particle_end_process_subtype", 12, pe, pi)   # photoelectric absorption
+        return set_value(d, "particle_end_e", 0.3 * e_photon, pe, pi)
+    node_event = first("node_idx")
+    def nodes_reordered(d):
+        values = ak.to_list(d["node_idx"])
+        values[node_event][0], values[node_event][1] = values[node_event][1], values[node_event][0]
+        return ak.with_field(d, ak.Array(values), "node_idx")
+    def graph_lost(d, event=1):
+        """The whole truth graph of one event removed (#196)."""
+        for key in [k for k in d.fields if k.startswith("node_")]:
+            rows = ak.to_list(d[key])
+            rows[event] = []
+            d = ak.with_field(d, ak.Array(rows), key)
+        rows = ak.to_list(d["particle_truth_node_idx"])
+        rows[event] = [-1] * len(rows[event])
+        return ak.with_field(d, ak.Array(rows), "particle_truth_node_idx")
+    n_layers = validate.layer_count(validate.run_configuration(data.run_info), data.tree)
+    assert n_layers == 6, n_layers
+    corruptions.update({
+        "particle_pt -1 (#187)": lambda d: set_value(d, "particle_pt", -1.0, first("particle_pt")),
+        "NaN nucl_dau_px (#187)": lambda d: set_value(d, "nucl_dau_px", float("nan"), first("nucl_dau_px")),
+        "NaN nucl_dau_pz (#187)": lambda d: set_value(d, "nucl_dau_pz", float("nan"), first("nucl_dau_pz")),
+        "node_idx 99999 (#188)": lambda d: set_value(d, "node_idx", 99999, node_event),
+        "node_idx reordered (#188)": nodes_reordered,
+        "cell_layer = number of layers (#189)": lambda d: set_value(d, "cell_layer", n_layers, first("cell_layer")),
+        "cell_to_cell_edge_start missing (#186)": lambda d: ak.without_field(d, "cell_to_cell_edge_start"),
+        "track_to_cell_edge_start missing (#186)": lambda d: ak.without_field(d, "track_to_cell_edge_start"),
+        "track_to_cell_edge_end missing (#186)": lambda d: ak.without_field(d, "track_to_cell_edge_end"),
+        "particle_to_node_weight missing (#186)": lambda d: ak.without_field(d, "particle_to_node_weight"),
+        "conversion with two positrons (#178)": leg_appended(+1),
+        "calorimeter entry outside the barrel radius (#177)": legs_at(2 * r_max, 0.0),
+        "calorimeter entry on the endcap plane at 2 r_max (#177)": legs_at(2 * r_max, z_max),
+        "calorimeter entry on the barrel beyond z_max (#177)": legs_at(r_max, z_max + 100.0),
+        "unscattered photon loses energy before the calorimeter (#176)": lambda d: set_value(d, "particle_calo_e", 0.5 * e_photon, pe, pi),
+        "truth graph of one event lost (#196)": graph_lost,
+    })
+    # Valid variations the validator must accept.
+    controls = {
+        "triplet e+ e- e- (#178)": leg_appended(-1),
+        "cell_layer = last layer (#189)": lambda d: set_value(d, "cell_layer", n_layers - 1, first("cell_layer")),
+        "calorimeter entry at the barrel/endcap corner (#177)": legs_at(r_max, z_max),
+        "photon returning from the calorimeter (#176)": returned,
+        "optional graph-edge pair absent together (#186)": lambda d: ak.without_field(
+            ak.without_field(d, "cell_to_cell_edge_start"), "cell_to_cell_edge_end"),
+    }
+    for name, change in controls.items():
+        valid = copy.copy(data)
+        valid.a = change(a)
+        valid.keys = list(valid.a.fields)
+        result = validate.run_checks(valid)
+        new = set(result.failures) - set(baseline.failures)
+        assert not new, f"validator rejects a valid {name}: {sorted(new)}"
+        print(f"PASS validator accepts {name}", flush=True)
+    # The run configuration decides whether a graph is expected (#196).
+    def with_config(change_config, change_arrays=None):
+        broken = copy.copy(data)
+        config = validate.run_configuration(data.run_info)
+        change_config(config)
+        broken.run_info = dict(data.run_info, config_json=np.array([json.dumps(config)], dtype=object))
+        if change_arrays:
+            broken.a = change_arrays(a)
+            broken.keys = list(broken.a.fields)
+        return set(validate.run_checks(broken).failures) - set(baseline.failures)
+    disabled = lambda cfg: cfg.update(Save_truth_particle_graph=False)
+    new = with_config(disabled)
+    assert new, "validator missed: graph present although Save_truth_particle_graph is false (#196)"
+    print(f"PASS validator detects graph present with recording disabled (#196): {sorted(new)[0]}", flush=True)
+    def all_lost(d):
+        for event in range(len(d)):
+            d = graph_lost(d, event)
+        return d
+    new = with_config(disabled, all_lost)
+    assert not new, f"validator rejects a valid run without graph: {sorted(new)}"
+    print("PASS validator accepts no graph with recording disabled (#196)", flush=True)
+
     for name, corrupt in corruptions.items():
         broken = copy.copy(data)
         broken.a = corrupt(a)
+        broken.keys = list(broken.a.fields)
         result = validate.run_checks(broken)
         new = set(result.failures) - set(baseline.failures)
         assert new, f"validator missed: {name}"

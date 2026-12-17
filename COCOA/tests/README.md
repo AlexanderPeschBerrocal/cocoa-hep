@@ -256,8 +256,12 @@ calorimeter-acceptance invariants).
 
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
 directory. It checks B0–B4 and the no-services example, exact density scaling,
-geometry fingerprints and variation metadata, endcap silicon thicknesses in the
-exported GDML (150 µm pixel, 320 µm strip disks), output-path overrides, beamspot
+geometry fingerprints and variation metadata, the endcap silicon in the exported
+GDML (every placed disk G4_Si, 150 µm pixel and 320 µm strip, one disk at each
+position declared in `DetectorGeometryDefinitions.hh` on each side, a backing
+behind each with a positive gap; a thinner strip disk, a disk moved onto
+another position and a sensor of another material must each be rejected naming
+the disk, issue #190), output-path overrides, beamspot
 smearing and repeatability, truth-output consistency, superclustering, high
 granularity, ttbar and photon+jet smoke runs, and rejection of invalid or
 overlapping variations. It uses reduced calorimeter segmentation and small
@@ -266,7 +270,10 @@ extrapolation. Each executable run has a 240-second timeout (1200 seconds
 for the ttbar and photon+jet runs).
 
 The viewer tests use only the Python standard library. They cover inline and
-named GDML frame transforms in both viewers, unresolved references, and safe
+named GDML frame transforms in both viewers, expressions with a defined
+constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
+`pi/2` in both viewers (issue #175: read as 0, as degrees, or as 0), errors for
+an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
 
 ## Generator converter suite

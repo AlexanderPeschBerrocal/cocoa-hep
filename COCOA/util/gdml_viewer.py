@@ -13,6 +13,10 @@ Run:
 Notes on accuracy:
     The parser preserves the GDML volume hierarchy, placements, rotations,
     units, materials, and names. It supports box, tube, cutTube, cone, and union.
+    Numeric values can be arithmetic expressions of numbers, <constant>,
+    <variable> and <quantity> definitions, CLHEP unit names and math functions.
+    Lengths default to mm and angles to rad (as in Geant4); mrad is supported.
+    A value or unit it cannot interpret is an error, not 0 or a scale of 1.
     General boolean subtraction/intersection is reported and approximated by the
     first operand in the pure-Python backend.
 
@@ -24,6 +28,8 @@ Notes on accuracy:
 from __future__ import annotations
 
 import argparse
+import ast
+import operator
 import html
 import json
 import math
@@ -43,15 +49,83 @@ Vec3 = Tuple[float, float, float]
 Mat4 = List[List[float]]
 Triangle = Tuple[Vec3, Vec3, Vec3]
 
+# Unit scales to mm and rad. Without a unit attribute Geant4's GDML reader
+# uses mm and rad (issue #175: the viewer assumed degrees). An unknown unit
+# is an error, not a scale of one.
 LEN_UNITS = {
-    None: 1.0, "": 1.0, "mm": 1.0, "millimeter": 1.0,
-    "cm": 10.0, "m": 1000.0, "um": 0.001, "nm": 1e-6,
+    None: 1.0, "": 1.0, "mm": 1.0, "millimeter": 1.0, "cm": 10.0, "centimeter": 10.0,
+    "m": 1000.0, "meter": 1000.0, "km": 1.0e6, "kilometer": 1.0e6,
+    "um": 0.001, "micrometer": 0.001, "nm": 1e-6, "nanometer": 1e-6,
 }
 ANGLE_UNITS = {
-    None: math.pi / 180.0, "": math.pi / 180.0,
+    None: 1.0, "": 1.0, "rad": 1.0, "radian": 1.0, "mrad": 1e-3, "milliradian": 1e-3,
     "deg": math.pi / 180.0, "degree": math.pi / 180.0,
-    "rad": 1.0, "radian": 1.0,
 }
+# Names usable inside GDML expressions (CLHEP units in mm and rad, math
+# constants); <constant>, <variable> and <quantity> definitions are added by
+# set_constants().
+EXPRESSION_NAMES = {"pi": math.pi, "e": math.e, "twopi": 2 * math.pi, "halfpi": math.pi / 2,
+                    **{k: v for k, v in LEN_UNITS.items() if k}, **{k: v for k, v in ANGLE_UNITS.items() if k}}
+CONSTANTS: Dict[str, float] = {}
+FUNCTIONS = {name: getattr(math, name) for name in ("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt",
+                                                     "exp", "log", "log10", "pow", "fabs")}
+FUNCTIONS.update(abs=abs, min=min, max=max)
+OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+             ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def evaluate(text: str) -> float:
+    """A GDML numeric value: a number or an arithmetic expression of numbers,
+    defined constants, CLHEP unit names and math functions (no eval())."""
+    def value(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return value(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id in CONSTANTS:
+                return CONSTANTS[node.id]
+            if node.id in EXPRESSION_NAMES:
+                return EXPRESSION_NAMES[node.id]
+            raise ValueError(f"unknown name '{node.id}'")
+        if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
+            return OPERATORS[type(node.op)](value(node.left), value(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in OPERATORS:
+            return OPERATORS[type(node.op)](value(node.operand))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS and not node.keywords:
+            return float(FUNCTIONS[node.func.id](*(value(a) for a in node.args)))
+        raise ValueError("unsupported expression")
+    try:
+        result = value(ast.parse(str(text).strip().replace("^", "**"), mode="eval"))
+    except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError) as error:
+        raise ValueError(f"cannot evaluate GDML value '{text}': {error}") from None
+    if not math.isfinite(result):
+        raise ValueError(f"GDML value '{text}' is not finite")
+    return result
+
+
+def set_constants(define: Optional[ET.Element]) -> None:
+    """Defined <constant>, <variable> and <quantity> values, in file order."""
+    CONSTANTS.clear()
+    if define is None:
+        return
+    for el in list(define):
+        name, kind = el.attrib.get("name"), tag_name(el)
+        if name is None or kind not in ("constant", "variable", "quantity"):
+            continue
+        scale = 1.0
+        if kind == "quantity" and el.attrib.get("unit"):
+            unit = el.attrib["unit"]
+            scale = LEN_UNITS.get(unit, ANGLE_UNITS.get(unit))
+            if scale is None:
+                raise ValueError(f"GDML quantity {name}: unsupported unit '{unit}'")
+        CONSTANTS[name] = evaluate(el.attrib.get("value", "")) * scale
+
+
+def unit_scale(units: Dict[Optional[str], float], name: Optional[str], kind: str) -> float:
+    if name not in units:
+        raise ValueError(f"unsupported GDML {kind} unit '{name}'")
+    return units[name]
 QUALITY_SEGMENTS = {"fast": 12, "medium": 24, "high": 48}
 
 MATERIAL_COLORS = {
@@ -80,18 +154,24 @@ def children(el: ET.Element, name: str) -> List[ET.Element]:
 
 
 def f(attrs: Dict[str, str], key: str, default: float = 0.0) -> float:
-    try:
-        return float(attrs.get(key, default))
-    except (TypeError, ValueError):
+    """A numeric attribute (number or expression); the default if absent.
+    A value that cannot be evaluated is an error, not 0 (issue #175)."""
+    if key not in attrs:
         return default
+    try:
+        return evaluate(attrs[key])
+    except ValueError as error:
+        raise ValueError(f"attribute {key}: {error}") from None
 
 
 def length(attrs: Dict[str, str], key: str, default: float = 0.0) -> float:
-    return f(attrs, key, default) * LEN_UNITS.get(attrs.get("lunit") or attrs.get("unit"), 1.0)
+    return f(attrs, key, default) * unit_scale(LEN_UNITS, attrs.get("lunit") or attrs.get("unit"), "length")
 
 
 def angle(attrs: Dict[str, str], key: str, default_deg: float = 0.0) -> float:
-    return f(attrs, key, default_deg) * ANGLE_UNITS.get(attrs.get("aunit") or attrs.get("unit"), math.pi / 180.0)
+    if key not in attrs:
+        return math.radians(default_deg)
+    return f(attrs, key) * unit_scale(ANGLE_UNITS, attrs.get("aunit") or attrs.get("unit"), "angle")
 
 
 def identity() -> Mat4:
@@ -146,7 +226,7 @@ def transform_point(m: Mat4, p: Vec3) -> Vec3:
 def parse_vec(el: Optional[ET.Element], unit_map: Dict[Optional[str], float]) -> Vec3:
     if el is None:
         return (0.0, 0.0, 0.0)
-    unit = unit_map.get(el.attrib.get("unit"), 1.0)
+    unit = unit_scale(unit_map, el.attrib.get("unit"), "length" if unit_map is LEN_UNITS else "angle")
     return (f(el.attrib, "x") * unit, f(el.attrib, "y") * unit, f(el.attrib, "z") * unit)
 
 
@@ -339,6 +419,7 @@ class GDMLSceneBuilder:
 
     def parse(self) -> None:
         define = child(self.root, "define")
+        set_constants(define)
         if define is not None:
             self.definitions = {el.attrib["name"]: el for el in define if "name" in el.attrib}
         solids_el = child(self.root, "solids")

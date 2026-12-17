@@ -13,6 +13,10 @@ leaving a separate vertex at the smeared collision point (as Pythia writes
 them with Beams:allowVertexSpread). Checks:
 - both give the same graph: 9 nodes (beams as roots) and 10 edges, and every
   particle_* row has a node;
+- so does the second form with generator history upstream of the beams (two
+  status-2 protons entering the beams' vertex): the history is not part of
+  the graph and no edge ends at a beam (issue #197: 11 nodes, and 4 edges
+  into the beams);
 - the photon without parents is a node of its own, without edges;
 - beam nodes have node_eta = NaN (not +-inf);
 - with Save_truth_particle_graph = false the node_* branches are empty,
@@ -44,7 +48,7 @@ def particle(barcode, pdg, momentum, status, end_vertex=0):
     return f"P {barcode} {pdg} {px:.10e} {py:.10e} {pz:.10e} {energy:.10e} {mass} {status} 0 0 {end_vertex} 0\n"
 
 
-def write_hepmc(path, beams_with_vertex):
+def write_hepmc(path, beams_with_vertex, upstream=False):
     x, y, z = VERTEX
     kaon = (300.0, 400.0, 200.0)
     r_decay = 50.0 / math.hypot(kaon[0], kaon[1])  # K0S decays at r = 50 mm
@@ -57,7 +61,11 @@ def write_hepmc(path, beams_with_vertex):
         f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
         n_vertices = 4 if beams_with_vertex else 3
         f.write(f"E 0 -1 -1.0 -1.0 -1.0 0 0 {n_vertices} 1 2 0 0\nU MEV MM\n")
-        if beams_with_vertex:
+        if beams_with_vertex and upstream:
+            history = [particle(101, 2212, (0.0, 0.0, 7.0e6), 2, -4), particle(102, 2212, (0.0, 0.0, -7.0e6), 2, -4)]
+            f.write(f"V -4 0 {x} {y} {z} 0 2 2 0\n" + "".join(history) + "".join(beams))
+            f.write(f"V -1 0 {x} {y} {z} 0 0 3 0\n" + "".join(collision_out))
+        elif beams_with_vertex:
             f.write(f"V -4 0 {x} {y} {z} 0 0 2 0\n" + "".join(beams))
             f.write(f"V -1 0 {x} {y} {z} 0 0 3 0\n" + "".join(collision_out))
         else:
@@ -84,13 +92,13 @@ def main():
     base["Fiducial_cuts"]["pt_min_gev"] = 0.0
     base["Fiducial_cuts"]["eta_max"] = 4.0
 
-    def run(name, beams_with_vertex, save_graph=True):
+    def run(name, beams_with_vertex, save_graph=True, upstream=False):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
             (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
         hepmc = folder / "events.hmc"
-        write_hepmc(hepmc, beams_with_vertex)
+        write_hepmc(hepmc, beams_with_vertex, upstream)
         config = copy.deepcopy(base)
         config["Output_file_path"] = str(folder / "unused.root")
         config["Save_truth_particle_graph"] = save_graph
@@ -117,9 +125,13 @@ def main():
 
     incoming = run("beams_incoming", beams_with_vertex=False)
     smeared = run("beams_with_vertex", beams_with_vertex=True)
+    history = run("beams_with_upstream_history", beams_with_vertex=True, upstream=True)
     expected_edges = sorted([(2212, 211), (2212, 111), (2212, 310)] * 2 + [(111, 22)] * 2 + [(310, 211), (310, -211)])
-    for name, a in (("beams_incoming", incoming), ("beams_with_vertex", smeared)):
+    for name, a in (("beams_incoming", incoming), ("beams_with_vertex", smeared), ("beams_with_upstream_history", history)):
         nodes, edges = graph(a, 0)
+        is_beam = ak.to_list(a["node_isfinal"][0] == 4)
+        into_beams = [e for e in ak.to_list(a["node_edge_end"][0]) if is_beam[e]]
+        assert not into_beams, (name, "edges into beams", into_beams)
         assert nodes == sorted([2212, 2212, 211, 111, 310, 22, 22, 211, -211]), (name, nodes)
         assert edges == expected_edges, (name, edges)
         assert ak.all(a["particle_truth_node_idx"] >= 0), (name, a["particle_truth_node_idx"])
@@ -132,8 +144,8 @@ def main():
     beam_prod = smeared["node_prodz"][0][smeared["node_isfinal"][0] == 4]
     assert np.allclose(ak.to_numpy(beam_prod), VERTEX[2]), beam_prod
     assert ak.all(np.isnan(incoming["node_prodz"][0][incoming["node_isfinal"][0] == 4]))
-    print("PASS graph: beams are roots with and without a production vertex; 9 nodes, 10 edges; "
-          "isolated photon is a node; beam eta NaN", flush=True)
+    print("PASS graph: beams are roots with and without a production vertex and with upstream history; "
+          "9 nodes, 10 edges, no edge into a beam; isolated photon is a node; beam eta NaN", flush=True)
 
     disabled = run("graph_disabled", beams_with_vertex=True, save_graph=False)
     assert ak.sum(ak.num(disabled["node_pdg_id"])) == 0 and ak.sum(ak.num(disabled["node_edge_start"])) == 0

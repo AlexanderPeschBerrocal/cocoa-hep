@@ -354,6 +354,11 @@ def run_checks(d: Data) -> Checker:
         c.check(duplicates == 0, f"truth-graph edges unique ({duplicates} duplicates)")
         self_edges = sum(sum(1 for x, y in zip(s, e) if x == y) for s, e in edges)
         c.check(self_edges == 0, f"no truth-graph self-edges ({self_edges})")
+        if "node_isfinal" in keys and valid_index(a["node_edge_end"], length["node"], 0):
+            # Beams (HepMC status 4) are the roots of the graph (#197).
+            into_beam = a["node_isfinal"][a["node_edge_end"]] == 4
+            c.check(not bool(ak.any(into_beam)), "no truth-graph edge ends at a beam (status 4)"
+                    + first_failure(~into_beam))
 
     for vtx, out, legs in (("conv_vtx", "conv_el", True), ("nucl_vtx", "nucl_dau", False)):
         if vtx not in length:

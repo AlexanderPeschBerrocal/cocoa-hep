@@ -206,7 +206,8 @@ events from the HepMC converter (Pythia8 or HepMC input); particle-gun events
 have no graph, so their `particle_*` rows have no node. One row per generator
 particle of interest: every particle passed to Geant4 (so every `particle_*` row
 of a HepMC event has a node), the incoming beams as roots (HepMC status 4 or no parents, also
-when the beam spot gives them a production vertex), and the ancestors that
+when the beam spot gives them a production vertex; generator history upstream of
+a beam is not part of the graph and no edge ends at a beam, issue #197), and the ancestors that
 flew a non-zero distance, charm and bottom hadrons, and top quarks and W bosons.
 A node can have no edge, e.g. a particle without parents in a hand-written
 HepMC event. Neutrinos can be nodes without a `particle_*` row.
@@ -613,7 +614,8 @@ Mapping of the former photon branches:
     (`Volumes.material_idx`), truth vertices lie in tracker volumes and
     `particle_end_in_tracker` agrees with `Volumes.in_tracker`; nuclear
     subtypes are 121, 131 or 141; incoming Geant4 track IDs are positive and
-    a primary's equals its `particle_g4_track_id`;
+    a primary's equals its `particle_g4_track_id`; no truth-graph edge ends
+    at a beam (`node_isfinal` 4);
     both columns of every edge pair (and `particle_to_node_idx`/`_weight`)
     are present or both absent; `node_idx` is the row number; `cell_layer` is
     below the configured number of layers (sublayers in `High_Tree`, read from

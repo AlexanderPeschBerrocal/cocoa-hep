@@ -58,6 +58,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include "TUrl.h"
 #include <iostream>
 #include <cstdint>
 #include <system_error>
@@ -102,6 +103,17 @@ static void show_usage(std::string name)
 static void check_output_writable(const std::string &path)
 {
 	namespace fs = std::filesystem;
+	// TFile reads the name as a URL: "out.root?reproducible" writes out.root,
+	// so the checks below would test a file that is not the one replaced
+	// (issue #181). Only a plain local file name is accepted, so that the
+	// checked, the written and the recorded path (RunInfo.output_path) agree.
+	const TUrl url(path.c_str(), kTRUE);
+	if (std::string(url.GetProtocol()) != "file" || url.GetOptions()[0] != '\0' ||
+	    url.GetAnchor()[0] != '\0' || path != url.GetFile())
+		fatal_error("output path " + path + " is not a plain local file name: ROOT would write '" +
+		            url.GetFile() + "' (protocol '" + url.GetProtocol() + "', options '" +
+		            url.GetOptions() + "', anchor '" + url.GetAnchor() +
+		            "'); '?', '#' and URL prefixes are not supported");
 	const fs::path file(path);
 	fs::path directory = file.parent_path();
 	if (directory.empty())

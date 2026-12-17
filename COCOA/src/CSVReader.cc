@@ -7,92 +7,107 @@
 #include <iostream>
 #include "G4ios.hh"
 
+#include <cmath>
+#include <vector>
+
+namespace
+{
+// Reads the data rows of a calibration table (the first line is a header and
+// is skipped) and rejects what used to give an invalid histogram while the run
+// still succeeded (issue #182): a missing, unreadable, empty or header-only
+// file, a row with the wrong number of columns, and a field that is not a
+// finite number. Blank lines are ignored. Errors name the file and line and
+// are reported by main() as "COCOA: fatal error", exit status 1, before any
+// event.
+std::string Number(double value)
+{
+    std::ostringstream text;
+    text << value;
+    return text.str();
+}
+
+std::vector<std::vector<double>> ReadTable(const std::string &filename, std::size_t columns)
+{
+    std::ifstream fin(filename);
+    if (!fin)
+        throw std::runtime_error("cannot open " + filename +
+                                 " (COCOA reads it relative to the working directory; run from the build directory)");
+    auto fail = [&](long line, const std::string &reason) {
+        throw std::runtime_error("invalid calibration table " + filename +
+                                 (line > 0 ? " line " + std::to_string(line) : std::string()) + ": " + reason);
+    };
+    std::vector<std::vector<double>> rows;
+    std::string line;
+    long number = 0;
+    for (; std::getline(fin, line); ++number)
+    {
+        if (number == 0)
+            continue; // header
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.find_first_not_of(" \t") == std::string::npos)
+            continue;
+        std::vector<double> row;
+        std::stringstream fields(line);
+        for (std::string word; std::getline(fields, word, ',');)
+        {
+            std::size_t used = 0;
+            double value = 0.;
+            try { value = std::stod(word, &used); }
+            catch (const std::exception &) { used = 0; }
+            if (used == 0 || word.find_first_not_of(" \t", used) != std::string::npos || !std::isfinite(value))
+                fail(number + 1, "'" + word + "' is not a finite number");
+            row.push_back(value);
+        }
+        if (row.size() != columns)
+            fail(number + 1, "expected " + std::to_string(columns) + " columns, found " +
+                                 std::to_string(row.size()));
+        rows.push_back(row);
+    }
+    if (fin.bad())
+        fail(0, "read error");
+    if (rows.empty())
+        fail(0, number == 0 ? "the file is empty" : "the file has no data rows");
+    return rows;
+}
+} // namespace
+
 CSVReader::CSVReader()
 {
     FillTrackingConfig();
 }
 
-void CSVReader::read_record(TH1F &hist, std::string filename)
+void CSVReader::read_record(TH1F &hist, std::string filename, double min_value, double max_value)
 {
-
-    // File pointer
-    std::fstream fin;
-    // Open an existing file
-    fin.open(filename, std::ios::in);
-    if (!fin)
-    {
-        // Reported by main() as "COCOA: fatal error", exit status 1.
-        throw std::runtime_error("cannot open " + filename +
-                                 " (COCOA reads it relative to the working directory; run from the build directory)");
-    }
-    std::string line, word;
-    std::vector<std::vector<double>> value;
-    std::vector<double> valuerow;
-    std::getline(fin, line);
-    while (std::getline(fin, line))
-    {
-        valuerow.clear();
-        std::stringstream streamstring;
-        streamstring << line;
-        while (std::getline(streamstring, word, ','))
-        {
-            // add all the column data
-            // of a row to a vector
-            valuerow.push_back(std::stod(word));
-        }
-        // convert string to integer for comparision
-        value.push_back(valuerow);
-    }
-
-    int nbins = value.size();
-    Double_t *xEdges = new Double_t[nbins + 1];
+    // Rows: lower bin edge, value. The last bin extends to 1e11.
+    const std::vector<std::vector<double>> value = ReadTable(filename, 2);
+    const int nbins = value.size();
+    std::vector<Double_t> xEdges(nbins + 1);
     for (int i = 0; i < nbins; i++)
     {
-        xEdges[i] = value.at(i).at(0);
+        xEdges[i] = value[i][0];
+        if (i > 0 && !(xEdges[i] > xEdges[i - 1]))
+            throw std::runtime_error("invalid calibration table " + filename + ": bin edges must increase (" +
+                                     Number(xEdges[i - 1]) + " then " + Number(xEdges[i]) + ")");
+        if (value[i][1] < min_value || value[i][1] > max_value)
+            throw std::runtime_error("invalid calibration table " + filename + ": value " + Number(value[i][1]) +
+                                     " at edge " + Number(xEdges[i]) + " must be " +
+                                     (std::isinf(max_value) ? ">= " + Number(min_value)
+                                                            : "in [" + Number(min_value) + ", " + Number(max_value) + "]"));
     }
     xEdges[nbins] = 100000000000; //inf
-    const char *char_name = filename.c_str();
-    hist = TH1F(char_name, "h1", nbins, xEdges);
+    if (!(xEdges[nbins] > xEdges[nbins - 1]))
+        throw std::runtime_error("invalid calibration table " + filename + ": last bin edge must be below 1e11");
+    hist = TH1F(filename.c_str(), "h1", nbins, xEdges.data());
     for (int i = 1; i <= nbins; i++)
-    {
-        hist.SetBinContent(i, value.at(i - 1).at(1));
-    }
+        hist.SetBinContent(i, value[i - 1][1]);
 }
 
 void CSVReader::read_record(TH3F &hist, std::string filename)
 {
-
-    // File pointer
-    std::fstream fin;
-
-    // Open an existing file
-    fin.open(filename, std::ios::in);
-    if (!fin)
-    {
-        // Reported by main() as "COCOA: fatal error", exit status 1.
-        throw std::runtime_error("cannot open " + filename +
-                                 " (COCOA reads it relative to the working directory; run from the build directory)");
-    }
-    std::string line, word;
-    std::vector<std::vector<double>> value;
-    std::vector<double> valuerow;
-    std::getline(fin, line);
-    while (std::getline(fin, line))
-    {
-        valuerow.clear();
-        std::stringstream streamstring;
-        streamstring << line;
-        while (std::getline(streamstring, word, ','))
-        {
-            // add all the column data
-            // of a row to a vector
-            valuerow.push_back(std::stod(word));
-        }
-        // convert string to integer for comparision
-
-        value.push_back(valuerow);
-    }
-
+    // Rows: x, y, z, value. (Like the TH1 tables, the first line is skipped;
+    // see issue #32 for the template files.)
+    const std::vector<std::vector<double>> value = ReadTable(filename, 4);
     int nbins = value.size();
 
     int num_x_bins = 1;
@@ -187,12 +202,13 @@ void CSVReader::FillTrackingConfig()
 {
     // auto runData
     // 	= static_cast<DataStorage*>(G4RunManager::GetRunManager()->GetNonConstCurrentRun());
-    read_record(hits_sigma_A0, "./tracking_configuration/d0_resolution.csv");
-    read_record(hits_sigma_Z0, "./tracking_configuration/z0_resolution.csv");
-    read_record(hits_sigma_QP, "./tracking_configuration/qp_resolution.csv");
-    read_record(hits_sigma_Theta, "./tracking_configuration/theta_resolution.csv");
-    read_record(hits_sigma_Phi, "./tracking_configuration/phi_resolution.csv");
-    read_record(hist_recon_eff, "./tracking_configuration/reconstruction_efficiency.csv");
+    // Resolutions are non-negative widths, the efficiency a probability.
+    read_record(hits_sigma_A0, "./tracking_configuration/d0_resolution.csv", 0.);
+    read_record(hits_sigma_Z0, "./tracking_configuration/z0_resolution.csv", 0.);
+    read_record(hits_sigma_QP, "./tracking_configuration/qp_resolution.csv", 0.);
+    read_record(hits_sigma_Theta, "./tracking_configuration/theta_resolution.csv", 0.);
+    read_record(hits_sigma_Phi, "./tracking_configuration/phi_resolution.csv", 0.);
+    read_record(hist_recon_eff, "./tracking_configuration/reconstruction_efficiency.csv", 0., 1.);
     read_record(hist_pflow_mean_template, "./pflow_configuration/pflow_mean_template.csv");
     read_record(hist_pflow_std_template, "./pflow_configuration/pflow_std_template.csv");
 }

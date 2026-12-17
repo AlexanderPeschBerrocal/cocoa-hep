@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -58,6 +59,37 @@ KNOWN_DEFECTS = {
     "topo_* has one row per cell_topo_idx label": ("#15", "high_granularity"),
     "topo_jet_constituents_jetIndex has one row per topo_* row": ("#15", "high_granularity"),
 }
+
+# Columns the checks read without testing for them, by the tables that must be
+# present (have rows in this tree, or in the companion tree for conv_el) for
+# the column to be read, and whether High_Tree is exempt. A file without one
+# of them is reported by name before the other checks (issue #160): before,
+# awkward raised FieldNotFoundError in the middle of the checks.
+# tests/test_output_tools.py checks that this list covers every such read.
+REQUIRED_COLUMNS = {
+    **{f"particle_{k}": (("particle",), False) for k in (
+        "pdgid", "e", "pt", "eta", "phi", "calo_e", "end_e", "end_in_tracker", "end_material_idx",
+        "end_volume_idx", "end_process_type", "end_process_subtype", "n_scatters_tracker")},
+    **{f"node_{k}": (("node",), False) for k in ("pdg_id", "pt", "eta", "phi", "m", "edge_start", "edge_end")},
+    "particle_truth_node_idx": (("particle", "node"), False),
+    "node_final_state_idx": (("particle", "node"), False),
+    **{f"conv_vtx_{k}": (("conv_vtx",), False) for k in (
+        "in_particle_idx", "in_pdgid", "in_e", "in_creator_type", "in_creator_subtype", "ep_idx", "em_idx")},
+    **{f"conv_el_{k}": (("conv_el",), False) for k in ("vtx_idx", "q", "pdgid", "e")},
+    **{f"nucl_vtx_{k}": (("nucl_vtx",), False) for k in (
+        "in_particle_idx", "process_subtype", "n_dau_total", "n_dau_charged")},
+    "nucl_dau_vtx_idx": (("nucl_dau",), False),
+    "cell_parent_idx": (("cell",), False),
+    "cell_parent_list": (("cell",), False),
+    "cell_layer": (("cell",), False),
+    "cell_conv_el_idx": (("cell", "conv_el"), False),
+    "cell_topo_idx": (("cell", "topo"), True),
+    "track_parent_idx": (("track",), False),
+    "supercluster_track": (("supercluster", "track"), False),
+    "supercluster_conv_track": (("supercluster", "track"), False),
+}
+
+MD5_HEX = re.compile(r"[0-9a-f]{32}")
 
 
 class Checker:
@@ -206,10 +238,16 @@ def run_checks(d: Data) -> Checker:
         return c
     c.check(int(run_info["schema_version"][0]) == 2, "RunInfo.schema_version == 2")
     c.check(int(run_info["n_events_processed"][0]) == n_events, "RunInfo.n_events_processed equals the number of entries")
-    c.check(len(str(run_info["geometry_fingerprint"][0])) == 32, "RunInfo.geometry_fingerprint is an MD5 hex digest")
+    # Only the format: 32 lower-case hexadecimal digits, as TMD5 writes them
+    # (issue #160: the length alone passed 32 copies of "Z"). A well-formed
+    # fingerprint does not authenticate the geometry; compare it with the
+    # fingerprint of a reference file for that (util/compare_outputs.py).
+    c.check(bool(MD5_HEX.fullmatch(str(run_info["geometry_fingerprint"][0]))),
+            "RunInfo.geometry_fingerprint has the format of an MD5 digest (32 hex digits)")
     if "geometry_fingerprint_version" in run_info:   # files from before issue #171 do not have it
-        c.check(int(run_info["geometry_fingerprint_version"][0]) == 2 and len(str(run_info["geometry_fingerprint_v1"][0])) == 32,
-                "RunInfo.geometry_fingerprint_version is 2 and geometry_fingerprint_v1 an MD5 hex digest")
+        c.check(int(run_info["geometry_fingerprint_version"][0]) == 2
+                and bool(MD5_HEX.fullmatch(str(run_info["geometry_fingerprint_v1"][0]))),
+                "RunInfo.geometry_fingerprint_version is 2 and geometry_fingerprint_v1 has the format of an MD5 digest")
     if str(run_info["cocoa_git_commit"][0]) == "unknown":
         print("  note: RunInfo.cocoa_git_commit is 'unknown' (built outside a git checkout)")
     variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
@@ -302,6 +340,16 @@ def run_checks(d: Data) -> Checker:
         if start in keys and end in keys and start != "particle_to_node_idx":
             c.check(np.array_equal(ak.to_numpy(ak.num(a[start], axis=1)), ak.to_numpy(ak.num(a[end], axis=1))),
                     f"{start} and {end} have equal lengths")
+
+    # Columns read below without a test (REQUIRED_COLUMNS, issue #160).
+    present = set(length) | set(d.companion_rows)
+    missing = [column for column, (tables, high_exempt) in REQUIRED_COLUMNS.items()
+               if all(t in present for t in tables) and not (high_exempt and d.tree == "High_Tree")
+               and column not in keys]
+    c.check(not missing, f"required columns present (missing: {', '.join(missing)})")
+    if missing:
+        print("  remaining checks skipped: they read the missing columns")
+        return c
 
     # ---- Links ------------------------------------------------------------------
     print("Links")

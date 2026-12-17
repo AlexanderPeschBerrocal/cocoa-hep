@@ -77,13 +77,21 @@ with recording disabled. Valid but inconsistent links must be reported with
 event and row (issues #170, #172): a material that is not the volume's, a
 conversion in a non-tracker volume, a flipped `particle_end_in_tracker`, a
 nuclear subtype 14, an incoming track ID of -1 and a primary's vertex with
-another track's ID.
+another track's ID. A geometry fingerprint (or its version-1 value) of 32
+non-hex characters must fail, and a file without a column the checks read
+(`particle_e`, `particle_pt`, `particle_calo_e`, ...) must get a failure naming
+it instead of an awkward `FieldNotFoundError`; `REQUIRED_COLUMNS` must cover
+every column the validator reads without testing for it (issue #160).
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
 different host. Against a synthetic schema-1 reference it must report each
 negative or out-of-range link of the schema-1 mapping as a named failure
 without raising, and accept a valid secondary-photon leg (issue #184).
+It must report an endpoint changed while only the other one is ignored (either
+side), an endpoint stored as float32, a changed edge attribute, a differing
+second `RunInfo` row and unequal `RunInfo` row counts, and accept reordered
+edges (also with an attribute) and both endpoints ignored (issue #159).
 
 The transport-limit suite (about 3 minutes) follows a 2 MeV electron produced
 at the origin without longitudinal momentum, which circles in the vacuum of the

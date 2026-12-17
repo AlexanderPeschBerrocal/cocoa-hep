@@ -12,11 +12,19 @@ Then:
   and the validator batch #176-#178, #186-#189, #196 (each with a valid
   control that must not fail), and valid but inconsistent material/volume
   links, process codes and incoming track IDs (#170, #172); the #15
-  exemption applies only to high-granularity files;
+  exemption applies only to high-granularity files; a geometry fingerprint
+  that is not 32 hex digits is a failure, and a file without a column the
+  checks read (particle_e, particle_pt, particle_calo_e, ...) gets a named
+  failure instead of an awkward FieldNotFoundError (#160);
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
   but not for a new branch or different provenance;
+- #159: the comparator reports an endpoint changed while only the other one
+  is --ignore'd (either side), an endpoint stored as float32, a changed edge
+  attribute, a second RunInfo row that differs and unequal RunInfo row
+  counts; it accepts reordered edges (with an attribute) and both endpoints
+  ignored;
 - against a synthetic schema-1 reference, the comparator reports a named
   failure, without raising, for each out-of-range or negative link of the
   schema-1 mapping, and accepts a valid secondary-photon leg (#184).
@@ -365,6 +373,32 @@ def main():
     assert set(validate.run_checks(broken).failures) - set(baseline.failures), "validator missed: Volumes.material_idx out of range"
     print("PASS validator detects Volumes.material_idx out of range", flush=True)
 
+    # Issue #160: fingerprint format and missing columns.
+    for field in ("geometry_fingerprint", "geometry_fingerprint_v1"):
+        broken = copy.copy(data)
+        broken.run_info = dict(data.run_info, **{field: np.array(["Z" * 32], dtype=object)})
+        assert set(validate.run_checks(broken).failures) - set(baseline.failures), f"validator accepts {field} 'Z' * 32"
+        print(f"PASS validator rejects {field} of 32 'Z' (#160)", flush=True)
+    for column in ("particle_e", "particle_pt", "particle_calo_e", "conv_vtx_in_e", "node_pt", "cell_layer",
+                   "track_parent_idx", "supercluster_conv_track"):
+        broken = copy.copy(data)
+        broken.a = ak.without_field(a, column)
+        broken.keys = [k for k in data.keys if k != column]
+        try:
+            failures = set(validate.run_checks(broken).failures) - set(baseline.failures)
+        except Exception as error:
+            raise AssertionError(f"validator raised without {column}: {type(error).__name__}: {error}") from error
+        assert any("required columns present" in f and column in f for f in failures), (column, failures)
+        print(f"PASS validator names the missing column {column} (#160)", flush=True)
+    # Every column the validator reads without testing for it is in REQUIRED_COLUMNS.
+    import re
+    source = (cocoa / "util/validate_output.py").read_text()
+    unguarded = set(re.findall(r'\ba\["(\w+)"\]', source)) - set(re.findall(r'"(\w+)" (?:not )?in keys', source))
+    # gen_* and high_cell_to_low_cell_edge are tested for as a group or pair.
+    unguarded = {k for k in unguarded if not k.startswith("gen_") and k != "high_cell_to_low_cell_edge"}
+    assert unguarded <= set(validate.REQUIRED_COLUMNS), sorted(unguarded - set(validate.REQUIRED_COLUMNS))
+    print(f"PASS validator REQUIRED_COLUMNS covers its {len(unguarded)} untested column reads (#160)", flush=True)
+
     # --- Comparator ------------------------------------------------------------
     reference = compare.load(str(sample), "Out_Tree")
     assert compare.compare(reference, compare.load(str(sample), "Out_Tree"), set()) == [], "file differs from itself"
@@ -402,6 +436,50 @@ def main():
         failures = compare.compare(reference, candidate(arrays_change, run_level_change), set())
         assert bool(failures) == expect_difference, f"comparator {'missed' if expect_difference else 'falsely reported'}: {name} ({failures})"
         print(f"PASS comparator {'detects' if expect_difference else 'accepts'} {name}", flush=True)
+
+    # Issue #159: endpoints, edge types and attributes, RunInfo rows.
+    def shifted(branch):
+        # Same type as stored, so that only the values differ.
+        return lambda d: ak.with_field(d, ak.values_astype(d[branch] + 999, compare.leaf_dtype(d[branch])), branch)
+
+    def reordered(d, fields=("node_edge_start", "node_edge_end")):
+        for f in fields:
+            d = ak.with_field(d, d[f][:, ::-1], f)
+        return d
+
+    def weighted(d, offset=0.0):
+        return ak.with_field(d, ak.values_astype(d["node_edge_start"], np.float32) * 0.5 + offset, "node_edge_weight")
+
+    def two_rows(r, second_config=None):
+        for k, v in list(r["RunInfo"].items()):
+            r["RunInfo"][k] = np.repeat(v, 2)
+        if second_config is not None:
+            r["RunInfo"]["config_json"][1] = second_config
+
+    weighted_reference = compare.load(str(sample), "Out_Tree")
+    weighted_reference.arrays = weighted(weighted_reference.arrays)
+    two_row_reference = compare.load(str(sample), "Out_Tree")
+    two_rows(two_row_reference.run_level)
+    edge_cases = {
+        "end changed, start ignored": (reference, shifted("node_edge_end"), None, {"node_edge_start"}, True),
+        "start changed, end ignored": (reference, shifted("node_edge_start"), None, {"node_edge_end"}, True),
+        "end changed, both endpoints ignored": (reference, shifted("node_edge_end"), None,
+                                                {"node_edge_start", "node_edge_end"}, False),
+        "node_edge_start as float32": (reference, lambda d: ak.with_field(
+            d, ak.values_astype(d["node_edge_start"], np.float32), "node_edge_start"), None, set(), True),
+        "edges reordered": (reference, reordered, None, set(), False),
+        "edges with attribute reordered": (weighted_reference, lambda d: reordered(
+            weighted(d), ("node_edge_start", "node_edge_end", "node_edge_weight")), None, set(), False),
+        "edge attribute changed": (weighted_reference, lambda d: weighted(d, 1.0), None, set(), True),
+        "two equal RunInfo rows": (two_row_reference, None, two_rows, set(), False),
+        "second RunInfo config_json differs": (two_row_reference, None, lambda r: two_rows(r, "{}"), set(), True),
+        "RunInfo rows 2 vs 1": (two_row_reference, None, None, set(), True),
+    }
+    for name, (ref, arrays_change, run_level_change, ignore, expect_difference) in edge_cases.items():
+        failures = compare.compare(ref, candidate(arrays_change, run_level_change), ignore)
+        assert bool(failures) == expect_difference, \
+            f"comparator {'missed' if expect_difference else 'falsely reported'}: {name} ({failures})"
+        print(f"PASS comparator {'detects' if expect_difference else 'accepts'} {name} (#159)", flush=True)
 
     # --- Schema-1 mapping with invalid links (#184) -------------------------------
     # One event: primary photon 0 converted; its two legs are conv_el rows 0 and

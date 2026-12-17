@@ -599,11 +599,24 @@ Mapping of the former photon branches:
     it points at), graph edges,
     `particle_to_node_idx` (graph nodes: cells, then tracks), jet constituents,
     supercluster members, and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
+    both columns of every edge pair (and `particle_to_node_idx`/`_weight`)
+    are present or both absent; `node_idx` is the row number; `cell_layer` is
+    below the configured number of layers (sublayers in `High_Tree`, read from
+    `RunInfo.config_json`);
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
+  - whether a truth graph is expected follows from the run (`config_json`,
+    and the last `/generator/select` in `macro_applied`): without
+    `Save_truth_particle_graph` all `node_*` are empty and every
+    `particle_truth_node_idx` is -1; with it and HepMC or Pythia input every
+    particle has a node, also in an event whose graph is missing; particle-gun
+    runs are exempt;
   - physics consistency of the truth record, e.g. leg energies sum to the
-    photon energy, the conversion point of a primary photon equals its
-    `particle_end_*`, calorimeter-face points lie on the tracker-region
-    boundary and within the calorimeter acceptance, finite kinematics.
+    photon energy, the legs of a conversion are e⁺e⁻ or (triplet) e⁺e⁻e⁻, the
+    conversion point of a primary photon equals its `particle_end_*`, an
+    unscattered photon reaches the calorimeter with its production energy,
+    calorimeter-face points lie on the finite tracker-region cylinder (barrel
+    with |z| ≤ z_max, or endcap with r ≤ r_max) and within the calorimeter
+    acceptance, finite kinematics with `particle_pt` ≥ 0.
   
   Checks that fail because of a defect with an open issue (`KNOWN_DEFECTS`) are
   reported as `KNOWN (#issue)` and do not change the exit status unless

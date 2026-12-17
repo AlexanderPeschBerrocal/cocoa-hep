@@ -145,6 +145,43 @@ def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
     return bool(flat_ok) and integral
 
 
+def run_configuration(run_info: dict) -> dict | None:
+    """The run's configuration from RunInfo.config_json (// comment lines allowed), or None."""
+    import re
+    try:
+        return json.loads(re.sub(r"^\s*//.*$", "", str(run_info["config_json"][0]), flags=re.M))
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
+def generator(run_info: dict) -> str | None:
+    """The generator of the run: the last /generator/select in RunInfo.macro_applied
+    (COCOA's default is particleGun). None if a nested macro could have changed it."""
+    if "macro_applied" not in run_info:
+        return None
+    selected = "particleGun"
+    for line in str(run_info["macro_applied"][0]).splitlines():
+        words = line.split()
+        if words and words[0] in ("/control/execute", "/control/loop", "/control/foreach"):
+            return None
+        if len(words) >= 2 and words[0] == "/generator/select":
+            selected = words[1]
+    return selected
+
+
+def layer_count(config: dict | None, tree: str) -> int | None:
+    """Calorimeter layers addressed by cell_layer in this tree: ECAL plus HCAL layers
+    (Detector_granularity), or their sublayers in High_Tree (High_Granularity_detector)."""
+    try:
+        geometry = config["Geometry_definition"]
+        if tree == "High_Tree":
+            high = geometry["High_Granularity_detector"]
+            return sum(len(layer) for system in ("ECAL", "HCAL") for layer in high["Number_of_pixels_" + system])
+        return sum(len(geometry["Detector_granularity"]["Number_of_pixels_" + system]) for system in ("ECAL", "HCAL"))
+    except (TypeError, KeyError):
+        return None
+
+
 def run_checks(d: Data) -> Checker:
     c = Checker(high_granularity=d.tree in ("Low_Tree", "High_Tree"))
     a, keys = d.a, d.keys
@@ -233,7 +270,7 @@ def run_checks(d: Data) -> Checker:
     if "supercluster" in length and "supercluster_topos" in keys:
         c.check(np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"])),
                 "supercluster_topos has one row per supercluster")
-    if "particle_to_node_idx" in keys and "particle" in length:
+    if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "particle" in length:
         c.check(np.array_equal(ak.to_numpy(ak.num(a["particle_to_node_idx"], axis=1)), ak.to_numpy(length["particle"])),
                 "particle_to_node_idx has one row per particle")
         c.check(bool(ak.all(ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2))),
@@ -245,8 +282,12 @@ def run_checks(d: Data) -> Checker:
                     f"{branch} has one row per {constituents}_* row")
     for start, end in (("node_edge_start", "node_edge_end"), ("cell_to_cell_edge_start", "cell_to_cell_edge_end"),
                        ("track_to_cell_edge_start", "track_to_cell_edge_end"),
-                       ("low_cell_to_high_cell_edge", "high_cell_to_low_cell_edge")):
-        if start in keys and end in keys:
+                       ("low_cell_to_high_cell_edge", "high_cell_to_low_cell_edge"),
+                       ("particle_to_node_idx", "particle_to_node_weight")):
+        # Either both columns of a pair or neither: one alone cannot be used (#186).
+        if start in keys or end in keys:
+            c.check(start in keys and end in keys, f"{start} and {end} both present (or both absent)")
+        if start in keys and end in keys and start != "particle_to_node_idx":
             c.check(np.array_equal(ak.to_numpy(ak.num(a[start], axis=1)), ak.to_numpy(ak.num(a[end], axis=1))),
                     f"{start} and {end} have equal lengths")
 
@@ -276,10 +317,24 @@ def run_checks(d: Data) -> Checker:
                     "node_final_state_idx and particle_truth_node_idx are inverse (both directions)")
             pdg_match = a["node_pdg_id"][linked] == a["particle_pdgid"][fs[linked]]
             c.check(bool(ak.all(pdg_match)), "linked node and particle have the same PDG ID")
-            # With a truth graph, every particle passed to Geant4 is a node (#57);
-            # events without nodes (no graph, particle gun) are exempt.
-            with_graph = ak.num(a["node_pdg_id"]) > 0
-            c.check(bool(ak.all(tn[with_graph] >= 0)), "every particle has a truth-graph node (events with a graph)")
+            # Whether a graph is expected follows from the run, not from the nodes
+            # present (#196): with Save_truth_particle_graph and a HepMC/Pythia
+            # generator every particle passed to Geant4 is a node (#57), also in
+            # an event whose graph was lost; without it there are no nodes and
+            # no links. Particle-gun runs are exempt.
+            config = run_configuration(run_info)
+            source = generator(run_info)
+            if config is None or source is None:
+                print("  note: graph completeness not checked (configuration or generator undetermined)")
+            elif not config.get("Save_truth_particle_graph", False):
+                no_graph = all(int(ak.sum(ak.num(a[k], axis=1))) == 0 for k in keys if k.startswith("node_"))
+                c.check(no_graph and bool(ak.all(tn == -1)),
+                        "no truth graph without Save_truth_particle_graph (node_* empty, particle_truth_node_idx -1)")
+            elif source in ("hepmcAscii", "pythia8"):
+                c.check(bool(ak.all(tn >= 0)), f"every particle has a truth-graph node (Save_truth_particle_graph, {source})")
+        if "node_idx" in keys:
+            # node_idx is the row number (#188).
+            c.check(bool(ak.all(a["node_idx"] == ak.local_index(a["node_idx"], axis=1))), "node_idx equals the node_* row")
         for side in ("node_edge_start", "node_edge_end"):
             c.check(valid_index(a[side], length["node"], 0), f"{side} -> node_*")
         edges = list(zip(ak.to_list(a["node_edge_start"]), ak.to_list(a["node_edge_end"])))
@@ -319,7 +374,12 @@ def run_checks(d: Data) -> Checker:
         if "conv_el" in length or "conv_el" in d.companion_rows:
             c.check(valid_index(a["cell_conv_el_idx"], rows("conv_el")), "cell_conv_el_idx -> conv_el_*")
         c.check(valid_index(a["cell_parent_list"], n_particle, 0), "cell_parent_list -> particle_*")
-        c.check(valid_index(a["cell_layer"], 64, 0), "cell_layer >= 0")
+        # Bounded by the configured layers (sublayers in High_Tree), #189.
+        n_layers = layer_count(run_configuration(run_info), d.tree)
+        if n_layers is None:
+            print("  note: calorimeter layer count undetermined; cell_layer only checked against 64")
+        c.check(valid_index(a["cell_layer"], n_layers or 64, 0),
+                f"cell_layer in [0, {n_layers or 64})" + ("" if n_layers else " (layer count undetermined)"))
         if "topo" in length and d.tree != "High_Tree":
             # cell_topo_idx is the 1-based topo-cluster label (topo row + 1).
             c.check(valid_index(a["cell_topo_idx"], n_topo + 1, 1), "topo_* has one row per cell_topo_idx label")
@@ -327,7 +387,7 @@ def run_checks(d: Data) -> Checker:
             c.check(valid_index(a["cell_pflow_object_idx"], length["pflow"]), "cell_pflow_object_idx -> pflow_*")
         for start, end, first, second in (("cell_to_cell_edge_start", "cell_to_cell_edge_end", n_cell, n_cell),
                                           ("track_to_cell_edge_start", "track_to_cell_edge_end", n_graph_tracks, n_cell)):
-            if start in keys:
+            if start in keys and end in keys:
                 c.check(valid_index(a[start], first, 0) and valid_index(a[end], second, 0), f"{start}/{end} in range")
         if "low_cell_to_high_cell_edge" in keys:
             c.check(valid_index(a["low_cell_to_high_cell_edge"], n_cell, 0), "low_cell_to_high_cell_edge -> cell_* of Low_Tree")
@@ -353,7 +413,7 @@ def run_checks(d: Data) -> Checker:
                     "particle_track_idx and track_parent_idx are inverse (both directions)")
         if "pflow" in length and "track_pflow_object_idx" in keys:
             c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
-    if "particle_to_node_idx" in keys and "cell" in length:
+    if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "cell" in length:
         # Graph nodes are the cells followed by the tracks.
         c.check(valid_index(a["particle_to_node_idx"], n_cell + n_graph_tracks, 0), "particle_to_node_idx -> graph nodes (cells, then tracks)")
         weights = a["particle_to_node_weight"]
@@ -381,6 +441,7 @@ def run_checks(d: Data) -> Checker:
                 "0 <= gen_e_dropped <= gen_e_final")
     for column in ("particle_pt", "particle_phi", "particle_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
+    c.check(bool(ak.all(a["particle_pt"] >= 0)), "particle_pt >= 0")
     c.check(bool(ak.all(abs(a["particle_phi"]) <= np.pi + 1e-6)), "particle_phi in [-pi, pi]")
     # Pseudorapidity is undefined only along the beam axis (pT = 0).
     c.check(bool(ak.all(np.isfinite(a["particle_eta"]) | (a["particle_pt"] == 0))), "particle_eta finite (except along the beam axis)")
@@ -390,7 +451,8 @@ def run_checks(d: Data) -> Checker:
         c.check(bool(ak.all(np.isfinite(a["node_eta"]) | ((a["node_pt"] == 0) & np.isnan(a["node_eta"])))),
                 "node_eta finite (NaN along the beam axis)")
         c.check(bool(ak.all(np.isfinite(a["node_m"]))), "node_m finite")
-    for column in ("conv_el_px", "conv_el_py", "conv_el_pz", "conv_el_e", "nucl_dau_e"):
+    for column in ("conv_el_px", "conv_el_py", "conv_el_pz", "conv_el_e",
+                   "nucl_dau_px", "nucl_dau_py", "nucl_dau_pz", "nucl_dau_e"):
         c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")
     for vtx in ("conv_vtx", "nucl_vtx"):
         r = np.hypot(a[f"{vtx}_x"], a[f"{vtx}_y"])
@@ -409,10 +471,18 @@ def run_checks(d: Data) -> Checker:
         # because the target electron was at rest.
         electron_mass = 0.51099895  # MeV
         rel_max, n_triplet, too_few = 0.0, 0, 0
-        for vtx_idx, e, e_in in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"]):
-            vtx_idx, e, e_in = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in)
+        bad_charges = Counter()
+        for vtx_idx, e, e_in, q in zip(a["conv_el_vtx_idx"], a["conv_el_e"], a["conv_vtx_in_e"], a["conv_el_q"]):
+            vtx_idx, e, e_in, q = ak.to_numpy(vtx_idx), ak.to_numpy(e), ak.to_numpy(e_in), ak.to_numpy(q)
             if not len(e_in):
                 continue
+            # Charge composition per vertex (#178): a pair is e+ e-, a triplet
+            # (γ e⁻ → e⁺ e⁻ e⁻) e+ e- e-; any other multiplicity is reported.
+            n_plus = np.bincount(vtx_idx, weights=q > 0, minlength=len(e_in)).astype(int)
+            n_minus = np.bincount(vtx_idx, weights=q < 0, minlength=len(e_in)).astype(int)
+            for plus, minus in zip(n_plus, n_minus):
+                if (plus, minus) not in ((1, 1), (1, 2)):
+                    bad_charges[f"{plus} e+ {minus} e-"] += 1
             n_legs = np.bincount(vtx_idx, minlength=len(e_in))
             legs_e = np.bincount(vtx_idx, weights=e, minlength=len(e_in))
             too_few += int(np.sum(n_legs < 2))
@@ -420,6 +490,8 @@ def run_checks(d: Data) -> Checker:
             rel_max = max(rel_max, float(np.max(abs(legs_e - expected) / e_in)))
             n_triplet += int(np.sum(n_legs > 2))
         c.check(too_few == 0, f"every conversion vertex has at least two legs ({too_few} with fewer)")
+        c.check(not bad_charges, "conversion legs are e+ e- (pair) or e+ e- e- (triplet) per vertex"
+                                 + (f" (found {dict(bad_charges)})" if bad_charges else ""))
         c.check(rel_max < 1e-3, f"leg energies sum to the photon energy (+ m_e per extra leg; {n_triplet} vertices with extra legs; "
                                 f"max rel. diff {rel_max:.2e})")
 
@@ -437,11 +509,24 @@ def run_checks(d: Data) -> Checker:
             "every primary photon converting in the tracker has one conv_vtx row (per event)")
     photon = a["particle_pdgid"] == 22
     c.check(bool(ak.all(a["particle_end_e"][photon] <= a["particle_e"][photon] * (1 + 1e-6))), "photon energy at its end <= production energy")
-    # particle_n_scatters_tracker counts scatters inside the tracker only. A photon that
-    # leaves the tracker can still Compton-scatter in the calorimeter before it ends.
-    straight = photon & (a["particle_n_scatters_tracker"] == 0) & (a["particle_end_in_tracker"] == 1)
-    c.check(bool(ak.all(abs(a["particle_end_e"][straight] - a["particle_e"][straight]) <= 1e-3 * a["particle_e"][straight])),
-            "photons ending in the tracker without scatters keep their energy")
+    # particle_n_scatters_tracker counts scatters up to the photon's first exit
+    # from the tracker region (#94). Compare energies only over that stretch
+    # (#176): an unscattered photon reaches the calorimeter with its production
+    # energy; its final energy is compared only if it never reached the
+    # calorimeter (it may come back and lose energy after that). Files without
+    # particle_calo_* (before #118) cannot tell, so all photons ending in the
+    # tracker are compared there.
+    unscattered = photon & (a["particle_n_scatters_tracker"] == 0)
+    e0 = a["particle_e"]
+    if "particle_calo_reached" in keys:
+        entered = unscattered & (a["particle_calo_reached"] == 1)
+        c.check(bool(ak.all(abs(a["particle_calo_e"][entered] - e0[entered]) <= 1e-3 * e0[entered])),
+                "photons reaching the calorimeter without scatters arrive with their production energy")
+        stayed = unscattered & (a["particle_calo_reached"] == 0) & (a["particle_end_in_tracker"] == 1)
+    else:
+        stayed = unscattered & (a["particle_end_in_tracker"] == 1)
+    c.check(bool(ak.all(abs(a["particle_end_e"][stayed] - e0[stayed]) <= 1e-3 * e0[stayed])),
+            "photons ending in the tracker without scatters (and without reaching the calorimeter) keep their energy")
     for column in ("particle_x0_tracker", "particle_lambda_tracker", "particle_n_scatters_tracker"):
         c.check(bool(ak.all(a[column] >= 0)), f"{column} >= 0")
 
@@ -450,8 +535,13 @@ def run_checks(d: Data) -> Checker:
         reached = a[f"{out}_calo_reached"] == 1
         c.check(bool(ak.all((a[f"{out}_calo_reached"] == 0) | reached)), f"{out}_calo_reached is 0 or 1")
         r = np.hypot(a[f"{out}_calo_x"][reached], a[f"{out}_calo_y"][reached])
-        on_boundary = (abs(r - r_max) < 1e-2) | (abs(abs(a[f"{out}_calo_z"][reached]) - z_max) < 1e-2)
-        c.check(bool(ak.all(on_boundary)), f"{out}_calo_* lies on the tracker-region boundary")
+        abs_z = abs(a[f"{out}_calo_z"][reached])
+        # On the finite cylinder (#177): the barrel surface within |z| <= z_max,
+        # or an endcap disk within r <= r_max.
+        tol = 1e-2
+        barrel = (abs(r - r_max) < tol) & (abs_z <= z_max + tol)
+        endcap = (abs(abs_z - z_max) < tol) & (r <= r_max + tol)
+        c.check(bool(ak.all(barrel | endcap)), f"{out}_calo_* lies on the tracker-region boundary")
         not_reached = all(bool(ak.all(np.isnan(a[f"{out}_calo_{q}"][~reached]))) for q in ("e", "x", "y", "z"))
         c.check(not_reached, f"{out}_calo_e/x/y/z are NaN when not reached")
         c.check(bool(ak.all(a[f"{out}_calo_e"][reached] <= a[f"{out}_e"][reached] * (1 + 1e-6))), f"{out}_calo_e <= production energy")

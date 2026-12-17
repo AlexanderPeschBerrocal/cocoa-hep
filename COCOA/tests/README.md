@@ -56,8 +56,16 @@ conversions, nuclear interactions, truth-graph edges). It requires
 `util/validate_output.py` to pass on it (the sample includes conversion-leg
 tracks) and to report each deliberate corruption, applied in memory
 (out-of-range indices, dropped rows, NaN or out-of-range values, a wrong seed,
-a wrong leg PDG ID, `Volumes.material_idx`, and particles that claim another
-particle's track, issue #185).
+a wrong leg PDG ID, `Volumes.material_idx`, particles that claim another
+particle's track, issue #185, and the cases of issues #176-#178, #186-#189 and
+#196: negative pT, NaN daughter momenta, wrong `node_idx`, an out-of-range
+`cell_layer`, one endpoint of an edge pair missing, two positrons at one
+vertex, calorimeter entries off the finite cylinder, an unscattered photon
+losing energy before the calorimeter, a lost event graph, and a graph although
+recording was disabled). Valid variations must pass: a triplet conversion, the
+last layer, the barrel/endcap corner, a photon that returns from the
+calorimeter and is absorbed in the tracker, an absent edge pair, and no graph
+with recording disabled.
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a

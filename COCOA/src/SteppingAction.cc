@@ -40,7 +40,9 @@
 #include "G4RunManager.hh"
 // #include "DataStorage.hh"
 #include "SteppingAction.hh"
+#include "CaloBinning.hh"
 #include "VolumeRoles.hh"
+#include <tuple>
 #include "Truth_record_data.hh"
 #include "DetectorConstruction.hh"
 #include "DetectorGeometryDefinitions.hh"
@@ -151,11 +153,15 @@ int *SteppingAction::CellIndex(const char* cellName, double XPos, double YPos, d
 
 	double EtaPos = -1 * log(tan(0.5 * acos(ZPos / pow(r_sqr + pow(ZPos, 2), 0.5))));
 
-	if (abs(EtaPos) <= config_json_var.max_eta_endcap)
-	{
-		Phi_Bin = (int)floor(PhiPos / geometry.layer_dphi_flatten.at(R_Bin));
-		Eta_Bin = (int)floor((config_json_var.max_eta_endcap + EtaPos) / (geometry.layer_deta_flatten.at(R_Bin)));
-	}
+	// The step starts in a calorimeter cell, i.e. inside the acceptance. A
+	// pre-step point on the outer edge of the endcap was rounded to
+	// |eta| = 3 + 3e-15, outside every bin, and at eta = +3 or phi = 2 pi
+	// floor() gave the index one past the last bin: the whole deposit of the
+	// step was dropped (issue #103). CaloEtaPhiBin assigns such points to the
+	// last bin; inside the acceptance the binning is unchanged.
+	std::tie(Eta_Bin, Phi_Bin) = CaloEtaPhiBin(EtaPos, PhiPos, geometry.number_of_pixels_flatten.at(R_Bin),
+	                                           geometry.layer_deta_flatten.at(R_Bin),
+	                                           geometry.layer_dphi_flatten.at(R_Bin), config_json_var.max_eta_endcap);
 
 	ZXYBin[0] = R_Bin;
 	ZXYBin[1] = Eta_Bin;
@@ -372,10 +378,12 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		}
 		
 		
+		bool stored = false;
 		if ((*Bin >= 0 && *Bin < geometry.kNLayers))
 		{
 			if ((*(Bin + 1) >= 0 && *(Bin + 1) < geometry.number_of_pixels_flatten.at(*Bin)) && (*(Bin + 2) >= 0 && *(Bin + 2) < geometry.number_of_pixels_flatten.at(*Bin)))
 			{
+				stored = true;
 				Etot = Ech + Enu;
 				// runData->AddTotalEnergy(Ech, Enu);
 				Particle_dep_in_cell ptrc;
@@ -398,6 +406,13 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 			}
 			// runData->AddCaloCell(*Bin, *(Bin+1), *(Bin+2), Ech, Enu, ptrc);
 		} // if(*Bin >= 0 && *(Bin+1) >= 0 && *(Bin+2) >= 0 )
+		// A deposit in a calorimeter cell volume that maps to no cell is lost;
+		// counted in RunInfo so that such a loss is visible (issue #103).
+		if (in_calo_cell && !stored)
+		{
+			++limits.calo_deposits_outside_cells;
+			limits.calo_deposits_outside_cells_mev += (Ech + Enu) / samplingFraction;
+		}
 	}	  // if(foundTraj && edep > 0.)
 	G4ParticleDefinition *particleType = aTrack->GetDefinition();
 	if ((particleType == G4MuonPlus::MuonPlusDefinition()) || (particleType == G4MuonMinus::MuonMinusDefinition()))

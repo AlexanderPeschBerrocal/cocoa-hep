@@ -1,4 +1,5 @@
 #include "Tracking_func.hh"
+#include <cmath>
 
 Tracking::Tracking(std::vector<FullTrajectoryInfo> FSPs, bool Smearing, std::vector<Track_struct> &Tracks_list, Geometry_definition Geometry)
 {
@@ -81,6 +82,13 @@ void Tracking::Trajectory_finder(FullTrajectoryInfo FSP, int nParticle, std::vec
 
             if (smearing)
                 track.smearing();
+            // The helix below follows the measured track: its charge is the sign
+            // of the (smeared) q/p. With the truth charge, a smearing that flipped
+            // the sign of q/p gave a negative momentum magnitude, pT and energy
+            // inputs (issue #101). track.charge keeps the truth charge. A smeared
+            // q/p of exactly 0 would need the Gaussian draw to cancel q/p to the
+            // last bit; near 0 the track is a stiff, almost straight helix.
+            charge = std::copysign(std::abs(charge), track.q_p);
             track.p_perigee = charge * (1 / track.q_p);
             track.pt_perigee = track.p_perigee * sin(track.theta);
             track.px_perigee = track.p_perigee * sin(track.theta) * cos(track.phiHelix);

@@ -69,7 +69,9 @@ error, so a typo cannot silently give the nominal geometry.
     "components": { "cooling_pipes": false },
 
     // Multiply the density of components; "all" applies to every component
-    // that has no own entry.
+    // that has no own entry. A scaled material is named after its base and
+    // factor (G4_C_x1p1000); scales that round alike get a longer name or a
+    // numbered suffix, never another scale's density.
     "density_scale": { "all": 1.0, "cable_bundle": 1.5 },
 
     // Replace the material of a component by a Geant4 NIST material
@@ -119,7 +121,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `pixel_support_tube_rails` | iron guide rails inside the tube | yes |
 | `barrel_carbon_supports` | carbon support cylinder of each barrel layer | yes |
 | `cooling_pipes` | aluminium cooling pipes (8 per barrel layer) | yes |
-| `coolant` | water inside the cooling pipes | yes |
+| `coolant` | water inside the cooling pipes (switched off, the bore holds the surrounding medium) | yes |
 | `electronics_boards` | polyethylene front-end boards at the barrel ends | yes |
 | `electronics_copper` | copper layer of the front-end boards | yes |
 | `endcap_backing` | carbon backing disks of the endcap layers | yes |

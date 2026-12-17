@@ -260,10 +260,14 @@ void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::v
 		}
 
 		// Beams are the roots of the graph, also when the beam spot gives them
-		// a production vertex.
+		// a production vertex. The traversal stops there: generator history
+		// upstream of a beam (e.g. status-2 records attached to its production
+		// vertex) is not part of the graph, and a beam gets no incoming edge
+		// (issue #197).
 		if (is_beam(*parent))
 		{
 			add_to_vector(*parent, add_to);
+			continue;
 		}
 
 		if (((*parent)->end_vertex()) && ((*parent)->production_vertex()))
@@ -398,6 +402,9 @@ void TruthRecordGraph::fill_truth_graph()
 
 		for (auto d_i : direct_daughters)
 		{
+			// A beam is a root (#197): never the end of an edge.
+			if (is_beam(m_interesting_particles.at(d_i)))
+				continue;
 			edge_start.push_back(part_i);
 			edge_end.push_back(d_i);
 		}

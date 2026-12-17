@@ -235,8 +235,10 @@ direction. A fixed ray must keep its X0 and lambda per layer with
 The truth-graph suite (about 2 minutes) writes p p -> pi+ pi0 K0S with
 pi0 -> gamma gamma and a displaced K0S -> pi+ pi- twice: with the beams as
 incoming particles without a production vertex, and with the beams leaving a
-vertex at a smeared collision point, as Pythia writes them with beam spot. Both
-must give the same graph (beams as roots, 9 nodes, 10 edges), with a node for
+vertex at a smeared collision point, as Pythia writes them with beam spot, and
+a third time with two status-2 protons entering that beam vertex (generator
+history upstream of the beams). All three must give the same graph (beams as
+roots, 9 nodes, 10 edges, no edge ending at a beam; issue #197), with a node for
 every `particle_*` row and NaN `node_eta` for the beams. A photon without
 parents must be a node without edges. With `Save_truth_particle_graph` false
 the `node_*` branches must be empty, `particle_truth_node_idx` -1 and the

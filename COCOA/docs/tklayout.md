@@ -14,7 +14,7 @@ it separately. The helpers in `util/tklayout/` only run it and read its output.
 
 ## Build
 
-On EL9 with `/cvmfs/sft.cern.ch` (tested on lx3bgpu2 with tkLayout `551e6d1c`
+On EL9 with `/cvmfs/sft.cern.ch` (tested with tkLayout `551e6d1c`
 of 2026-12-15):
 
 ```bash
@@ -52,9 +52,9 @@ Two gotchas:
 ## Run
 
 ```bash
-export TKLAYOUT_WORK=/user/$USER/tklayout/work      # local disk, optional
+export TKLAYOUT_WORK=/path/to/local/disk/tklayout-work   # optional
 COCOA/util/tklayout/run_tklayout.sh ~/tkLayout/geometries/CMS_Phase2/OT800_IT711.cfg \
-    /net/data_cms3a-1/$USER/tklayout/runs -m -r -N 2000 --xml
+    /path/to/output/tklayout/runs -m -r -N 2000 --xml
 ```
 
 The script:
@@ -205,7 +205,7 @@ tkLayout / CMSSW (air excluded), averaged over η intervals 0.5 wide:
   beryllium). Inside COCOA's tracker region the CMSSW beam pipe has the same
   material (to 0.001 X0 up to |η| = 4).
 
-**Reproduce** (outputs of 2026-12-16 in `/net/data_cms3a-1/pesch/tklayout/`):
+**Reproduce** (reference outputs of 2026-12-16, not in the repository):
 
 ```bash
 # tkLayout profiles (about 4 min)
@@ -300,7 +300,7 @@ symbolic links therefore picks up an edited file only when every file on the
 include chain above it is also a real copy:
 
 ```bash
-L=/user/$USER/layouts; cp -rs ~/tkLayout/geometries/CMS_Phase2 $L/        # tree of links
+L=/path/to/layouts; cp -rs ~/tkLayout/geometries/CMS_Phase2 $L/        # tree of links
 cd $L/CMS_Phase2/OuterTracker/Tilted
 for f in TB2S_V616.cfg OT_V800.cfg; do cp --remove-destination "$(readlink -f $f)" $f; done
 sed -i 's/placeRadiusHint 860.*/placeRadiusHint 800/' TB2S_V616.cfg          # the change

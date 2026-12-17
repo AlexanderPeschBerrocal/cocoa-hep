@@ -104,10 +104,14 @@ layers, 30 endcap disks) of 4.25 mm G4_C in the exported GDML, with the same X0
 per layer as 350 µm of iron, recorded in `RunInfo`. `config_default.json` must
 keep the 350 µm iron backing and the ID-support iron. A geantino scan along the
 same 2000 rays through the carbon and the iron backing must give the same
-tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values, and a
-6 mm backing that pushes the detailed services into the cable bundle, must
-stop the run with status 1; without an inner detector `RunInfo` must record no
-backing.
+tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values
+(including an explicit `null`, issue #204, a thickness below 1 µm, issue #205,
+and a `null` inside an array), and a 6 mm backing that pushes the detailed
+services into the cable bundle, must stop the run with status 1. Each backing
+key alone must change only itself, 1 µm must build, and `RunInfo` must record a
+variation's material override and density scale. Without an inner detector and
+with an imported GDML tracker `RunInfo` must record no backing, also when an
+imported volume is named `Inner_trkPix_LV_iron` (issue #202).
 
 The primary-deposit suite (about 1 minute) simulates 20 muons of 20 GeV at
 |η| < 1 with sampling fractions 1. Each must deposit more than 1 GeV in cells

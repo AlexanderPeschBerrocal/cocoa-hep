@@ -1,5 +1,5 @@
 {
     "name": "B4_uniform_scale",
-    "description": "Uniform variation: every inner-detector material (silicon, iron backing and ID support, all detailed passive material) has 10 % more density, as in the conventional uniform material variations the paper compares against. The factor is a placeholder.",
+    "description": "Uniform variation: every inner-detector material actually built (silicon, the configured layer backing, e.g. 4.25 mm carbon in config_minbias, the ID support if Use_ID_support is set, all detailed passive material) has 10 % more density, as in the conventional uniform material variations the paper compares against. The factor is a placeholder.",
     "density_scale": { "all": 1.10 }
 }

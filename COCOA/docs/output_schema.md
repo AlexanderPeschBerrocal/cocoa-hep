@@ -306,7 +306,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `n_tracks_killed_time`, `killed_time_ekin_mev` | int64, float | The same for tracks killed outside the tracker region after `Calorimeter_time_cut_ns`. |
 | `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, float | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`). |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
-| `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 without an inner detector. |
+| `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 when COCOA builds no backing (no inner detector, or a tracker imported with `Tracker_gdml`, whatever the imported volumes are called, issue #202). |
 | `tracker_gdml_file`, `tracker_gdml_md5`, `tracker_gdml_volumes`, `tracker_gdml_name_prefix` | string | Tracker imported from a GDML file (`Geometry_definition.Tracker_gdml`, [gdml_tracker.md](gdml_tracker.md)): resolved path, MD5 of the file, the placed volumes (comma-separated) and the name prefix; empty with COCOA's own tracker. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
 | `geometry_variation_source` | string | Where the variation was read from: the file given by `--geometry-variation` or `Tracker_geometry_variation`, or `<config path> (Tracker_geometry_variation)` for an inline object; empty if none is given. |
@@ -367,12 +367,16 @@ branches record the removed fraction.
 "Geometry_definition": {
     "Use_ID_support": false,              // iron ID support between tracker and calorimeter
     "Layer_backing_material": "G4_C",     // NIST material behind every silicon layer and disk
-    "Layer_backing_thickness_mm": 4.25    // (0, 9]; with the detailed tracker at most ≈ 4.68
+    "Layer_backing_thickness_mm": 4.25    // [0.001, 9]; with the detailed tracker at most ≈ 4.68
 }
 ```
 
 Without the two backing keys every layer and disk has 350 µm of iron behind it
-(0.020 X0) and the geometry is unchanged. The paper-1 configuration
+(0.020 X0) and the geometry is unchanged. Each key falls back on its own, so
+omitting one keeps the other: `Layer_backing_material` alone keeps 350 µm,
+`Layer_backing_thickness_mm` alone keeps iron. An explicit `null` is an error,
+not a way to omit a key (issue #204). Below 1 µm the inner and outer surfaces of
+a backing are not distinct at Geant4 precision (issue #205). The paper-1 configuration
 (`config_minbias.json`, and `config_geantino_scan_minbias_geometry.json` for its
 material scan) uses no ID-support iron and 4.25 mm of carbon (`G4_C`, 2.0
 g/cm³), which has the same X0 per layer as 350 µm of iron (4.25/213.49 vs
@@ -469,8 +473,11 @@ Every key of the run configuration is checked against the keys COCOA reads
 (`ConfigSchema` in `src/Config_reader_func.cc`). An unknown key, for example a
 typo such as `pt_min` for `pt_min_gev`, stops the run with
 `COCOA: fatal error: configuration ...: unknown key 'Fiducial_cuts.pt_min' (did you mean 'pt_min_gev'?)`
-instead of silently falling back to the default. Invalid JSON is reported the
-same way. The tracker geometry variation is validated by its own reader.
+instead of silently falling back to the default. An explicit `null` anywhere in
+the configuration, also in arrays and nested objects, is rejected with its path
+(e.g. `'Geometry_definition.Layer_backing_material' is null; omit the key to use
+its default`), since the reader cannot tell it from an omitted key (issue
+#204). Invalid JSON is reported the same way. The tracker geometry variation is validated by its own reader.
 
 ## Geometry export
 

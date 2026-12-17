@@ -77,6 +77,7 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
     //* Inner created to have magnetic field only in the inner part of detector
 	G4Tubs *Inner= new G4Tubs("Inner_det", 0, r_inn, r_inn/tan(theta_min), 0, config_obj.max_phi);
 	GlobalLV = new G4LogicalVolume(Inner, defaultMaterial, "Inner_LV");
+	VolumeRoles::RegisterTrackerRegion(GlobalLV);
 	new G4PVPlacement(
 					0,                // no rotation
 					G4ThreeVector(0., 0., 0. ),
@@ -939,6 +940,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 
 	G4Cons *Cone_Trk_iron = new G4Cons("Cone_Gap", (length_cone_max)*tan(d_theta_next), length_cone_max*tan(d_theta),(length_cone_min)*tan(d_theta_next),length_cone_min*tan(d_theta), fabs((length_cone_max-length_cone_min)/2),  0, 2*M_PI);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Cone_Trk_iron, iron, "Inner_trkPix_LV_iron");
+	VolumeRoles::RegisterLayerBacking(Inner_trkPix_LV_iron);
 	new G4PVPlacement(
 					0,               //* rotation
 					G4ThreeVector(0, 0,  -1* direction*(length_cone_max+length_cone_min)/2), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
@@ -985,6 +987,7 @@ void InnerConstruction::PixelTrk_EndCap(long double r_inn_trkPix, long double r_
 	// nominal 350 um) and is backingThickness thick.
 	G4Tubs *Cone_Trk_iron = new G4Tubs("Cone_Gap", r_inn_trkPix, r_out_trkPix, backingThickness/2,  0, 2*M_PI);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Cone_Trk_iron, iron, "Inner_trkPix_LV_iron");
+	VolumeRoles::RegisterLayerBacking(Inner_trkPix_LV_iron);
 	auto* backingPV = new G4PVPlacement(
 					0,               //* rotation
 					G4ThreeVector(0, 0,  -1* direction*(Abs_Position+widthiron_add+backingExtra/2)), //* Placed the pixel in specific way, that its slices goes throught (0 ,0, 0)
@@ -1029,6 +1032,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 	);
 	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+backingThickness, l_Pix_iron,0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Inner_trkPix_iron, iron, "Inner_trkPix_LV_iron");
+	VolumeRoles::RegisterLayerBacking(Inner_trkPix_LV_iron);
 	new G4PVPlacement(
 					0,                // no rotation
 					G4ThreeVector(0., 0., 0. ),
@@ -1067,6 +1071,7 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 	);
 	G4Tubs *Inner_trkPix_iron = new G4Tubs("Inner_trkPix_iron", r_out_trkPix, r_out_trkPix+backingThickness, length_var,0,config_obj.max_phi);
 	G4LogicalVolume *Inner_trkPix_LV_iron = new G4LogicalVolume(Inner_trkPix_iron, iron, "Inner_trkPix_LV_iron");
+	VolumeRoles::RegisterLayerBacking(Inner_trkPix_LV_iron);
 	auto* backingPV = new G4PVPlacement(
 					0,                // no rotation
 					G4ThreeVector(0., 0., 0. ),

@@ -12,9 +12,15 @@ Checks (reduced calorimeter segmentation):
 - a geantino scan with the same rays through the paper geometry and through
   the same geometry with the nominal iron backing gives the same tracker X0
   per |eta| bin within 2 %;
-- invalid Layer_backing_* values stop the run with status 1, and so does a
-  backing too thick for the detailed tracker (moved volumes overlap);
-- without an inner detector RunInfo records no backing (empty, 0 mm).
+- invalid Layer_backing_* values stop the run with status 1: also an explicit
+  null (issue #204: it silently fell back to the old default, e.g. iron) and
+  a thickness below 1 um (issue #205: Geant4 aborted); so does a backing too
+  thick for the detailed tracker (moved volumes overlap);
+- each key alone overrides only itself, and the 1 um lower bound builds;
+- RunInfo reports the backing COCOA built, after a variation's material
+  override and density scale; without an inner detector, and with an imported
+  GDML tracker, none (empty, 0 mm), even if an imported volume is named like
+  the backing (issue #202).
 """
 
 import copy
@@ -156,6 +162,60 @@ def main():
         config = copy.deepcopy(paper_config)
         config["Geometry_definition"][key] = value
         run(name, config, photon, expected=1, message=key)
+    for name, key, value, message in (
+            ("null_material", "Layer_backing_material", None, "'Geometry_definition.Layer_backing_material' is null"),
+            ("null_thickness", "Layer_backing_thickness_mm", None, "'Geometry_definition.Layer_backing_thickness_mm' is null"),
+            ("bad_thickness_tiny", "Layer_backing_thickness_mm", 1e-15, "Layer_backing_thickness_mm must be a number in [0.001, 9]"),
+            ("bad_thickness_below_bound", "Layer_backing_thickness_mm", 0.0009, "Layer_backing_thickness_mm must be a number in [0.001, 9]")):
+        config = copy.deepcopy(paper_config)
+        config["Geometry_definition"][key] = value
+        run(name, config, photon, expected=1, message=message)
+    # Explicit null elsewhere is rejected the same way, with its path.
+    config = copy.deepcopy(paper_config)
+    config["Geometry_definition"]["Noise_in_ECAL"][1] = None
+    run("null_in_array", config, photon, expected=1, message="'Geometry_definition.Noise_in_ECAL[1]' is null")
+
+    # Each key alone changes only itself; the lower bound builds.
+    for name, change, material, thickness in (
+            ("only_material", {"Layer_backing_material": "G4_Al"}, "G4_Al", 4.25),
+            ("only_thickness", {"Layer_backing_thickness_mm": 2.0}, "G4_C", 2.0),
+            ("thickness_lower_bound", {"Layer_backing_thickness_mm": 0.001}, "G4_C", 0.001)):
+        config = copy.deepcopy(paper_config)
+        config["Geometry_definition"].update(change)
+        info, _, _ = run_info(run(name, config, photon))
+        assert info["layer_backing_material"] == material and np.isclose(info["layer_backing_thickness_mm"], thickness), \
+            (name, info["layer_backing_material"], info["layer_backing_thickness_mm"])
+        print(f"PASS {name}: RunInfo {material}, {thickness} mm", flush=True)
+
+    # RunInfo reports the material actually built, after the variation.
+    config = copy.deepcopy(paper_config)
+    config["Geometry_definition"]["Tracker_geometry_variation"] = {
+        "name": "backing_override", "material_override": {"layer_backing": "G4_Al"},
+        "density_scale": {"layer_backing": 1.1}}
+    info, _, _ = run_info(run("variation_override", config, photon))
+    assert info["layer_backing_material"] == "G4_Al_x1p1000" and np.isclose(info["layer_backing_thickness_mm"], 4.25), info
+    print("PASS variation_override: RunInfo G4_Al_x1p1000, 4.25 mm", flush=True)
+
+    # Imported GDML tracker: COCOA builds no backing, also when an imported
+    # volume gets the backing's name from prefix + source name (#202).
+    fixture = (cocoa / "tests/fixtures/synthetic_tracker.gdml").read_text()
+    for name, text, volume, prefix in (("gdml_ordinary", fixture, "Shell", "GDML_"),
+                                       ("gdml_backing_name", fixture.replace("Shell0x41", "ner_trkPix_LV_iron0x41"),
+                                        "ner_trkPix_LV_iron", "In")):
+        gdml = output / f"{name}.gdml"
+        gdml.write_text(text)
+        config = copy.deepcopy(paper_config)
+        geometry = config["Geometry_definition"]
+        for key in ("Layer_backing_material", "Layer_backing_thickness_mm", "Use_inner_detector", "Use_ID_support",
+                    "Use_detailed_tracker_material", "Tracker_geometry_variation"):
+            geometry.pop(key, None)
+        geometry["Tracker_gdml"] = {"file": str(gdml), "volumes": [volume], "name_prefix": prefix}
+        info, _, volumes = run_info(run(name, config, photon))
+        assert info["layer_backing_material"] == "" and info["layer_backing_thickness_mm"] == 0, \
+            (name, info["layer_backing_material"], info["layer_backing_thickness_mm"])
+        assert (prefix + volume) in volumes, (name, prefix + volume)
+        print(f"PASS {name}: imported {prefix + volume}, RunInfo backing empty, 0 mm", flush=True)
+
     # Thicker than the clearance to the cable bundle (r = 1010 mm) with the
     # detailed tracker: the moved volumes are overlap-checked and the run stops.
     config = copy.deepcopy(paper_config)

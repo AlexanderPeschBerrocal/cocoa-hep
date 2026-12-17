@@ -2,6 +2,7 @@
 
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace
 {
@@ -10,6 +11,18 @@ std::unordered_map<const G4LogicalVolume *, VolumeRoles::Calorimeter> &Calorimet
 {
     static std::unordered_map<const G4LogicalVolume *, VolumeRoles::Calorimeter> volumes;
     return volumes;
+}
+
+std::vector<const G4LogicalVolume *> &LayerBackings()
+{
+    static std::vector<const G4LogicalVolume *> volumes;
+    return volumes;
+}
+
+const G4LogicalVolume *&TrackerRegionVolume()
+{
+    static const G4LogicalVolume *volume = nullptr;
+    return volume;
 }
 
 std::unordered_set<const G4VPhysicalVolume *> &OutermostTrackerPlacements()
@@ -36,6 +49,27 @@ bool VolumeRoles::IsCalorimeterCell(const G4LogicalVolume *volume)
 {
     const Calorimeter role = CalorimeterOf(volume);
     return role == Calorimeter::ECAL || role == Calorimeter::HCAL;
+}
+
+void VolumeRoles::RegisterLayerBacking(const G4LogicalVolume *volume)
+{
+    if (volume)
+        LayerBackings().push_back(volume);
+}
+
+const G4LogicalVolume *VolumeRoles::LayerBacking()
+{
+    return LayerBackings().empty() ? nullptr : LayerBackings().front();
+}
+
+void VolumeRoles::RegisterTrackerRegion(const G4LogicalVolume *volume)
+{
+    TrackerRegionVolume() = volume;
+}
+
+const G4LogicalVolume *VolumeRoles::TrackerRegion()
+{
+    return TrackerRegionVolume();
 }
 
 void VolumeRoles::RegisterOutermostTrackerLayer(const G4VPhysicalVolume *placement)

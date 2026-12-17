@@ -1,6 +1,7 @@
 #ifndef __CSVREADER_H__
 #define __CSVREADER_H__
 
+#include <cmath>
 #include <string>
 #include "vector"
 #include "TH1.h"
@@ -12,7 +13,9 @@ class CSVReader
 {
     public:
         CSVReader();
-        void read_record(TH1F &hist, std::string filename);
+        // Values outside [min_value, max_value] are rejected.
+        void read_record(TH1F &hist, std::string filename, double min_value = -HUGE_VAL,
+                         double max_value = HUGE_VAL);
         void read_record(TH3F &hist, std::string filename);
         void FillTrackingConfig() ;
         static CSVReader &GetInstance() 

@@ -6,7 +6,12 @@ Requires uproot. Retains artifacts in a temporary directory.
 Checks, each with exit status 1 and a "COCOA: fatal error" message:
 - an output path in a missing, read-only or non-searchable directory, a directory as output
   path, or a read-only existing output file, all before any event;
-- missing tracking or particle-flow tables in the working directory;
+- an output name that ROOT reads as a URL ('?options', '#anchor', 'file:'), so
+  that another file would be written than the one checked (issue #181): a
+  read-only file stays untouched and no file is created;
+- missing tracking or particle-flow tables in the working directory, and
+  empty, header-only or malformed tracking tables (issue #182), with no output
+  file;
 - a ROOT write failure during the run (file-size limit standing in for a
   full disk);
 and that a valid run still exits with 0 and writes Out_Tree.
@@ -15,6 +20,7 @@ and that a valid run still exits with 0 and writes Out_Tree.
 import copy
 import json
 import os
+import shutil
 from pathlib import Path
 import resource
 import signal
@@ -104,6 +110,25 @@ def main():
         expect_failure("read-only file", result, "exists and is not writable")
         print("PASS read-only existing output file: rejected", flush=True)
 
+    # --- Output names ROOT reads as URLs (issue #181) ----------------------------
+    folder = workdir("url_output")
+    sentinels = {}
+    if os.geteuid() != 0:
+        protected = folder / "protected.root"
+        protected.write_text("sentinel\n")
+        protected.chmod(0o400)
+        sentinels[protected] = protected.stat()
+    for name in ("protected.root?reproducible", "new.root?reproducible", "new.root#anchor", "file:new.root"):
+        result, seconds = run(folder, name)
+        expect_failure(name, result, "is not a plain local file name")
+        assert seconds < 60, f"{name}: rejected only after {seconds:.0f} s"
+    for path, before in sentinels.items():
+        after = path.stat()
+        assert path.read_text() == "sentinel\n" and after.st_mode == before.st_mode, f"{path} was modified"
+    created = sorted(p.name for p in folder.iterdir() if p.name.startswith("new"))
+    assert not created, f"files created: {created}"
+    print("PASS output names with ?options, #anchor or file: rejected; read-only file untouched", flush=True)
+
     # --- Missing tables in the working directory -------------------------------
     for missing in ("tracking_configuration", "pflow_configuration"):
         present = [a for a in ("tracking_configuration", "pflow_configuration") if a != missing]
@@ -112,6 +137,28 @@ def main():
         expect_failure("no " + missing, result, f"cannot open ./{missing}/")
         assert not (folder / "out.root").exists(), f"no {missing}: output file created"
         print(f"PASS missing {missing}: rejected, no output file", flush=True)
+
+    # --- Invalid tracking tables (issue #182) -----------------------------------
+    efficiency = "reconstruction_efficiency.csv"
+    bad_tables = [
+        ("empty", efficiency, "", "the file is empty"),
+        ("header_only", efficiency, "pt_min,reco eff\n", "the file has no data rows"),
+        ("columns", efficiency, "pt_min,reco eff\n0,1.0\n700,1.0,3\n", "line 3: expected 2 columns, found 3"),
+        ("text", efficiency, "pt_min,reco eff\n0,1.0\n700,high\n", "line 3: 'high' is not a finite number"),
+        ("nan", efficiency, "pt_min,reco eff\n0,nan\n", "line 2: 'nan' is not a finite number"),
+        ("order", efficiency, "pt_min,reco eff\n700,1.0\n0,1.0\n", "bin edges must increase"),
+        ("range", efficiency, "pt_min,reco eff\n0,1.5\n", "value 1.5 at edge 0 must be in [0, 1]"),
+        ("negative_sigma", "d0_resolution.csv", "pt_min,sigma d0\n100,-0.5\n", "value -0.5 at edge 100 must be >= 0"),
+    ]
+    for name, table, content, fragment in bad_tables:
+        folder = workdir("table_" + name, ("pflow_configuration",))
+        shutil.copytree(cocoa / "tracking_configuration", folder / "tracking_configuration")
+        (folder / "tracking_configuration" / table).write_text(content)
+        result, _ = run(folder, folder / "out.root")
+        expect_failure("table " + name, result, f"invalid calibration table ./tracking_configuration/{table}")
+        expect_failure("table " + name, result, fragment)
+        assert not (folder / "out.root").exists(), f"table {name}: output file created"
+    print(f"PASS invalid tracking tables ({len(bad_tables)} cases): rejected before events, no output file", flush=True)
 
     # --- Write failure during the run --------------------------------------------
     def limit_file_size():
@@ -129,6 +176,16 @@ def main():
     assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-1500:]
     assert uproot.open(folder / "out.root")["Out_Tree"].num_entries == 1
     print("PASS valid run: exit 0, Out_Tree written", flush=True)
+
+    # A relative output name and a table with CRLF line ends and a blank line.
+    folder = workdir("valid_relative", ("pflow_configuration",))
+    shutil.copytree(cocoa / "tracking_configuration", folder / "tracking_configuration")
+    (folder / "tracking_configuration" / efficiency).write_text("pt_min,reco eff\r\n0,1.0\r\n\r\n700,1.0\r\n")
+    result, _ = run(folder, "./out.root")
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-1500:]
+    with uproot.open(folder / "out.root") as f:
+        assert f["Out_Tree"].num_entries == 1 and f["RunInfo"]["output_path"].array(library="np")[0] == "./out.root"
+    print("PASS valid run with relative output name and CRLF table: exit 0", flush=True)
 
 
 if __name__ == "__main__":

@@ -37,8 +37,17 @@ status 1 and a `COCOA: fatal error` message: an output path in a missing or
 read-only or non-searchable directory, a directory as output path or a read-only output file
 (all detected before the geometry is built), missing `tracking_configuration`
 or `pflow_configuration` tables in the working directory, and a ROOT write
-failure during the run (a file-size limit standing in for a full disk). A
-valid run must still exit with 0.
+failure during the run (a file-size limit standing in for a full disk). An
+output name that ROOT reads as a URL (`out.root?reproducible`, `#anchor`,
+`file:` prefix) is rejected before anything is written, and a read-only file of
+that name keeps its content and mode (issue #181: ROOT replaced it, because
+the checks tested the literal name). Tracking tables that are empty,
+header-only, have the wrong number of columns, a field that is not a finite
+number, decreasing bin edges, or an efficiency outside [0, 1] or a negative
+resolution stop the run before any event without an output file (issue #182:
+an empty efficiency table gave an invalid histogram and exit 0). A valid run,
+also with a relative output name and a CRLF table with a blank line, must still
+exit with 0.
 
 The output-tools suite (about 30 seconds) simulates one small sample with
 every table (tracks, topo-clusters, particle flow, superclusters, jets,

@@ -290,8 +290,8 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
 
-The input-check suite (about 30 seconds, 31 cases in parallel) covers issues
-#149-#152. An output that names an input or another output (`-o` equal to
+The input-check suite (about 30 seconds, 39 cases in parallel) covers issues
+#149-#152, #100, #114 and #157. An output that names an input or another output (`-o` equal to
 `-c`, a relative alias of the macro, a symbolic link to the configuration, a
 hard link to the `--input` file, the HepMC file opened by the macro, a geometry
 JSON at the ROOT output or at the `-g` variation file) stops the run with
@@ -304,6 +304,11 @@ comment after `/run/beamOn` is dropped, an echo mentioning
 and -1 and `--seed` 5.2 and 12abc are rejected. A repeated configuration key,
 text after the closing brace and a second object or trailing text in a
 variation file are rejected; comments and the shipped variations are accepted.
+A second `/run/beamOn` with events is rejected (it replaced the first run's
+output), `/run/beamOn 0` before and after the run is accepted; a
+`Type_of_running` typo (with a suggestion) is rejected and a missing key runs
+`Standard`; `Detector_Geantino` with a HepMC macro is rejected and two gun
+events give non-zero scan rows.
 
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every

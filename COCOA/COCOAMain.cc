@@ -218,11 +218,18 @@ static void check_path_roles(const std::vector<PathRole> &roles)
 // Counts the events asked for by every BeamOn (macro, nested macro or the
 // --nevents override) and the events completed, so that main() can tell a
 // run that did not happen from an intended setup-only run (issue #150).
+// In batch mode a job has one run with events: every run recreates the ROOT
+// output, so a second /run/beamOn replaced the first run's events (issue
+// #100). /run/beamOn 0 (setup only) may come before or after it.
 class CountingRunManager : public G4RunManager
 {
 public:
 	void BeamOn(G4int n_event, const char *macroFile = nullptr, G4int n_select = -1) override
 	{
+		if (single_run && n_event > 0 && events_requested > 0)
+			throw std::runtime_error("a second /run/beamOn with events (" + std::to_string(n_event) + ", after " +
+			                         std::to_string(events_requested) + ") would replace the ROOT output of the "
+			                         "first run; use one /run/beamOn per job, with the total number of events");
 		++beam_on_calls;
 		if (n_event > 0) events_requested += n_event;
 		G4RunManager::BeamOn(n_event, macroFile, n_select);
@@ -232,6 +239,7 @@ public:
 			events_completed += currentRun->GetNumberOfEvent();
 		}
 	}
+	bool single_run = false;   // batch mode
 	long long beam_on_calls = 0;
 	long long events_requested = 0;
 	long long events_completed = 0;
@@ -532,6 +540,7 @@ int main(int argc, char **argv)
 	}
 
 	CountingRunManager *runManager = new CountingRunManager;
+	runManager->single_run = batch;
 
 	// User Initialization classes (mandatory)
 	//

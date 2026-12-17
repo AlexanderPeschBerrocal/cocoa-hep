@@ -360,7 +360,23 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.Save_geometry_gdml = configs.get("Save_geometry_gdml", false).asBool();
     config_var.Geometry_gdml_path = configs.get("Geometry_gdml_path", "").asString();
 
-    config_var.Type_of_running = configs["Type_of_running"].asString();
+    // Only the modes the event and run actions implement (issue #114): an
+    // unknown value ran the events and wrote only event_id and run_seed, a
+    // PFlow-like typo part of a debug pipeline. Without the key: Standard.
+    config_var.Type_of_running = configs.get("Type_of_running", "Standard").asString();
+    {
+        static const std::set<std::string> modes = {"Standard", "Detector_Response", "Detector_Geantino",
+                                                    "TopoClustering_debug", "PFlow_debug", "PFlow_debug_E_p_template"};
+        if (!modes.count(config_var.Type_of_running))
+        {
+            std::string list;
+            for (const auto &mode : modes)
+                list += (list.empty() ? "" : ", ") + mode;
+            const std::string hint = Suggestion(config_var.Type_of_running, modes);
+            ConfigFatal(path, "Type_of_running '" + config_var.Type_of_running + "' is not a supported mode" +
+                        (hint.empty() ? "" : " (did you mean '" + hint + "'?)") + "; supported: " + list);
+        }
+    }
     config_var.Macro_file_path = configs["Macro_file_path"].asString();
     config_var.Save_truth_particle_graph = configs["Save_truth_particle_graph"].asBool();
     config_var.Use_high_granularity = configs["Use_high_granularity"].asBool();

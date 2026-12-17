@@ -11,7 +11,9 @@ material. Checks:
   is not affected;
 - with the limit disabled (0) the 100000-step limit kills it instead, and
   that is counted separately;
-- a negative or non-numeric limit stops the run with status 1.
+- a negative or non-numeric limit stops the run with status 1, and so does an
+  explicit JSON null, before any event (issue #193: null was taken as an
+  omitted key and silently enabled the 1 km default).
 """
 
 import copy
@@ -64,14 +66,16 @@ def main():
     hepmc = output / "looper.hmc"
     write_hepmc(hepmc)
 
-    def run(name, limit, expected=0):
+    omit = object()   # leave the key out; None writes an explicit JSON null
+
+    def run(name, limit, expected=0, message="Max_charged_track_length_in_field_mm"):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
             (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
         config = copy.deepcopy(base)
         config["Output_file_path"] = str(folder / "unused.root")
-        if limit is not None:
+        if limit is not omit:
             config["Geometry_definition"]["Max_charged_track_length_in_field_mm"] = limit
         (folder / "config.json").write_text(json.dumps(config))
         macro = folder / "input.mac"
@@ -85,7 +89,8 @@ def main():
         log_text = (folder / "run.log").read_text(errors="replace")
         if expected:
             assert result.returncode == 1, f"{name}: exit {result.returncode}; see {folder}"
-            assert "COCOA: fatal error" in log_text and "Max_charged_track_length_in_field_mm" in log_text, name
+            assert "COCOA: fatal error" in log_text and message in log_text, name
+            assert "Event 0 starts" not in log_text, f"{name}: rejected only after events started"
             print(f"PASS {name}: rejected", flush=True)
             return None
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
@@ -101,7 +106,7 @@ def main():
         return info, lengths, elapsed
 
     # Default limit: the looper dies after just over 1 km, the pion is untouched.
-    info, lengths, elapsed = run("default", None)
+    info, lengths, elapsed = run("default", omit)
     assert np.isclose(info["max_charged_track_length_in_field_mm"], 1.0e6), info
     assert info["n_tracks_killed_field_length"] == 1, info
     assert info["n_tracks_killed_step_limit"] == 0, info
@@ -121,6 +126,8 @@ def main():
 
     run("negative", -1.0, expected=1)
     run("string", "10 m", expected=1)
+    run("null", None, expected=1,
+        message="'Geometry_definition.Max_charged_track_length_in_field_mm' is null; omit the key to use its default")
     print("PASS: transport limits", flush=True)
 
 

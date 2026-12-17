@@ -1,4 +1,5 @@
 #include "Run_metadata.hh"
+#include "VolumeRoles.hh"
 
 #include "CocoaVersion.hh" // generated at build time, see cmake/CocoaGitVersion.cmake
 #include "Config_reader_var.hh"
@@ -192,7 +193,7 @@ void Run_metadata::Write(int n_events_processed)
     float tracker_r_max = 0.f;
     float tracker_abs_z_max = 0.f;
     float calorimeter_max_abs_eta = static_cast<float>(config.max_eta_endcap);
-    if (const G4LogicalVolume *inner = G4LogicalVolumeStore::GetInstance()->GetVolume("Inner_LV", false))
+    if (const G4LogicalVolume *inner = VolumeRoles::TrackerRegion())
     {
         if (const auto *tubs = dynamic_cast<const G4Tubs *>(inner->GetSolid()))
         {
@@ -235,7 +236,9 @@ void Run_metadata::Write(int n_events_processed)
     // Effective layer backing (issue #82): the material actually placed (after
     // a variation's material_override / density_scale) and its thickness.
     std::string layer_backing_material;
-    if (const G4LogicalVolume *backing = G4LogicalVolumeStore::GetInstance()->GetVolume("Inner_trkPix_LV_iron", false))
+    // The volumes COCOA registered when it built the backing, not a volume
+    // found by name: an imported GDML volume can have the same name (#202).
+    if (const G4LogicalVolume *backing = VolumeRoles::LayerBacking())
         layer_backing_material = backing->GetMaterial()->GetName();
     // No backing volume (Use_inner_detector false): material empty, thickness 0.
     float layer_backing_thickness = layer_backing_material.empty() ? 0.f

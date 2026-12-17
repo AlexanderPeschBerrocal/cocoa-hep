@@ -125,6 +125,22 @@ void CheckConfigKeys(const Json::Value &object, const std::string &path, std::ve
     }
 }
 
+// An explicit null anywhere in the configuration (also inside arrays and the
+// objects the key schema does not descend into). The reader cannot tell it
+// from an omitted key and silently used the default, e.g. iron for
+// "Layer_backing_material": null in a carbon-backed geometry (issue #204).
+void CheckNoNulls(const Json::Value &value, const std::string &path, std::vector<std::string> &errors)
+{
+    if (value.isNull())
+        errors.push_back("'" + path + "' is null; omit the key to use its default");
+    else if (value.isObject())
+        for (const std::string &key : value.getMemberNames())
+            CheckNoNulls(value[key], path.empty() ? key : path + "." + key, errors);
+    else if (value.isArray())
+        for (Json::ArrayIndex i = 0; i < value.size(); ++i)
+            CheckNoNulls(value[i], path + "[" + std::to_string(i) + "]", errors);
+}
+
 [[noreturn]] void ConfigFatal(const std::string &path, const std::string &message)
 {
     std::cerr << "COCOA: fatal error: configuration " << path << ": " << message << std::endl;
@@ -162,6 +178,7 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     // Before anything is read: operator[] below inserts missing members.
     std::vector<std::string> key_errors;
     CheckConfigKeys(configs, "", key_errors);
+    CheckNoNulls(configs, "", key_errors);
     if (!key_errors.empty())
     {
         std::string message;
@@ -247,8 +264,11 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
             // boards behind the outermost strip layer reach the cable bundle
             // (r = 1010 mm) above about 4.68 mm; volumes moved by the backing
             // are always overlap-checked, so such a geometry stops the run.
-            if ( !thickness.isNumeric() || !( thickness.asDouble() > 0 ) || thickness.asDouble() > 9.0 )
-                ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in (0, 9]" );
+            // Lower bound: 1 um keeps the inner and outer surfaces of every
+            // backing distinct at Geant4 precision (surface tolerance 1e-9 mm);
+            // a thinner value made G4Tubs abort (issue #205).
+            if ( !thickness.isNumeric() || !( thickness.asDouble() >= 0.001 ) || thickness.asDouble() > 9.0 )
+                ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in [0.001, 9]" );
             config_var.layer_backing_thickness = thickness.asDouble() * mm;
         }
     }

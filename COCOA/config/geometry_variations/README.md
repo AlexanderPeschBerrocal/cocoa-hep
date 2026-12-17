@@ -52,7 +52,10 @@ All sizes and positions are placeholders until they are fixed in the analysis
 The benchmarks are meant to be run with `"Use_detailed_tracker_material": true`
 (as in `config_minbias.json`). B2 and B3 change detailed-tracker components and
 stop with an error without it; B1 and B4 would also run without it. B4 scales
-the silicon layers, their iron backing and the iron ID support as well.
+the silicon layers, the configured layer backing (4.25 mm carbon in
+`config_minbias.json`, 350 µm iron without the backing keys) and, if
+`Use_ID_support` is true, the ID-support iron as well (it is off in
+`config_minbias.json`).
 
 ## Format
 
@@ -136,19 +139,32 @@ error, so a typo cannot silently give the nominal geometry.
 
 Every volume that a variation adds or moves is checked for overlaps with its
 neighbours and with the tracker volume when the geometry is built, independent
-of `Check_Geometry_overlap`. An overlap stops COCOA with an error. The free gaps
-of the nominal geometry are, roughly (barrel, |z| < 280 mm for the pixel and
-< 1150 mm for the strip layers):
+of `Check_Geometry_overlap`. An overlap stops COCOA with an error.
 
-| Between | Free radial range |
-| --- | --- |
-| pixel layers 0–1 | 44–74 mm |
-| pixel layers 1–2 | 80–154 mm |
-| pixel layers 2–3 | 161–212 mm |
-| pixel layers 3–4 | 219–270 mm |
-| pixel layer 4 – support tube | 277–323 mm (tube at 324–332 mm) |
-| support tube – strip layer 0 | 333–404 mm |
-| strip layers 0–1, 1–2, 2–3 | 411–561, 568–761, 768–999 mm |
-| strip layer 3 – cable bundle | 1006–1009 mm (bundle at 1010–1012 mm) |
+The free radial ranges depend on the layer backing: the carbon support
+cylinder, the cooling pipes and the front-end boards of each barrel layer sit
+behind it and move out with its thickness. For the barrel (|z| < 280 mm for the
+pixel and < 1150 mm for the strip layers), rounded inwards to whole mm:
+
+| Between | Paper tracker (`config_minbias.json`, 4.25 mm carbon) | 350 µm iron backing (no backing keys) |
+| --- | --- | --- |
+| pixel layers 0–1 | 48–75 mm | 44–75 mm |
+| pixel layers 1–2 | 84–155 mm | 80–155 mm |
+| pixel layers 2–3 | 164–213 mm | 160–213 mm |
+| pixel layers 3–4 | 222–271 mm | 218–271 mm |
+| pixel layer 4 – support tube | 280–323 mm | 276–323 mm (tube at 324–332 mm) |
+| support tube – strip layer 0 | 333–405 mm | 333–405 mm |
+| strip layers 0–1 | 415–562 mm | 411–562 mm |
+| strip layers 1–2 | 572–762 mm | 568–762 mm |
+| strip layers 2–3 | 772–1000 mm | 768–1000 mm |
+| strip layer 3 – cable bundle | none (< 1 mm) | 1006–1009 mm (bundle at 1010–1012 mm) |
+
+Each range starts above the cooling pipes of the lower layer: the pipe centres
+are at r = layer outer radius + 3.35 mm + (backing − 0.35 mm), with an outer
+radius of 1.5 mm, e.g. 46.4 mm for pixel layer 0 of the paper tracker. The
+pipes sit at eight φ positions only; between them the carbon support cylinder
+(0.5 mm, 0.2 mm behind the backing) is the last volume. The table was derived
+from the exported GDML (placed tube volumes); the overlap check at
+construction remains the authority.
 
 Silicon layer positions are fixed in `include/DetectorGeometryDefinitions.hh`.

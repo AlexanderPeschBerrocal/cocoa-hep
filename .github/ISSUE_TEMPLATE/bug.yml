@@ -1,0 +1,71 @@
+name: Bug report
+description: Wrong output, crash, stall, or behaviour that contradicts the documentation
+title: "<Component>: <what goes wrong>"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title style: `Component: problem`, sentence case, no priority prefix (for example
+        `HepMC reader: stalls when weight counts disagree`). Priority and area labels are set at triage.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - calorimeter
+        - reconstruction
+        - tracking
+        - generator
+        - geometry
+        - truth-record
+        - config
+        - tools
+        - production
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One to three sentences. What is wrong and which outputs or users are affected?
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Revision and environment
+      description: Commit hash, plus LCG view or Geant4/ROOT versions if relevant.
+      placeholder: "main at 1995664, LCG 109"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: |
+        Minimal steps: config changes, macro or HepMC input, command line, seed.
+        Put long inputs or observer code in a `<details>` block.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed
+      description: What happened (numbers, error messages, exit status).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What should happen instead, and what a regression test should cover.
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: Related
+      description: Related issues or PRs, and how this one differs from them.
+      placeholder: "Related #112 (weights in ROOT output); this issue is about the reader stalling."

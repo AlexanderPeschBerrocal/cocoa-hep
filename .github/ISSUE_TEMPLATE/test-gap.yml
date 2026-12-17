@@ -1,0 +1,50 @@
+name: Test gap
+description: A test or validator that would pass on wrong output, or a broken test
+title: "<test or tool>: <what it misses>"
+labels: ["tests"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for weak or broken tests and validator checks (`validate_output.py`, `compare_outputs.py`).
+        Title style: `test_or_tool: what it misses`, no priority prefix.
+  - type: input
+    id: target
+    attributes:
+      label: Test or tool
+      placeholder: "COCOA/tests/test_service_shift.py"
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Revision
+      placeholder: "main at 1995664"
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: What is missed
+      description: Which wrong behaviour still passes, or how the test breaks.
+    validations:
+      required: true
+  - type: textarea
+    id: demonstration
+    attributes:
+      label: Demonstration
+      description: A mutation of the output or code that still passes, or the failing command and its output.
+    validations:
+      required: true
+  - type: textarea
+    id: coverage
+    attributes:
+      label: Suggested coverage
+      description: Cases the test should add, including valid controls.
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: Related
+      description: The PR or issue the test belongs to.

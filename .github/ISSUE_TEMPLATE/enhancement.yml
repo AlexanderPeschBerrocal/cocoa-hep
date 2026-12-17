@@ -1,0 +1,51 @@
+name: Enhancement
+description: New feature, model improvement, or study
+title: "<Component>: <what to add or change>"
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title style: `Component: change`, sentence case, no priority prefix.
+        Priority and area labels are set at triage.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - calorimeter
+        - reconstruction
+        - tracking
+        - generator
+        - geometry
+        - truth-record
+        - config
+        - tools
+        - production
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: Why is this needed? Name the study or paper it serves, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: "What should change: configuration keys, output branches, RunInfo fields, docs."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Done when
+      description: How to verify it (tests, validation plots, documentation).
+  - type: textarea
+    id: related
+    attributes:
+      label: Related
+      description: Related issues or PRs.

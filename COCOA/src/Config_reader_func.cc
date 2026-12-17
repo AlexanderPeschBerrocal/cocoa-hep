@@ -64,6 +64,167 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
     return schema;
 }
 
+// Expected JSON type of every value the reader converts, by full key path
+// (issue #179). Checked before any conversion, so that a value of the wrong
+// type stops the run with its key path instead of a JsonCpp exception
+// (SIGABRT). Sections (objects) are checked by CheckConfigKeys; keys whose
+// value has several allowed forms are checked where they are read.
+enum class Kind { Bool, Number, Integer, Unsigned, String, NumberList, IntegerList, UnsignedList, StringList,
+                  NumberListList, UnsignedListList, Free };
+
+const std::map<std::string, Kind> &ConfigTypes()
+{
+    using K = Kind;
+    static const std::map<std::string, Kind> types = {
+        {"Output_file_path", K::String}, {"Save_geometry_json", K::Bool}, {"Geometry_json_path", K::String},
+        {"Save_geometry_gdml", K::Bool}, {"Geometry_gdml_path", K::String}, {"Type_of_running", K::String},
+        {"Macro_file_path", K::String}, {"Save_truth_particle_graph", K::Bool}, {"Use_high_granularity", K::Bool},
+        {"Skip_unuseable_tracks", K::Bool}, {"Do_superclustering", K::Bool}, {"run_hadron_test", K::Bool},
+        {"run_piZero_test", K::Bool}, {"run_jets_test", K::Bool},
+        {"Geometry_definition.Inner_calorimeter_layer", K::Number}, {"Geometry_definition.Layer_gap", K::Number},
+        {"Geometry_definition.Magnetic_field", K::Number},
+        {"Geometry_definition.Max_charged_track_length_in_field_mm", K::Number},
+        {"Geometry_definition.Max_eta_of_barrel_region", K::Number},
+        {"Geometry_definition.Max_eta_of_endcap_region", K::Number},
+        {"Geometry_definition.Calorimeter_cell_volumes", K::Bool},
+        {"Geometry_definition.Calorimeter_neutron_ekin_cut_mev", K::Number},
+        {"Geometry_definition.Calorimeter_time_cut_ns", K::Number},
+        {"Geometry_definition.Kill_particles_entering_calorimeter", K::Bool},
+        {"Geometry_definition.Check_Geometry_overlap", K::Bool},
+        {"Geometry_definition.Check_Geometry_overlap_only", K::Bool},
+        {"Geometry_definition.Use_inner_detector", K::Bool}, {"Geometry_definition.Use_ID_support", K::Bool},
+        {"Geometry_definition.Use_detailed_tracker_material", K::Bool},
+        {"Geometry_definition.Tracker_geometry_variation", K::Free},   // file name or inline object
+        {"Geometry_definition.Layer_backing_material", K::String},
+        {"Geometry_definition.Layer_backing_thickness_mm", K::Number},
+        {"Geometry_definition.SamplingFraction_ECAL", K::Number}, {"Geometry_definition.SamplingFraction_HCAL", K::Number},
+        {"Geometry_definition.Noise_in_ECAL", K::NumberList}, {"Geometry_definition.Noise_in_HCAL", K::NumberList},
+        {"Geometry_definition.Material_for_ECAL", K::StringList}, {"Geometry_definition.Material_for_HCAL", K::StringList},
+        {"Geometry_definition.Characteristic_of_custom_material_for_ECAL", K::NumberListList},
+        {"Geometry_definition.Characteristic_of_custom_material_for_HCAL", K::NumberListList},
+        {"Geometry_definition.ECAL_material_mixing_in_volume_proportion", K::NumberList},
+        {"Geometry_definition.HCAL_material_mixing_in_volume_proportion", K::NumberList},
+        {"Geometry_definition.Tracker_gdml.file", K::String},
+        {"Geometry_definition.Tracker_gdml.volumes", K::StringList},
+        {"Geometry_definition.Tracker_gdml.name_prefix", K::String},
+        {"Geometry_definition.Detector_granularity.Number_of_pixels_ECAL", K::UnsignedList},
+        {"Geometry_definition.Detector_granularity.Number_of_pixels_HCAL", K::UnsignedList},
+        {"Geometry_definition.Detector_granularity.Width_of_ECAL_layers_in_X0", K::NumberList},
+        {"Geometry_definition.Detector_granularity.Width_of_HCAL_layers_in_Lambda_int", K::NumberList},
+        {"Geometry_definition.High_Granularity_detector.Number_of_pixels_ECAL", K::UnsignedListList},
+        {"Geometry_definition.High_Granularity_detector.Number_of_pixels_HCAL", K::UnsignedListList},
+        {"Geometry_definition.High_Granularity_detector.Width_of_ECAL_layers_in_X0", K::NumberListList},
+        {"Geometry_definition.High_Granularity_detector.Width_of_HCAL_layers_in_Lambda_int", K::NumberListList},
+        {"Graph_construction.max_samelayer_edges", K::IntegerList}, {"Graph_construction.max_dr", K::NumberList},
+        {"Graph_construction.max_interlayer_edges", K::IntegerList}, {"Graph_construction.max_layer_sep", K::Integer},
+        {"Graph_construction.max_celltrack_edges", K::IntegerList}, {"Graph_construction.max_celltrack_dr", K::NumberList},
+        {"TopoClustering.sigma_threshold_for_seed_cells", K::Number},
+        {"TopoClustering.sigma_threshold_for_neighboring_cells", K::Number},
+        {"TopoClustering.sigma_threshold_for_last_cells", K::Number},
+        {"TopoClustering.cluster_negative_energy_cells", K::Bool}, {"TopoClustering.local_max_seed_energy", K::Number},
+        {"Particle_flow.S_discriminant_threshold", K::Number}, {"Particle_flow.E_div_p_threshold", K::Number},
+        {"Particle_flow.factor_sigma_E_div_p_template", K::Number}, {"Particle_flow.Moliere_radius", K::Number},
+        {"Particle_flow.delta_Rprime_threshold", K::NumberList},
+        {"Particle_flow.momentum_delta_Rprime_threshold", K::NumberList},
+        {"Jet_parameters.algorithm", K::String}, {"Jet_parameters.recombination_scheme", K::String},
+        {"Jet_parameters.ptmin", K::Number}, {"Jet_parameters.radius", K::Number},
+        {"Fiducial_cuts.pt_min_gev", K::Number}, {"Fiducial_cuts.e_min_gev", K::Number},
+        {"Fiducial_cuts.eta_max", K::Number}, {"Fiducial_cuts.dR_cut", K::Number},
+        {"Truth_record.Record_secondary_conversions", K::Bool},
+        {"Truth_record.Conversion_secondary_photon_e_min_mev", K::Number},
+        {"Truth_record.Record_secondary_nuclear_interactions", K::Bool},
+        {"Truth_record.Nuclear_secondary_hadron_ekin_min_mev", K::Number},
+        {"Truth_record.Nuclear_daughter_ekin_min_mev", K::Number},
+    };
+    return types;
+}
+
+const char *KindName(Kind kind)
+{
+    switch (kind)
+    {
+    case Kind::Bool: return "true or false";
+    case Kind::Number: return "a number";
+    case Kind::Integer: return "an integer";
+    case Kind::Unsigned: return "a non-negative integer";
+    case Kind::String: return "a string";
+    case Kind::NumberList: return "a list of numbers";
+    case Kind::IntegerList: return "a list of integers";
+    case Kind::UnsignedList: return "a list of non-negative integers";
+    case Kind::StringList: return "a list of strings";
+    case Kind::NumberListList: return "a list of lists of numbers";
+    case Kind::UnsignedListList: return "a list of lists of non-negative integers";
+    case Kind::Free: return "any value";
+    }
+    return "?";
+}
+
+bool HasKind(const Json::Value &value, Kind kind)
+{
+    auto all = [&](const Json::Value &list, bool (*element)(const Json::Value &)) {
+        if (!list.isArray())
+            return false;
+        for (const Json::Value &item : list)
+            if (!element(item))
+                return false;
+        return true;
+    };
+    static auto number = [](const Json::Value &v) { return v.isNumeric(); };
+    static auto integer = [](const Json::Value &v) { return v.isInt(); };
+    static auto non_negative = [](const Json::Value &v) { return v.isUInt(); };
+    static auto string = [](const Json::Value &v) { return v.isString(); };
+    switch (kind)
+    {
+    case Kind::Bool: return value.isBool();
+    case Kind::Number: return value.isNumeric();
+    case Kind::Integer: return value.isInt();
+    case Kind::Unsigned: return value.isUInt();
+    case Kind::String: return value.isString();
+    case Kind::NumberList: return all(value, number);
+    case Kind::IntegerList: return all(value, integer);
+    case Kind::UnsignedList: return all(value, non_negative);
+    case Kind::StringList: return all(value, string);
+    case Kind::NumberListList:
+        return value.isArray() && std::all_of(value.begin(), value.end(), [&](const Json::Value &v) { return all(v, number); });
+    case Kind::UnsignedListList:
+        return value.isArray() && std::all_of(value.begin(), value.end(), [&](const Json::Value &v) { return all(v, non_negative); });
+    case Kind::Free: return true;
+    }
+    return false;
+}
+
+std::string JsonTypeName(const Json::Value &value)
+{
+    if (value.isBool()) return "true/false";
+    if (value.isIntegral()) return "an integer";
+    if (value.isNumeric()) return "a number";
+    if (value.isString()) return "a string";
+    if (value.isArray()) return "a list";
+    if (value.isObject()) return "an object";
+    return "null";
+}
+
+// Every present value against ConfigTypes (keys are checked by CheckConfigKeys).
+void CheckConfigTypes(const Json::Value &object, const std::string &path, std::vector<std::string> &errors)
+{
+    const auto &types = ConfigTypes();
+    for (const std::string &key : object.getMemberNames())
+    {
+        const std::string full = path.empty() ? key : path + "." + key;
+        const Json::Value &value = object[key];
+        if (value.isNull())
+            continue;   // reported by CheckNoNulls
+        const auto expected = types.find(full);
+        if (expected != types.end())
+        {
+            if (!HasKind(value, expected->second))
+                errors.push_back("'" + full + "' must be " + KindName(expected->second) + ", got " + JsonTypeName(value));
+        }
+        else if (value.isObject() && ConfigSchema().count(full))
+            CheckConfigTypes(value, full, errors);
+    }
+}
+
 size_t EditDistance(const std::string &a, const std::string &b)
 {
     std::vector<size_t> row(b.size() + 1);
@@ -179,6 +340,7 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     std::vector<std::string> key_errors;
     CheckConfigKeys(configs, "", key_errors);
     CheckNoNulls(configs, "", key_errors);
+    CheckConfigTypes(configs, "", key_errors);
     if (!key_errors.empty())
     {
         std::string message;

@@ -29,10 +29,15 @@ python COCOA/tests/test_tklayout_material.py
 ```
 
 The configuration suite (a few seconds) checks that unknown keys at any level,
-a section that is not an object and invalid JSON stop the run with exit status
-1 and a message naming the key, that every shipped `config/*.json` passes the
-key check, and that `RunInfo.macro_applied` records the `--seed`, `--input` and
-`--nEvents` overrides while `macro_text` stays verbatim.
+a section that is not an object, invalid JSON and values of the wrong type (an
+object or string for a number, a string for true/false, a wrong list element, a
+negative pixel count, a fraction for an integer; issue #179) stop the run with
+exit status 1 and a message naming the file and the key, that every shipped
+`config/*.json` passes the key and type checks, and that
+`RunInfo.macro_applied` records the `--seed`, `--input` and `--nEvents`
+overrides while `macro_text` stays verbatim. A macro piped through
+`/dev/stdin` must appear in `macro_text` byte for byte, including comments,
+blank lines, a CRLF line and the lines after `/run/beamOn` (issue #180).
 
 The run-failure suite (about 15 seconds) checks that failed runs exit with
 status 1 and a `COCOA: fatal error` message: an output path in a missing or

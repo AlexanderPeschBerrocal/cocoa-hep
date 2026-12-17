@@ -325,14 +325,17 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
 
     config_text.clear();
     config_text.seekg(0);
-    try
-    {
-        config_text >> configs;
-    }
-    catch (const std::exception &error)
-    {
-        ConfigFatal(path, std::string("invalid JSON: ") + error.what());
-    }
+    // Comments stay allowed (the shipped configurations use them). A repeated
+    // key or anything after the top-level object is an error: the default
+    // reader kept one of two values and ignored trailing text, so neither
+    // could be detected afterwards (issue #152).
+    Json::CharReaderBuilder builder;
+    builder["allowComments"] = true;
+    builder["rejectDupKeys"] = true;
+    builder["failIfExtra"] = true;
+    std::string parse_errors;
+    if (!Json::parseFromStream(builder, config_text, &configs, &parse_errors))
+        ConfigFatal(path, "invalid JSON: " + parse_errors);
     if (!configs.isObject())
         ConfigFatal(path, "the top level must be a JSON object");
 

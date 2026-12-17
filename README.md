@@ -64,7 +64,9 @@ From within `COCOA` directory:
 - `--output (-o) <str>`  – path (incl. name) of output ROOT file to be written (can be set in json configuration file).
 - `--input (-i) <str>` - path to HepMC (.hmc) input file (overrides the default path set in the HepMC macro file).
 - `--seed (-s) <int>` –   set random seed. It seeds Geant4 and Pythia, and ROOT's `gRandom` (calorimeter noise, sampling-fraction emulation, track smearing) through a seed derived from it (`RunInfo.root_random_seed`).
-- `--nevents (-n) <int>` - number of events to generate (default is taken from macro).
+- `--nevents (-n) <int>` - number of events to generate, replacing the count of every `/run/beamOn` in the macro (default: the macro's counts). `0` sets up geometry and physics without simulating events or writing a ROOT file. `--nevents` and `--seed` must be whole integers (`1e3` or `5.2` are rejected).
+
+A run stops with status 1 if an output path (`--output`, a geometry JSON/GDML export) names an input (configuration, macro, HepMC input, geometry variation, tracker GDML) or another output, also through a relative path or a link; an old output of an earlier job is replaced. It also stops if the macro runs no `/run/beamOn`, if `--nevents` is given but the macro has no `/run/beamOn` to apply it to, or if fewer events were simulated than requested. In macros, as in Geant4, a word starting with `#` begins a comment, and only the command itself (the first word) selects the `--nevents` and `--input` overrides. The configuration and geometry-variation files may contain `//` comments, but a repeated key or text after the closing brace is an error.
 
 
 **Example:**

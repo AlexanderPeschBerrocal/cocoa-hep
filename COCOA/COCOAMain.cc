@@ -62,7 +62,10 @@
 #include "TUrl.h"
 #include <iostream>
 #include <cstdint>
+#include <charconv>
+#include <limits>
 #include <system_error>
+#include <vector>
 
 #include "TRandom.h"
 #include <unistd.h>
@@ -78,7 +81,7 @@ static void show_usage(std::string name)
 			  << "\t--output (-o) <str>\t path (incl. name) of output ROOT file to be written (can be set in json configuration file)\n"
 			  << "\t--input (-i) <str>\t path to HepMC (.hmc) input file (overrides the default path set in the HepMC macro file)\n"
 			  << "\t--seed (-s) <int>\t set random seed\n"
-			  << "\t--nevents (-n) <int>\t number of events to generate (default is taken from macro).\n"
+			  << "\t--nevents (-n) <int>\t number of events for every /run/beamOn of the macro (default: the macro's counts; 0: set up geometry and physics only)\n"
 			  << "\t--geometry-variation (-g) <str>\t path to a tracker geometry variation file (overrides Geometry_definition.Tracker_geometry_variation; see config/geometry_variations/README.md)\n"
 			  << "\t--help (-h)\t show this message\n"
 			  << "no <option(s)> will call UI interactive command submission\n" 
@@ -130,6 +133,112 @@ static void check_output_writable(const std::string &path)
 	if (fs::exists(file, error) && access(file.c_str(), W_OK) != 0)
 		fatal_error("output file " + path + " exists and is not writable");
 }
+
+// The whole argument must be a decimal integer in [minimum, maximum]: stol and
+// stoi read "1e3" as 1 and "5.2" as 5, and threw on "ten" (issue #151).
+static bool parse_integer(const std::string &text, long long minimum, long long maximum, long long &value)
+{
+	const char *begin = text.data(), *end = text.data() + text.size();
+	const auto [stop, error] = std::from_chars(begin, end, value);
+	return begin != end && error == std::errc() && stop == end && value >= minimum && value <= maximum;
+}
+
+// A macro line as Geant4's macro reader (G4UIbatch) applies it: tokens
+// separated by blanks, a double-quoted string is one token, and a token that
+// starts with '#' begins a comment. "/control/echo next # /run/beamOn 1" is the
+// command "/control/echo next" (issue #150).
+static std::vector<std::string> macro_tokens(const std::string &line)
+{
+	std::vector<std::string> tokens;
+	std::size_t i = 0;
+	while (i < line.size())
+	{
+		if (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') { ++i; continue; }
+		if (line[i] == '#') break;
+		std::string token;
+		bool quoted = false;
+		for (; i < line.size() && (quoted || (line[i] != ' ' && line[i] != '\t' && line[i] != '\r')); ++i)
+		{
+			if (line[i] == '"') quoted = !quoted;
+			token += line[i];
+		}
+		tokens.push_back(token);
+	}
+	return tokens;
+}
+
+static std::string join_tokens(const std::vector<std::string> &tokens)
+{
+	std::string text;
+	for (const auto &token : tokens)
+		text += (text.empty() ? "" : " ") + token;
+	return text;
+}
+
+// Two paths name the same file: the same existing file (also through a
+// symbolic or hard link), or the same location once made absolute and
+// normalised (also "./a/../b" and relative paths).
+static bool same_file(const std::string &a, const std::string &b)
+{
+	namespace fs = std::filesystem;
+	std::error_code error;
+	if (fs::exists(a, error) && fs::exists(b, error))
+		return fs::equivalent(a, b, error);
+	const fs::path x = fs::weakly_canonical(fs::absolute(a, error), error);
+	const fs::path y = fs::weakly_canonical(fs::absolute(b, error), error);
+	return !error && x == y;
+}
+
+// No output may replace an input or another output of the same job (issue
+// #149): "-c x.json -o x.json" turned the configuration into a ROOT file, and a
+// geometry JSON at the ROOT output path was lost. Checked before any file is
+// written; an old output of an earlier job is still replaced.
+struct PathRole
+{
+	std::string role;
+	std::string path;
+	bool output;
+};
+
+static void check_path_roles(const std::vector<PathRole> &roles)
+{
+	for (std::size_t i = 0; i < roles.size(); ++i)
+		for (std::size_t j = i + 1; j < roles.size(); ++j)
+		{
+			const PathRole &a = roles[i], &b = roles[j];
+			if (a.path.empty() || b.path.empty() || (!a.output && !b.output))
+				continue;
+			if (same_file(a.path, b.path))
+				fatal_error(a.role + " " + a.path + " and " + b.role + " " + b.path + " are the same file; " +
+				            (a.output && b.output ? "one output would replace the other"
+				                                  : "the output would replace the input"));
+		}
+}
+
+// Counts the events asked for by every BeamOn (macro, nested macro or the
+// --nevents override) and the events completed, so that main() can tell a
+// run that did not happen from an intended setup-only run (issue #150).
+class CountingRunManager : public G4RunManager
+{
+public:
+	void BeamOn(G4int n_event, const char *macroFile = nullptr, G4int n_select = -1) override
+	{
+		++beam_on_calls;
+		if (n_event > 0) events_requested += n_event;
+		G4RunManager::BeamOn(n_event, macroFile, n_select);
+		if (n_event > 0 && currentRun != nullptr && currentRun->GetRunID() != last_counted_run)
+		{
+			last_counted_run = currentRun->GetRunID();
+			events_completed += currentRun->GetNumberOfEvent();
+		}
+	}
+	long long beam_on_calls = 0;
+	long long events_requested = 0;
+	long long events_completed = 0;
+
+private:
+	G4int last_counted_run = -1;
+};
 
 // 32-bit seed for ROOT's gRandom from the run seed (issue #31): splitmix64,
 // never 0 (TRandom3::SetSeed(0) would seed from the clock).
@@ -210,7 +319,14 @@ int main(int argc, char **argv)
 				if (i + 1 < argc) // Make sure we aren't at the end of argv
 				{
 					i++;
-					seed = std::stol(argv[i]);
+					long long value = 0;
+					if (!parse_integer(argv[i], std::numeric_limits<G4long>::min(),
+					                   std::numeric_limits<G4long>::max(), value))
+					{
+						std::cerr << "--seed: '" << argv[i] << "' is not an integer" << std::endl;
+						return 1;
+					}
+					seed = value;
 				}
 				else
 				{
@@ -223,7 +339,15 @@ int main(int argc, char **argv)
 				if (i + 1 < argc) // Make sure we aren't at the end of argv
 				{
 					i++;
-					nEvents = stoi(argv[i]);
+					long long value = 0;
+					// 0 is a setup-only run (geometry and physics, no events);
+					// omitting the option keeps the macro's counts.
+					if (!parse_integer(argv[i], 0, std::numeric_limits<G4int>::max(), value))
+					{
+						std::cerr << "--nevents: '" << argv[i] << "' is not a non-negative integer" << std::endl;
+						return 1;
+					}
+					nEvents = static_cast<int>(value);
 				}
 				else
 				{
@@ -321,6 +445,68 @@ int main(int argc, char **argv)
 		check_output_writable(root_file_path);
 	}
 
+	// Batch mode: the macro is read once, here, byte for byte, and the
+	// commands run from that snapshot. RunInfo.macro_text is the same
+	// snapshot: re-reading the path at the end lost a piped macro (/dev/stdin)
+	// and could record a file edited during the run (issue #180).
+	const bool batch = (ui == nullptr) && !config_var.check_geometry_overlap_only;
+	std::vector<std::string> macro_hepmc_inputs;
+	if (batch)
+	{
+		if (macro_file_path == "")
+		{
+			if (config_var.Macro_file_path != "")
+				macro_file_path = config_var.Macro_file_path;
+			else
+			{
+				G4cout << "macro_file_path is not given!" << G4endl;
+				return 1;
+			}
+		}
+		config_var.macro_path_used = macro_file_path;
+		ifstream macro_stream(macro_file_path, std::ios::binary);
+		if (!macro_stream)
+			fatal_error("cannot open macro file: " + macro_file_path);
+		std::ostringstream bytes;
+		bytes << macro_stream.rdbuf();
+		if (macro_stream.bad())
+			fatal_error("cannot read macro file: " + macro_file_path);
+		config_var.macro_text = bytes.str();
+		std::istringstream lines(config_var.macro_text);
+		std::string line;
+		while (std::getline(lines, line))
+		{
+			const auto tokens = macro_tokens(line);
+			if (tokens.size() > 1 && tokens[0] == "/generator/hepmcAscii/open")
+				macro_hepmc_inputs.push_back(tokens[1]);
+		}
+	}
+
+	// Inputs and outputs of this job, before any of them is opened (issue #149).
+	{
+		std::vector<PathRole> roles = {{"configuration", path_to_config, false}};
+		if (batch)
+			roles.push_back({"macro", macro_file_path, false});
+		if (std::filesystem::is_regular_file(config_var.tracker_variation.source))
+			roles.push_back({"tracker geometry variation", config_var.tracker_variation.source, false});
+		if (config_var.tracker_gdml.Enabled())
+			roles.push_back({"tracker GDML", config_var.tracker_gdml.file, false});
+		if (input_file_path != "")
+			roles.push_back({"HepMC input (--input)", input_file_path, false});
+		else
+			for (const auto &hepmc : macro_hepmc_inputs)
+				roles.push_back({"HepMC input (macro)", hepmc, false});
+		if (!config_var.check_geometry_overlap_only)
+			roles.push_back({"ROOT output", root_file_path, true});
+		if (config_var.Save_geometry_json)
+			roles.push_back({"geometry JSON output", DetectorConstruction::GeometryOutputPath(
+			                     config_var.Geometry_json_path, config_var.Output_file_path, "json"), true});
+		if (config_var.Save_geometry_gdml)
+			roles.push_back({"geometry GDML output", DetectorConstruction::GeometryOutputPath(
+			                     config_var.Geometry_gdml_path, config_var.Output_file_path, "gdml"), true});
+		check_path_roles(roles);
+	}
+
 	// Provenance for the RunInfo tree.
 	config_var.run_seed = seed;
 	config_var.n_events_requested = nEvents;
@@ -345,7 +531,7 @@ int main(int argc, char **argv)
 		geometry = config_var.high_resolution;
 	}
 
-	G4RunManager *runManager = new G4RunManager;
+	CountingRunManager *runManager = new CountingRunManager;
 
 	// User Initialization classes (mandatory)
 	//
@@ -410,18 +596,6 @@ int main(int argc, char **argv)
 	if (!ui)
 	{ // batch mode
 
-		if ((macro_file_path == ""))
-		{
-			if (config_var.Macro_file_path!="")
-				macro_file_path = config_var.Macro_file_path;
-			else 
-			{
-				G4cout<<"macro_file_path is not given!"<<G4endl;
-				return 1;
-			}
-		}
-		
-		config_var.macro_path_used = macro_file_path;
 		visManager->SetVerboseLevel("quiet");
 
 		// A command that Geant4 rejects (unknown command, wrong or missing
@@ -463,40 +637,27 @@ int main(int argc, char **argv)
 		apply_command("/generator/pythia8/setSeed " + std::to_string(pythia_seed));
 		//UImanager->ApplyCommand(G4String("/control/execute ") + macro_file_path);
 
-		// Read the macro once, byte for byte, and run the commands from that
-		// snapshot. RunInfo.macro_text is the same snapshot: re-reading the
-		// path at the end lost a piped macro (/dev/stdin) and could record a
-		// file edited during the run (issue #180).
-		{
-			ifstream macro_stream(macro_file_path, std::ios::binary);
-			if (!macro_stream)
-				throw std::runtime_error("cannot open macro file: " + macro_file_path);
-			std::ostringstream bytes;
-			bytes << macro_stream.rdbuf();
-			if (macro_stream.bad())
-				throw std::runtime_error("cannot read macro file: " + macro_file_path);
-			config_var.macro_text = bytes.str();
-		}
 		std::istringstream filestream(config_var.macro_text);
 		string line;
+		bool beam_on_overridden = false;
 
-		//Parse the file line by line in order to overwrite with user input (e.g. nEvents)
+		// Apply the snapshot line by line, with the --nevents and --input
+		// overrides. Only the command itself (the first token) selects an
+		// override; comments, blank lines and surrounding blanks (also a
+		// Windows CR) are dropped as Geant4's macro reader does (issue #150).
 		while ( std::getline(filestream, line) )
 		{
-			// Ignore surrounding whitespace (including a Windows CR) and blank lines.
-			const auto first = line.find_first_not_of(" \t\r");
-			if (first == std::string::npos) continue;
-			line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
-			// Skip comments before the special cases below, so that a
-			// commented-out /run/beamOn or open command is not executed.
-			if (line[0] == '#') continue;
+			const auto tokens = macro_tokens(line);
+			if (tokens.empty()) continue;
+			line = join_tokens(tokens);
 
-			if ( (nEvents > 0) && (line.find( "/run/beamOn" ) != std::string::npos) )
+			if ( (nEvents >= 0) && (tokens[0] == "/run/beamOn") )
 			{
 				config_var.macro_applied += "/run/beamOn " + std::to_string(nEvents) + "\n";
+				beam_on_overridden = true;
 				runManager->BeamOn(nEvents);
 			}
-			else if ( (input_file_path != "") && (line.find("/generator/hepmcAscii/open") != std::string::npos) )
+			else if ( (input_file_path != "") && (tokens[0] == "/generator/hepmcAscii/open") )
 			{
 				if (input_file_path.find(".hmc") != std::string::npos)
 				{
@@ -514,6 +675,23 @@ int main(int argc, char **argv)
 				apply_command(line);
 			}
 		}
+
+		// The run must have happened as asked (issue #150): a macro without
+		// /run/beamOn, or one whose beam command was only text in a comment,
+		// used to end with status 0 and no (or an old) ROOT file.
+		if (nEvents >= 0 && !beam_on_overridden)
+			throw std::runtime_error("--nevents " + std::to_string(nEvents) + " was given, but the macro " +
+			                         macro_file_path + " has no /run/beamOn command to apply it to");
+		if (runManager->beam_on_calls == 0)
+			throw std::runtime_error("the macro " + macro_file_path + " ran no /run/beamOn: no events were "
+			                         "simulated and no ROOT output was written (for a setup-only run use "
+			                         "/run/beamOn 0 or --nevents 0)");
+		if (runManager->events_completed < runManager->events_requested)
+			throw std::runtime_error(std::to_string(runManager->events_requested) + " events were requested, but only " +
+			                         std::to_string(runManager->events_completed) + " were simulated");
+		if (runManager->events_requested == 0)
+			G4cout << "COCOA: no events requested (/run/beamOn 0 or --nevents 0): geometry and physics were set up, "
+			       << "no ROOT output was written." << G4endl;
 	}
 	else
 	{ // interactive mode : define UI session

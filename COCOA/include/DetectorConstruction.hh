@@ -64,6 +64,13 @@ public:
 	void Build_Iron_Gap_legacy(G4LogicalVolume *expHallLV);
 	long double theta_min;
 
+	// Path of a geometry sidecar file: explicit_path if set, otherwise
+	// output_path with ".root" replaced by ".geometry.<suffix>"; empty if
+	// both are empty. main() uses it to check the paths before any file is
+	// written (issue #149).
+	static std::string GeometryOutputPath(const std::string &explicit_path, const std::string &output_path,
+	                                      const std::string &suffix);
+
 private:
 	// G4VPhysicalVolume*   fGapPV;      // the gap physical volume
 

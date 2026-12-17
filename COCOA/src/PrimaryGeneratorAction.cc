@@ -40,6 +40,9 @@
 #include "G4ParticleDefinition.hh"
 #include "G4SystemOfUnits.hh"
 #include "Randomize.hh"
+#include "Config_reader_var.hh"
+
+#include <stdexcept>
 
 
 PrimaryGeneratorAction::PrimaryGeneratorAction()
@@ -87,6 +90,15 @@ PrimaryGeneratorAction::~PrimaryGeneratorAction()
 void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
 {
 	// auto runAction = (OutputRunAction *)G4RunManager::GetRunManager()->GetUserRunAction();
+	// A material scan needs the geantino gun (fParticleGun_, which /gun/
+	// commands do not reach): the scan columns are filled only by geantinos
+	// shot along the drawn direction. A HepMC or Pythia event wrote zero
+	// lengths at eta = phi = 0 (issue #157). Reported by main() as
+	// "COCOA: fatal error", exit status 1.
+	if (Config_reader_var::GetInstance().Type_of_running == "Detector_Geantino" &&
+	    fCurrentGeneratorName != "particleGun")
+		throw std::runtime_error("Type_of_running Detector_Geantino needs /generator/select particleGun "
+		                         "(geantinos from the origin), not '" + fCurrentGeneratorName + "'");
 	if (fCurrentGenerator)
 	{
 		//* particleGun

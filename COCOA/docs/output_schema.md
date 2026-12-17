@@ -248,7 +248,8 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 ## Geantino material scan (`Type_of_running: Detector_Geantino`)
 
 With `/generator/select particleGun` (`macro/Geant4Gun/geantino_scan.in`), each
-event is one geantino from the origin. Its direction is drawn uniformly in
+event is one geantino from the origin. Another generator (HepMC, Pythia) stops
+the run with status 1 (issue #157: it wrote all-zero scan rows at η = φ = 0). Its direction is drawn uniformly in
 
 ```
 /generator/geantino/eta -3 3                    # default -3 3; |eta| <= 10
@@ -341,6 +342,13 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `in_tracker` | int | 1 if the volume belongs to the tracker region. |
 
 ## Configuration keys
+
+`Type_of_running` selects what is simulated and written: `Standard` (default
+when the key is absent; the tables of this document), `Detector_Response`,
+`Detector_Geantino` (material scan, below), `TopoClustering_debug`,
+`PFlow_debug` or `PFlow_debug_E_p_template`. Any other value stops the run with
+status 1 before an event is simulated (issue #114: an unknown value wrote only
+`event_id` and `run_seed`, with status 0).
 
 ```jsonc
 "Fiducial_cuts": {

@@ -1,4 +1,4 @@
-"""Full-executable regressions for run inputs (issues #149-#152).
+"""Full-executable regressions for run inputs (issues #149-#152, #100, #114, #157).
 
 Run in the COCOA runtime: python COCOA/tests/test_input_checks.py EXECUTABLE
 Requires uproot. Retains artifacts in a temporary directory.
@@ -30,6 +30,15 @@ status 1 before any file is written, and the input keeps its checksum:
   key, text after the closing brace and a second object stop the run with
   status 1; comments are accepted, and the shipped variations B0-B4 and
   example_no_services are read.
+#100, a second /run/beamOn with events stops the run with status 1 (the run
+  recreates the ROOT file: before, only the last run's events were kept, with
+  status 0); /run/beamOn 0 before or after the run is accepted.
+#114, Type_of_running must be a supported mode: "Standrad" (with a
+  suggestion) and "PFlow_debug_E_p_templat" stop the run with status 1 before
+  any event; without the key the run is Standard (full event tables).
+#157, Detector_Geantino needs the geantino gun: a HepMC photon stops the run
+  with status 1 (before: an all-zero scan row at eta = phi = 0); two gun
+  events give non-zero scan rows.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -250,6 +259,62 @@ def main():
                               text=json.dumps(minbias))
             assert status == 0, f"exit {status}"
         cases[f"shipped_{shipped.stem}"] = shipped_variation
+
+    # ---- #100 ------------------------------------------------------------
+    gun = "/generator/select particleGun\n"
+
+    @case
+    def two_runs(folder):
+        rejected(*run(folder, ["-o", "out.root"], mac=gun + "/run/beamOn 1\n/run/beamOn 1\n"),
+                 "a second /run/beamOn with events")
+
+    @case
+    def two_runs_with_n(folder):
+        rejected(*run(folder, ["-n", "1", "-o", "out.root"], mac=gun + "/run/beamOn 3\n/run/beamOn 3\n"),
+                 "a second /run/beamOn with events")
+
+    @case
+    def setup_runs_around_run(folder):
+        status, _ = run(folder, ["-o", "out.root"], mac=gun + "/run/beamOn 0\n/run/beamOn 2\n/run/beamOn 0\n")
+        assert status == 0, f"exit {status}"
+        assert events(folder / "out.root")[0] == 2
+
+    # ---- #114 ------------------------------------------------------------
+    @case
+    def mode_typo(folder):
+        rejected(*run(folder, ["-o", "out.root"], text=json.dumps(dict(config, Type_of_running="Standrad"))),
+                 "did you mean 'Standard'")
+        assert not (folder / "out.root").exists()
+
+    @case
+    def mode_pflow_typo(folder):
+        rejected(*run(folder, ["-o", "out.root"],
+                      text=json.dumps(dict(config, Type_of_running="PFlow_debug_E_p_templat"))),
+                 "is not a supported mode")
+
+    @case
+    def mode_missing(folder):
+        variant = {k: v for k, v in config.items() if k != "Type_of_running"}
+        status, _ = run(folder, ["-o", "out.root"], text=json.dumps(variant))
+        assert status == 0, f"exit {status}"
+        with uproot.open(folder / "out.root") as f:
+            assert {"particle_pdgid", "cell_e"} <= set(f["Out_Tree"].keys())
+            assert str(f["RunInfo"]["type_of_running"].array(library="np")[0]) == "Standard"
+
+    # ---- #157 ------------------------------------------------------------
+    geantino_config = json.dumps(dict(config, Type_of_running="Detector_Geantino"))
+
+    @case
+    def geantino_mode_hepmc(folder):
+        rejected(*run(folder, ["-o", "out.root"], text=geantino_config), "needs /generator/select particleGun")
+
+    @case
+    def geantino_mode_gun(folder):
+        status, _ = run(folder, ["-o", "out.root"], text=geantino_config, mac=gun + "/run/beamOn 2\n")
+        assert status == 0, f"exit {status}"
+        with uproot.open(folder / "out.root") as f:
+            x0 = f["Out_Tree"]["geantino_radiation_length_layers"].array(library="np")
+        assert len(x0) == 2 and all(sum(row) > 0 for row in x0), x0
 
     def attempt(item):
         name, function = item

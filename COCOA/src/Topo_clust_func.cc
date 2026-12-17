@@ -38,14 +38,14 @@ Topo_clust_func::Topo_clust_func(std::vector<std::vector<std::vector<Cell>>> &ce
                     local_cell.add_neutral_energy(-1 * local_cell.get_neutral_energy());
                 }
 
-                if(topo_config.cluster_negative_energy_cells)
-                {
-                    local_cell.set_signal_to_noise(fabs(local_cell.get_total_energy() / geometry.layer_noise.at(ilay))); //sigma not signed
-                }
-                else
-                {
-                    local_cell.set_signal_to_noise(local_cell.get_total_energy() / geometry.layer_noise.at(ilay)); //sigma signed (negative energy cells will not be 4-2-0 clustered)
-                }
+                // |E|/sigma: clusters grow through, and take in, cells of
+                // either sign, so that noise-only cells contribute zero on
+                // average. With the signed ratio, only upward noise
+                // fluctuations passed the neighbour and perimeter thresholds,
+                // about +0.4 sigma per clustered cell (issue #28). Whether a
+                // negative cell can also seed a cluster is decided in
+                // find_seed_cells.
+                local_cell.set_signal_to_noise(fabs(local_cell.get_total_energy() / geometry.layer_noise.at(ilay)));
             }
         }
     }
@@ -117,7 +117,10 @@ void Topo_clust_func::find_seed_cells(std::vector<Cell *> &seeds)
             {		
                 Cell &local_cell = Cells_Array.at(ilay).at(ieta).at(iphi);
                 float local_sigma = local_cell.get_signal_to_noise();
-                if (local_sigma > topo_config.sigma_threshold_for_seed_cells)
+                // Seeds need positive energy unless negative-energy clusters
+                // are requested (cluster_negative_energy_cells).
+                if (local_sigma > topo_config.sigma_threshold_for_seed_cells &&
+                    (topo_config.cluster_negative_energy_cells || local_cell.get_total_energy() > 0))
                 {
                     n += 1;
                     insert_to_order_cell_list(local_cell, seeds);

@@ -229,6 +229,17 @@ HepMC event. Neutrinos can be nodes without a `particle_*` row.
 `track_parent_idx` → `particle_*`), `topo_*`, `true_jet_*`, `topo_jet_*`,
 graph-edge branches, and, if enabled, `pflow_*`, `pflow_jet_*` and `supercluster_*`.
 
+Topo-clusters follow a 4-2-0 scheme on |E|/σ (σ: `Noise_in_ECAL`/`Noise_in_HCAL`
+of the cell's layer; thresholds `TopoClustering.sigma_threshold_for_seed_cells`,
+`..._neighboring_cells`, `..._last_cells`). Neighbours and perimeter cells of
+either sign are taken in, so cells without a deposit add zero noise on average
+and `cell_e` can be negative. Seeds need E > 0 unless
+`cluster_negative_energy_cells` is true. Clusters with net energy ≤ 0 are
+removed. Before issue #28 the neighbour and perimeter thresholds were applied to
+the signed E/σ (with the default `cluster_negative_energy_cells: false`): only
+upward noise fluctuations were clustered, about +0.4σ per clustered cell, or
++50 to +80 GeV of noise per ttbar event (9–12 % of the clustered energy).
+
 With `Do_superclustering` enabled, conversion legs are also passed to the track
 emulation. Their tracks have `track_parent_idx ≥ len(particle_*)`; the leg's row
 in `conv_el_*` is `track_parent_idx - len(particle_*)`.

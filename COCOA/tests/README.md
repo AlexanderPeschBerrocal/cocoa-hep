@@ -21,6 +21,7 @@ python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
 python COCOA/tests/test_random_seed.py /path/to/build/COCOA
 python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
+python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -130,6 +131,12 @@ filled with aluminium, +51 % mass). Two G4_C components with density scales
 that round alike (1.06251 and 1.0625, 0.000149 and 0.0001, in both orders) must
 each get their own density, and the same scale twice the same material (issue
 #174: before, the second could reuse the first one's material).
+
+The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
+photons each. Clustered cells without any deposit hold only noise; they must
+average 0σ with about half negative, and every cluster must have a positive
+seed (issue #28: before, only cells with E/σ > 0 passed the neighbour and
+perimeter thresholds, +0.8σ on average and none negative).
 
 The GDML-extraction suite (a second, standard library only) checks
 `util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep

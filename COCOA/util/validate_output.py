@@ -336,7 +336,21 @@ def run_checks(d: Data) -> Checker:
     if "track" in length:
         n_legs = rows("conv_el")
         # Conversion-leg tracks (superclustering) have track_parent_idx = n_particle + conv_el row.
-        c.check(valid_index(a["track_parent_idx"], n_particle + n_legs, 0), "track_parent_idx -> particle_* (+ conv_el_* legs)")
+        parent_ok = valid_index(a["track_parent_idx"], n_particle + n_legs, 0)
+        c.check(parent_ok, "track_parent_idx -> particle_* (+ conv_el_* legs)")
+        if (parent_ok and "particle" in length and "particle_track_idx" in keys
+                and valid_index(a["particle_track_idx"], n_track)):
+            # The writer derives particle_track_idx from track ownership, so a
+            # particle may only point at its own track, and the track of a
+            # particle (not of a conversion leg) must be the one it points at
+            # (issue #185: bounds alone let any particle claim any track).
+            to_track, parent = a["particle_track_idx"], a["track_parent_idx"]
+            claimed = to_track >= 0
+            own = parent[to_track[claimed]] == ak.local_index(to_track)[claimed]
+            of_particle = parent < n_particle
+            mutual = to_track[parent[of_particle]] == ak.local_index(parent)[of_particle]
+            c.check(bool(ak.all(own)) and bool(ak.all(mutual)),
+                    "particle_track_idx and track_parent_idx are inverse (both directions)")
         if "pflow" in length and "track_pflow_object_idx" in keys:
             c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
     if "particle_to_node_idx" in keys and "cell" in length:

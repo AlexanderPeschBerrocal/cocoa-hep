@@ -280,15 +280,44 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
                 return False
             return True
 
-        idx = r["primary_photon_particle_idx"]
+        # Links are checked per event before they are used as indices: a
+        # negative index would silently select the last row and could make a
+        # corrupt association compare equal, a too large one raised IndexError
+        # (issue #184). A bad link is a named failure; the mappings that need
+        # it are skipped.
+        def rows_of(arrays, prefix, prefer=()):
+            names = [k for k in prefer if k in arrays.fields] + [k for k in arrays.fields if k.startswith(prefix)]
+            return ak.num(arrays[names[0]], axis=1) if names else None
+
+        def link_ok(arrays, name, side, upper, lower):
+            if name not in arrays.fields or upper is None:
+                return True
+            index = arrays[name]
+            ok = len(index) == 0 or bool(ak.all((index >= lower) & (index < upper), axis=None))
+            if not ok:
+                print(f"  {name} ({side}) has links outside [{lower}, rows) in some event")
+                failures.append(f"invalid link: {name} ({side})")
+            return ok
+
+        n_particles = rows_of(n, "particle_", ("particle_pdgid",))
+        n_vertices = rows_of(n, "conv_vtx_", ("conv_vtx_in_particle_idx",))
+        n_new_legs = rows_of(n, "conv_el_", ("conv_el_vtx_idx",))
+        n_ref_legs = rows_of(r, "conv_el_", ("conv_el_primary_photon_idx",))
+        photons_ok = link_ok(r, "primary_photon_particle_idx", "reference", n_particles, 0)
+        legs_ok = (link_ok(n, "conv_el_vtx_idx", "candidate", n_vertices, 0)
+                   & link_ok(n, "conv_vtx_in_particle_idx", "candidate", n_particles, -1))
+        cells_ok = (link_ok(r, "cell_conv_el_idx", "reference", n_ref_legs, -1)
+                    & link_ok(n, "cell_conv_el_idx", "candidate", n_new_legs, -1))
+
+        idx = r["primary_photon_particle_idx"] if photons_ok else None
         for old, column in LEGACY_PHOTON_MAP.items():
-            if not usable(["primary_photon_" + old], [column]):
+            if not usable(["primary_photon_" + old], [column]) or idx is None:
                 continue
             ok = equal(r["primary_photon_" + old], n[column][idx])
             print(f"  primary_photon_{old} == {column}: {ok}")
             if not ok:
                 failures.append(f"primary_photon_{old}")
-        if usable(["primary_photon_converted"], ["particle_end_process_type", "particle_end_process_subtype"]):
+        if usable(["primary_photon_converted"], ["particle_end_process_type", "particle_end_process_subtype"]) and idx is not None:
             converted = (n["particle_end_process_type"][idx] == 2) & (n["particle_end_process_subtype"][idx] == 14)
             ok = equal(r["primary_photon_converted"], ak.values_astype(converted, np.int32))
             print(f"  primary_photon_converted == ended by conversion: {ok}")
@@ -297,29 +326,29 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
 
         leg_columns = ["conv_vtx_in_particle_idx", "conv_el_vtx_idx"]
         primary_leg = None
-        if not [k for k in leg_columns if k not in new_keys]:
+        if legs_ok and not [k for k in leg_columns if k not in new_keys]:
             primary_leg = n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
         for c in ("q", "px", "py", "pz"):
-            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns):
+            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns) or primary_leg is None:
                 continue
             ok = equal(r["conv_el_" + c], n["conv_el_" + c][primary_leg])
             print(f"  conv_el_{c} == primary-photon legs: {ok}")
             if not ok:
                 failures.append(f"conv_el_{c} (legacy)")
-        if usable(["conv_el_primary_photon_idx"], leg_columns):
+        if usable(["conv_el_primary_photon_idx"], leg_columns) and primary_leg is not None:
             ok = equal(r["conv_el_primary_photon_idx"], n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg])
             print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
             if not ok:
                 failures.append("conv_el_primary_photon_idx (legacy)")
         for c in "xyz":
-            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns):
+            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns) or primary_leg is None:
                 continue
             ok = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg])
             print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok}")
             if not ok:
                 failures.append(f"conv_el_prod_{c} (legacy)")
 
-        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore and primary_leg is not None:
+        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore and primary_leg is not None and cells_ok:
             # Schema-1 leg k is the k-th primary-photon leg in schema 2. The energy
             # attributed to primary-photon legs is unchanged, so a cell that had a
             # value keeps it unless the shower of a secondary-photon leg (absent in

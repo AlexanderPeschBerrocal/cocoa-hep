@@ -52,13 +52,17 @@ exit with 0.
 The output-tools suite (about 30 seconds) simulates one small sample with
 every table (tracks, topo-clusters, particle flow, superclusters, jets,
 conversions, nuclear interactions, truth-graph edges). It requires
-`util/validate_output.py` to pass on it and to report each of 18 deliberate
-corruptions, applied in memory (out-of-range indices, dropped rows, NaN or
-out-of-range values, a wrong seed, a wrong leg PDG ID, `Volumes.material_idx`).
+`util/validate_output.py` to pass on it (the sample includes conversion-leg
+tracks) and to report each deliberate corruption, applied in memory
+(out-of-range indices, dropped rows, NaN or out-of-range values, a wrong seed,
+a wrong leg PDG ID, `Volumes.material_idx`, and particles that claim another
+particle's track, issue #185).
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
-different host.
+different host. Against a synthetic schema-1 reference it must report each
+negative or out-of-range link of the schema-1 mapping as a named failure
+without raising, and accept a valid secondary-photon leg (issue #184).
 
 The transport-limit suite (about 3 minutes) follows a 2 MeV electron produced
 at the origin without longitudinal momentum, which circles in the vacuum of the

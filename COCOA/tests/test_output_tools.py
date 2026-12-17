@@ -6,13 +6,17 @@ Requires uproot, awkward and numpy. Retains artifacts in a temporary directory.
 Simulates one small sample with tracks, topo-clusters, particle flow,
 superclusters, jets, conversions, nuclear interactions and truth-graph edges.
 Then:
-- the validator passes on it (known defects allowed) and reports a new
-  failure for each deliberate corruption, applied in memory; the #15
-  exemption applies only to high-granularity files;
+- the validator passes on it (known defects allowed, conversion-leg tracks
+  included) and reports a new failure for each deliberate corruption, applied
+  in memory, including particles that claim another particle's track (#185);
+  the #15 exemption applies only to high-granularity files;
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
-  but not for a new branch or different provenance.
+  but not for a new branch or different provenance;
+- against a synthetic schema-1 reference, the comparator reports a named
+  failure, without raising, for each out-of-range or negative link of the
+  schema-1 mapping, and accepts a valid secondary-photon leg (#184).
 """
 
 import copy
@@ -165,6 +169,28 @@ def main():
         "node_phi out of range": lambda d: set_value(d, "node_phi", 4.0, first("node_phi")),
         "cell_topo_idx out of range": lambda d: set_value(d, "cell_topo_idx", 99999.0, first("cell_topo_idx")),
     }
+    # Particle <-> track ownership (#185). The sample must contain tracks of
+    # particles and of conversion legs (track_parent_idx >= len(particle_*)).
+    to_track, parent = ak.to_list(a["particle_track_idx"]), ak.to_list(a["track_parent_idx"])
+    n_part = [len(v) for v in to_track]
+    owned = [e for e, p in enumerate(parent) if sum(x < n_part[e] for x in p) >= 2]
+    assert owned, "sample has no event with two particle tracks"
+    assert any(x >= n_part[e] for e, p in enumerate(parent) for x in p), "sample has no conversion-leg track"
+    event = owned[0]
+    tracked = [i for i, t in enumerate(to_track[event]) if t >= 0]
+    untracked = [i for i, t in enumerate(to_track[event]) if t < 0]
+    def swap_links(d):
+        values = ak.to_list(d["particle_track_idx"])
+        i, j = tracked[:2]
+        values[event][i], values[event][j] = values[event][j], values[event][i]
+        return ak.with_field(d, ak.Array(values), "particle_track_idx")
+    corruptions["swapped particle_track_idx links"] = swap_links
+    if untracked:
+        corruptions["particle claims another particle's track"] = lambda d: set_value(
+            d, "particle_track_idx", to_track[event][tracked[0]], event, untracked[0])
+    corruptions["track_parent_idx points to another particle"] = lambda d: set_value(
+        d, "track_parent_idx", tracked[1], event, to_track[event][tracked[0]])
+
     # Calorimeter-face fields must be NaN for legs that did not reach it. Use a
     # leg that did not reach the calorimeter if there is one; without the
     # ID-support iron (config_minbias, #82) usually every leg reaches it, so
@@ -237,6 +263,41 @@ def main():
         failures = compare.compare(reference, candidate(arrays_change, run_level_change), set())
         assert bool(failures) == expect_difference, f"comparator {'missed' if expect_difference else 'falsely reported'}: {name} ({failures})"
         print(f"PASS comparator {'detects' if expect_difference else 'accepts'} {name}", flush=True)
+
+    # --- Schema-1 mapping with invalid links (#184) -------------------------------
+    # One event: primary photon 0 converted; its two legs are conv_el rows 0 and
+    # 1 in both schemas. Cell 1 belongs to leg 0, cell 0 to no leg.
+    old_ref = {"primary_photon_" + k: [[1]] for k in compare.LEGACY_PHOTON_MAP}
+    old_ref.update(primary_photon_particle_idx=[[0]], primary_photon_converted=[[1]],
+                   primary_photon_termination_process_type=[[2]], primary_photon_termination_process_subtype=[[14]],
+                   conv_el_primary_photon_idx=[[0, 0]], cell_conv_el_idx=[[-1, 0]],
+                   **{"conv_el_prod_" + x: [[1, 1]] for x in "xyz"}, **{"conv_el_" + x: [[1, -1]] for x in ("q", "px", "py", "pz")})
+    new_ref = {v: [[1]] for v in compare.LEGACY_PHOTON_MAP.values()}
+    new_ref.update(particle_end_process_type=[[2]], particle_end_process_subtype=[[14]], conv_vtx_in_particle_idx=[[0]],
+                   conv_el_vtx_idx=[[0, 0]], cell_conv_el_idx=[[-1, 0]],
+                   **{"conv_vtx_" + x: [[1]] for x in "xyz"}, **{"conv_el_" + x: [[1, -1]] for x in ("q", "px", "py", "pz")})
+    # Valid: a secondary-photon conversion (no primary) adds leg row 2, which
+    # takes over the unattributed cell 0.
+    secondary = dict(conv_vtx_in_particle_idx=[[0, -1]], conv_el_vtx_idx=[[0, 0, 1]], cell_conv_el_idx=[[2, 0]],
+                     **{"conv_vtx_" + x: [[1, 1]] for x in "xyz"}, **{"conv_el_" + x: [[1, -1, 1]] for x in ("q", "px", "py", "pz")})
+    legacy_cases = {
+        "valid schema-1 mapping": ({}, {}, []),
+        "valid secondary-photon leg": ({}, secondary, []),
+        "negative conv_el_vtx_idx": ({}, {"conv_el_vtx_idx": [[-1, 0]]}, ["invalid link: conv_el_vtx_idx (candidate)"]),
+        "conv_el_vtx_idx out of range": ({}, {"conv_el_vtx_idx": [[9, 0]]}, ["invalid link: conv_el_vtx_idx (candidate)"]),
+        "conv_vtx_in_particle_idx -2": ({}, {"conv_vtx_in_particle_idx": [[-2]]}, ["invalid link: conv_vtx_in_particle_idx (candidate)"]),
+        "cell_conv_el_idx -2 (candidate)": ({}, {"cell_conv_el_idx": [[-2, 0]]}, ["invalid link: cell_conv_el_idx (candidate)"]),
+        "cell_conv_el_idx 5 (reference)": ({"cell_conv_el_idx": [[-1, 5]]}, {}, ["invalid link: cell_conv_el_idx (reference)"]),
+        "primary_photon_particle_idx -1": ({"primary_photon_particle_idx": [[-1]]}, {}, ["invalid link: primary_photon_particle_idx (reference)"]),
+    }
+    for name, (ref_change, new_change, expected) in legacy_cases.items():
+        try:
+            failures = compare.compare(compare.Output("ref", ak.Array({**old_ref, **ref_change}), {}),
+                                       compare.Output("new", ak.Array({**new_ref, **new_change}), {}), set())
+        except Exception as error:
+            raise AssertionError(f"comparator raised on {name}: {type(error).__name__}: {error}") from error
+        assert failures == expected, f"comparator on {name}: {failures}, expected {expected}"
+        print(f"PASS comparator schema-1 mapping, {name}: {failures or 'no difference'}", flush=True)
 
 
 if __name__ == "__main__":

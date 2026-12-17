@@ -78,17 +78,28 @@ long double GetPhi(long double px, long double py) {
 	return phi;    
 }
 
+std::string DetectorConstruction::GeometryOutputPath(const std::string &explicit_path,
+                                                     const std::string &output_path,
+                                                     const std::string &suffix)
+{
+  if (!explicit_path.empty())
+    return explicit_path;
+  std::string out = output_path;
+  if (out.empty())
+    return out;
+  const std::string root_suffix = ".root";
+  if (out.size() >= root_suffix.size() &&
+      out.compare(out.size() - root_suffix.size(), root_suffix.size(), root_suffix) == 0)
+    out.erase(out.size() - root_suffix.size());
+  return out + ".geometry." + suffix;
+}
+
 std::string DetectorConstruction::MakeGeometryOutputPath(const std::string &explicit_path,
                                                          const std::string &suffix) const
 {
-  if (!explicit_path.empty())
-  {
-    return explicit_path;
-  }
-
   // Output_file_path already includes a --output override (see COCOAMain.cc).
-  std::string out = config_json_var.Output_file_path;
-  if (out.empty())
+  const std::string path = GeometryOutputPath(explicit_path, config_json_var.Output_file_path, suffix);
+  if (path.empty())
   {
     G4ExceptionDescription description;
     description << "Cannot derive the path of the " << suffix << " geometry file: "
@@ -97,17 +108,7 @@ std::string DetectorConstruction::MakeGeometryOutputPath(const std::string &expl
     G4Exception("DetectorConstruction::MakeGeometryOutputPath", "COCOA_GEOM001",
                 FatalException, description);
   }
-
-  const std::string root_suffix = ".root";
-  if (out.size() >= root_suffix.size() &&
-      out.compare(out.size() - root_suffix.size(),
-                  root_suffix.size(),
-                  root_suffix) == 0)
-  {
-    out.erase(out.size() - root_suffix.size());
-  }
-
-  return out + ".geometry." + suffix;
+  return path;
 }
 
 DetectorConstruction::DetectorConstruction(Geometry_definition Geometry): G4VUserDetectorConstruction()

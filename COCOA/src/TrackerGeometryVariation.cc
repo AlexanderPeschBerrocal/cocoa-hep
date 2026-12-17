@@ -146,6 +146,8 @@ TrackerGeometryVariation TrackerGeometryVariation::FromFile(const std::string &p
     Json::CharReaderBuilder builder;
     builder["allowComments"] = true;
     builder["rejectDupKeys"] = true;
+    // A second object or trailing text was ignored (issue #152).
+    builder["failIfExtra"] = true;
     Json::Value root;
     std::string errors;
     if (!Json::parseFromStream(builder, file, &root, &errors))

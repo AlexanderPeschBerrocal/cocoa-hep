@@ -289,11 +289,11 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `command_line` | string | Full command line. |
 | `config_path`, `config_json` | string | Path and verbatim content of the JSON config. |
 | `macro_path`, `macro_text` | string | Path and verbatim content of the macro, byte for byte as read once before execution (also from a pipe such as `/dev/stdin`; before issue #180 the path was read again at the end, which lost piped macros and could record later edits). |
-| `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. |
+| `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
 | `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (splitmix64, never 0). `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
-| `n_events_requested` | int | `--nevents`; -1 if taken from the macro. |
+| `n_events_requested` | int | `--nevents`; -1 if taken from the macro. (`--nevents 0` is a setup-only run that writes no ROOT file.) |
 | `n_events_processed` | int | Number of events in this file. |
 | `type_of_running` | string | `Type_of_running` from the config. |
 | `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement and solid parameters at full double precision, including the operands and operand transforms of Boolean solids and the vertices of tessellated solids; material name, density, state, temperature, pressure, mean excitation energy and element composition). Equal fingerprints mean identical geometries. Algorithm version `geometry_fingerprint_version`. |

@@ -23,6 +23,7 @@ python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
 python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
 python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
+python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -279,6 +280,21 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 `pi/2` in both viewers (issue #175: read as 0, as degrees, or as 0), errors for
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
+
+The input-check suite (about 30 seconds, 31 cases in parallel) covers issues
+#149-#152. An output that names an input or another output (`-o` equal to
+`-c`, a relative alias of the macro, a symbolic link to the configuration, a
+hard link to the `--input` file, the HepMC file opened by the macro, a geometry
+JSON at the ROOT output or at the `-g` variation file) stops the run with
+status 1, leaving the input's checksum unchanged; an old output is still
+replaced. "/control/echo next # /run/beamOn 1" and a macro of only a comment
+run no events and stop with status 1, with and without `--nevents`; an inline
+comment after `/run/beamOn` is dropped, an echo mentioning
+`/generator/hepmcAscii/open` is kept with `--input`, and `/run/beamOn 0` or
+`--nevents 0` are setup-only runs without a ROOT file. `--nevents` 1e3, ten
+and -1 and `--seed` 5.2 and 12abc are rejected. A repeated configuration key,
+text after the closing brace and a second object or trailing text in a
+variation file are rejected; comments and the shipped variations are accepted.
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

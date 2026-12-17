@@ -180,7 +180,7 @@ the incoming particle immediately before the interaction.
 | `in_creator_type`, `in_creator_subtype` | int | Process that created the incoming particle; -1 for primaries. Distinguishes e.g. bremsstrahlung, decay and hadronic photons. |
 | `in_prod_x`, `in_prod_y`, `in_prod_z` | float | Production vertex of the incoming particle. |
 | `in_x0`, `in_lambda` | float | Material traversed by the incoming particle inside the tracker region from its production up to the interaction (or up to its first exit from the region, if it re-entered before interacting), in X0 and λ_I. |
-| `in_g4_track_id` | int | Geant4 track ID (information only). |
+| `in_g4_track_id` | int | Geant4 track ID (information only; > 0, and for a primary its `particle_g4_track_id`). |
 
 ### Outgoing-particle columns
 
@@ -295,7 +295,9 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. |
 | `n_events_processed` | int | Number of events in this file. |
 | `type_of_running` | string | `Type_of_running` from the config. |
-| `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement and solid parameters at full double precision; material name, density, state, temperature, pressure, mean excitation energy and element composition). Equal fingerprints mean identical geometries. |
+| `geometry_fingerprint` | string | MD5 over all placed volumes (path, placement and solid parameters at full double precision, including the operands and operand transforms of Boolean solids and the vertices of tessellated solids; material name, density, state, temperature, pressure, mean excitation energy and element composition). Equal fingerprints mean identical geometries. Algorithm version `geometry_fingerprint_version`. |
+| `geometry_fingerprint_version` | int | 2 since issue #171. Files without it have version 1, which wrote solid parameters at 6 significant digits and missed e.g. a Boolean cut or a mesh vertex moved by 0.1 µm. |
+| `geometry_fingerprint_v1` | string | The fingerprint of the same geometry with the version-1 algorithm, to match files written before #171 (it equals their `geometry_fingerprint`). `util/compare_outputs.py` uses it automatically when one of the two files predates version 2. |
 | `tracker_region_r_max_mm`, `tracker_region_abs_z_max_mm` | float | Extent of the tracker region. |
 | `calorimeter_max_abs_eta` | float | Pseudorapidity reach of the calorimeter (`Max_eta_of_endcap_region`). |
 | `truth_record_secondary_conversions`, `truth_record_conversion_secondary_photon_e_min_mev` | int, float | Effective conversion recording settings. |
@@ -604,6 +606,11 @@ Mapping of the former photon branches:
     it points at), graph edges,
     `particle_to_node_idx` (graph nodes: cells, then tracks), jet constituents,
     supercluster members, and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
+    the material of a vertex or end state is its volume's material
+    (`Volumes.material_idx`), truth vertices lie in tracker volumes and
+    `particle_end_in_tracker` agrees with `Volumes.in_tracker`; nuclear
+    subtypes are 121, 131 or 141; incoming Geant4 track IDs are positive and
+    a primary's equals its `particle_g4_track_id`;
     both columns of every edge pair (and `particle_to_node_idx`/`_weight`)
     are present or both absent; `node_idx` is the row number; `cell_layer` is
     below the configured number of layers (sublayers in `High_Tree`, read from

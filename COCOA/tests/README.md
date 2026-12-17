@@ -22,6 +22,7 @@ python COCOA/tests/test_random_seed.py /path/to/build/COCOA
 python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
 python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
+python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
@@ -65,7 +66,11 @@ losing energy before the calorimeter, a lost event graph, and a graph although
 recording was disabled). Valid variations must pass: a triplet conversion, the
 last layer, the barrel/endcap corner, a photon that returns from the
 calorimeter and is absorbed in the tracker, an absent edge pair, and no graph
-with recording disabled.
+with recording disabled. Valid but inconsistent links must be reported with
+event and row (issues #170, #172): a material that is not the volume's, a
+conversion in a non-tracker volume, a flipped `particle_end_in_tracker`, a
+nuclear subtype 14, an incoming track ID of -1 and a primary's vertex with
+another track's ID.
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
@@ -154,6 +159,13 @@ photons each. Clustered cells without any deposit hold only noise; they must
 average 0σ with about half negative, and every cluster must have a positive
 seed (issue #28: before, only cells with E/σ > 0 passed the neighbour and
 perimeter thresholds, +0.8σ on average and none negative).
+
+The geometry-fingerprint suite (about 1 minute) imports a GDML tracker with
+a box minus a box (G4SubtractionSolid) and a tetrahedral G4TessellatedSolid.
+`RunInfo.geometry_fingerprint` (version 2) must be the same for the same
+geometry and change when the cut moves by 0.1 µm or 1 µm or a mesh vertex by
+0.1 µm; `geometry_fingerprint_v1` must reproduce the old algorithm, which
+missed the 0.1 µm changes (issue #171).
 
 The GDML-extraction suite (a second, standard library only) checks
 `util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep

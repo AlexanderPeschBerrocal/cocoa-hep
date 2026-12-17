@@ -1,4 +1,4 @@
-"""Full-executable regressions for barrel_service_dr_mm (issue #41).
+"""Full-executable regressions for barrel_service_dr_mm (issues #41, #167).
 
 Run in the COCOA runtime: python COCOA/tests/test_service_shift.py EXECUTABLE
 Requires numpy. Retains artifacts in a temporary directory.
@@ -10,7 +10,12 @@ calorimeter segmentation:
   copper) unchanged;
 - a shift of -0.1 mm is accepted, -10 mm is rejected when the variation is
   read, with exit status 1 and a message naming barrel_service_dr_mm (it used to
-  abort in Geant4 with GeomSolids0002).
+  abort in Geant4 with GeomSolids0002);
+- {"5": 3, "6": 20} shifts both layers, each by its own amount;
+- a layer key other than the literal "0" to "8" is rejected with exit status 1:
+  aliases of layer 1 ({"1": 0, "01": 5} in both orders, "+1", " 1", "1.0"),
+  "-0" and "9". Before #167 "01", "+1" and " 1" were read as layer 1, and with
+  {"1": 0, "01": 5} one of the two shifts was silently dropped.
 """
 
 import copy
@@ -40,7 +45,7 @@ def main():
     photon = (f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {cocoa / 'tests/fixtures/photon.hmc'}\n"
               "/run/beamOn 1\n")
 
-    def run(name, variation=None, expected=0):
+    def run(name, variation=None, expected=None):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -60,30 +65,31 @@ def main():
         if expected:
             assert result.returncode == 1, f"{name}: exit {result.returncode}; see {folder}"
             # Invalid variation files are reported as "ERROR: Tracker geometry variation (...)".
-            assert "barrel_service_dr_mm" in text and "must be >= -0.2 mm" in text, name
+            assert "barrel_service_dr_mm" in text and expected in text, (name, expected)
             assert "GeomSolids0002" not in text, name
             print(f"PASS {name}: rejected", flush=True)
             return None
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
         return json.loads((folder / "events.geometry.json").read_text())["volumes"]
 
-    def layer6(volumes):
-        """Board/copper volumes, carbon-support volume and cooling-pipe placement radii of barrel layer 6."""
+    def layer6(volumes, layer=6):
+        """Board/copper volumes, carbon-support volume and cooling-pipe placement radii of a barrel layer."""
         out = {"pipe_r": []}
         for v in volumes:
             name = v["logical_name"]
-            if name == "Inner_Detailed_ElectronicsBoard_LV_6":
+            if name == f"Inner_Detailed_ElectronicsBoard_LV_{layer}":
                 out["board"] = v["cubic_volume_mm3"]
-            elif name == "Inner_Detailed_ElectronicsCopper_LV_6":
+            elif name == f"Inner_Detailed_ElectronicsCopper_LV_{layer}":
                 out["copper"] = v["cubic_volume_mm3"]
-            elif name == "Inner_Detailed_Carbon_LV_6":
+            elif name == f"Inner_Detailed_Carbon_LV_{layer}":
                 out["carbon"] = v["cubic_volume_mm3"]
-            elif name == "Inner_Detailed_CoolingPipe_LV_6":
+            elif name == f"Inner_Detailed_CoolingPipe_LV_{layer}":
                 x, y, _ = v["global_translation_mm"]
                 out["pipe_r"].append(math.hypot(x, y))
         return out
 
-    nominal = layer6(run("nominal"))
+    nominal_volumes = run("nominal")
+    nominal = layer6(nominal_volumes)
     shifted = layer6(run("shift_plus20", {"name": "shift", "barrel_service_dr_mm": {"6": 20.0}}))
     assert len(nominal["pipe_r"]) == len(shifted["pipe_r"]) == 8, (nominal["pipe_r"], shifted["pipe_r"])
     assert np.allclose(sorted(shifted["pipe_r"]), np.array(sorted(nominal["pipe_r"])) + 20.0, atol=1e-6)
@@ -95,7 +101,21 @@ def main():
 
     run("shift_minus0p1", {"name": "small", "barrel_service_dr_mm": {"6": -0.1}})
     print("PASS shift -0.1 mm: accepted", flush=True)
-    run("shift_minus10", {"name": "inward", "barrel_service_dr_mm": {"6": -10.0}}, expected=1)
+    run("shift_minus10", {"name": "inward", "barrel_service_dr_mm": {"6": -10.0}}, expected="must be >= -0.2 mm")
+
+    # Issue #167: two layers at once, each with its own shift.
+    both = run("shift_5_and_6", {"name": "two", "barrel_service_dr_mm": {"5": 3.0, "6": 20.0}})
+    for layer, dr in ((5, 3.0), (6, 20.0)):
+        before, after = layer6(nominal_volumes, layer)["pipe_r"], layer6(both, layer)["pipe_r"]
+        assert before and len(before) == len(after), (layer, before, after)
+        assert np.allclose(sorted(after), np.array(sorted(before)) + dr, atol=1e-6), (layer, before, after)
+    print("PASS layers 5 and 6 shifted by 3 mm and 20 mm in one variation", flush=True)
+
+    # Issue #167: only the literal keys "0" to "8" name a layer.
+    for name, shifts in (("alias_01_after", {"1": 0.0, "01": 5.0}), ("alias_01_before", {"01": 5.0, "1": 0.0}),
+                         ("alias_plus", {"+1": 5.0}), ("alias_space", {" 1": 5.0}), ("alias_float", {"1.0": 5.0}),
+                         ("minus_zero", {"-0": 5.0}), ("layer_9", {"9": 5.0})):
+        run(name, {"name": name, "barrel_service_dr_mm": shifts}, expected='must be one of the keys "0" to "8"')
     print("PASS: barrel service shift", flush=True)
 
 

@@ -30,8 +30,16 @@ with `util/cmssw/dump_cms_tracker.sh`, see
   tan θ(`Max_eta_of_barrel_region`), 1500 mm × 3194 mm in the shipped configs)
   at its position in that world. A volume that the file places twice (the CMS
   beam pipe, once per side) is placed twice. Nothing inside a listed volume is
-  changed. Placements through replicas or parameterised volumes and reflected
-  placements are rejected.
+  changed. Placements through replicas or parameterised volumes are rejected.
+- **Reflections.** A placement with a reflection (`<scale>` with a negative
+  determinant), of a listed volume or of one of its mothers, is imported as
+  well (issue #228). Geant4's GDML reader turns it into a reflected copy of
+  the volume, a logical volume of its own with reflected solid and daughters,
+  placed with the remaining proper rotation. Such copies carry the name of
+  the volume they reflect plus `_refl` (`<prefix><name>_refl`) in the
+  `Volumes` tree and the geometry exports. List the volume itself, not its
+  `_refl` copy: that stops the run. The CMS tracker dumps below contain no
+  reflections (their `<scale>` elements are all positive).
 - **COCOA's tracker is not built:** no silicon layers or disks, no backing, no
   ID-support iron, no detailed tracker material, no `MagField_LV`. The keys
   that configure them (`Use_inner_detector`, `Use_ID_support`,

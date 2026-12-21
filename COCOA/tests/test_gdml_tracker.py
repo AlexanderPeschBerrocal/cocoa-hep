@@ -11,6 +11,12 @@ segmentation, config_default.json without COCOA's tracker keys):
   at their positions in the file's world: the tracker X0 of every geantino
   agrees with a TGeo ray trace of the input file along the same direction,
   and both shell copies and the slab are hit;
+- reflections (issue #228): with the second holder mirrored in z, a listed
+  holder is imported twice (ordinary and reflected copy, at their positions
+  in the geometry JSON), the shell inside the mirrored holder sits at its
+  mirrored position (X0 matches TGeo traces of the input and the exported
+  GDML), the copies are named <name>_refl, and listing a _refl copy is
+  rejected;
 - names: imported volumes and materials carry the prefix, the pointer suffix
   is gone, COCOA builds none of its tracker volumes, RunInfo records file,
   MD5, volumes and prefix and use_inner_detector = 0;
@@ -209,6 +215,65 @@ def main():
     assert run_info["use_inner_detector"][0] == 0 and run_info["use_id_support"][0] == 0
     assert run_info["layer_backing_material"][0] == ""
     print("PASS names: prefixed, no pointer suffix, no COCOA tracker volumes; RunInfo records the import", flush=True)
+
+    # --- Reflected placements (issue #228) --------------------------------------
+    # HolderB mirrored in z: the shell sits 100 mm above the holder centre,
+    # i.e. at z = -1900 mm instead of -2100 mm (half length 1000 mm). The
+    # reader makes reflected copies Holder_refl and Shell_refl of their own;
+    # they used to be dropped silently next to the ordinary HolderA copy.
+    reflected_gdml = output / "synthetic_reflected.gdml"
+    mirrored = SYNTHETIC_GDML.replace(
+        '<position name="p6" x="0" y="0" z="-2000" unit="mm"/>',
+        '<position name="p6" x="0" y="0" z="-2000" unit="mm"/><scale name="mirror" x="1" y="1" z="-1"/>')
+    assert mirrored != SYNTHETIC_GDML
+    reflected_gdml.write_text(mirrored)
+
+    def global_z(folder, logical_names):
+        dump = json.loads(next(folder.glob("*.geometry.json")).read_text())
+        return sorted((volume["global_translation_mm"][2], volume["logical_name"]) for volume in dump["volumes"]
+                      if volume["logical_name"] in logical_names)
+
+    # A listed volume placed directly with and without a reflection.
+    config = variant(lambda g: g["Tracker_gdml"].update(file=str(reflected_gdml), volumes=["Holder"]))
+    config["Save_geometry_json"] = True
+    folder, text = run("reflected_listed", config)
+    assert "Tracker_gdml: imported" in text and "2 placement(s) of 1 volume(s)" in text, \
+        re.findall(r"Tracker_gdml: imported.*", text)
+    placed = global_z(folder, {PREFIX + "Holder", PREFIX + "Holder_refl"})
+    assert [(round(z, 6), name) for z, name in placed] == [(-2000, PREFIX + "Holder_refl"), (200, PREFIX + "Holder")], placed
+    print(f"PASS reflected_listed: ordinary and reflected copies imported ({placed})", flush=True)
+
+    # A listed volume below a reflected mother: transport, export and names.
+    config = variant(lambda g: g["Tracker_gdml"].update(file=str(reflected_gdml)))
+    config.update(Save_geometry_gdml=True, Save_geometry_json=True, Type_of_running="Detector_Geantino",
+                  Save_truth_particle_graph=False)
+    folder, _ = run("reflected_inside", config, scan_macro)
+    with uproot.open(folder / "events.root") as f:
+        events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi", "geantino_radiation_length_layers"],
+                                      library="np")
+        names = set(f["Volumes"]["name"].array(library="np"))
+    scanned = np.array([layers[0] for layers in events["geantino_radiation_length_layers"]])
+    directions = list(zip(events["geantino_init_eta"], events["geantino_init_phi"]))
+    for label, source, kwargs in (
+            ("input", reflected_gdml, dict(material_name=lambda name: PREFIX + name, only_volumes={"Shell", "Slab"})),
+            ("exported", folder / "events.geometry.gdml", {})):
+        traced = trace_x0(source, x0, directions, z_max=z_max, **kwargs)
+        difference = np.abs(scanned - traced) / np.maximum(traced, 1e-3)
+        assert np.median(difference) < 1e-5 and np.mean(difference > 1e-4) <= 0.01, \
+            (label, np.median(difference), np.mean(difference > 1e-4), difference.max())
+    shell_z = 300 * np.sinh(events["geantino_init_eta"])
+    # Only the reflected copy reaches -1100 < z < -900, only the ordinary one -3100 < z < -2900.
+    assert np.sum((scanned > 0.5) & (shell_z > -1080) & (shell_z < -920)) > 10
+    assert not np.any((scanned > 0.5) & (shell_z > -3080) & (shell_z < -2920))
+    placed = global_z(folder, {PREFIX + "Shell", PREFIX + "Shell_refl"})
+    assert [(round(z, 6), name) for z, name in placed] == [(-1900, PREFIX + "Shell_refl"), (300, PREFIX + "Shell")], placed
+    assert {PREFIX + "Holder_refl", PREFIX + "Shell_refl"} <= names and not any("0x" in name for name in names), names
+    print("PASS reflected_inside: X0 matches TGeo traces of the input and the exported GDML; the reflected shell "
+          f"is at z = -1900 mm ({placed})", flush=True)
+
+    run("reflected_copy_listed",
+        variant(lambda g: g["Tracker_gdml"].update(file=str(reflected_gdml), volumes=["Holder_refl"])),
+        expected=1, message="is a reflected copy made by the GDML reader")
 
     # --- Fingerprint independent of the addresses in the names -----------------
     other = output / "synthetic_other_addresses.gdml"

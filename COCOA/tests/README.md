@@ -13,6 +13,7 @@ python COCOA/tests/test_output_tools.py /path/to/build/COCOA
 python COCOA/tests/test_transport_limits.py /path/to/build/COCOA
 python COCOA/tests/test_calorimeter_options.py /path/to/build/COCOA
 python COCOA/tests/test_truth_graph.py /path/to/build/COCOA
+python COCOA/tests/test_dalitz_recipe.py /path/to/build/COCOA
 python COCOA/tests/test_geantino_scan.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_backing.py /path/to/build/COCOA
 python COCOA/tests/test_fiducial_cuts.py /path/to/build/COCOA
@@ -258,6 +259,14 @@ every `particle_*` row and NaN `node_eta` for the beams. A photon without
 parents must be a node without edges. With `Save_truth_particle_graph` false
 the `node_*` branches must be empty, `particle_truth_node_idx` -1 and the
 `particle_*` rows unchanged.
+
+The Dalitz-recipe suite (about 5 seconds) runs the `dalitz_candidates` code
+block from `docs/output_schema.md` ("Common selections") on six hand-written
+events with π⁰ decays (issue #217). A single Dalitz decay, one with the photon
+outside the acceptance and two π⁰ with a Dalitz decay each must give one
+candidate per decay, whose `particle_*` rows are the e⁺ and e⁻ of that decay. A
+double Dalitz decay π⁰ → e⁺e⁻e⁺e⁻, with its leptons in two different orders,
+must give no candidate and list the π⁰ as skipped. π⁰ → γγ must give neither.
 
 The truth-record suite (about 3 minutes) shoots 10 GeV photons, protons and electrons
 from hand-written HepMC events through the detailed tracker without the

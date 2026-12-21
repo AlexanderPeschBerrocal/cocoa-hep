@@ -543,32 +543,68 @@ composition.
   `nucl_dau_vtx_idx` equal to the vertex row.
 - **Dalitz decays (π⁰/η → γe⁺e⁻) of generator particles:** there is no separate
   table; use the truth graph (`Save_truth_particle_graph` true, HepMC/Pythia
-  input). A Dalitz decay is a `node_*` row with `node_pdg_id` 111 (or 221) that
-  has an e⁺ (−11) and an e⁻ (11) child through `node_edge_start → node_edge_end`.
-  The decay vertex is `node_dec{x,y,z}` of the parent, and the legs' `particle_*`
-  rows are their `node_final_state_idx` (−1 if a leg was not passed to Geant4):
+  input). A Dalitz candidate is a `node_*` row with `node_pdg_id` 111 (or 221)
+  that has exactly one e⁺ (−11) and exactly one e⁻ (11) child through
+  `node_edge_start → node_edge_end`. The decay vertex is `node_dec{x,y,z}` of the
+  parent, and the legs' `particle_*` rows are their `node_final_state_idx` (−1 if
+  a leg was not passed to Geant4). With `a` read by
+  `uproot.open(path)["Out_Tree"].arrays(library="ak")`:
 
   ```python
-  pdg = a["node_pdg_id"][ev]
-  children = collections.defaultdict(list)
-  for start, end in zip(a["node_edge_start"][ev], a["node_edge_end"][ev]):
-      children[start].append(end)
-  for m in np.flatnonzero((pdg == 111) | (pdg == 221)):
-      ep = [c for c in children[m] if pdg[c] == -11]
-      em = [c for c in children[m] if pdg[c] == 11]
-      if ep and em:  # Dalitz decay of node m
-          vertex = (a["node_decx"][ev][m], a["node_decy"][ev][m], a["node_decz"][ev][m])
-          rows = [a["node_final_state_idx"][ev][c] for c in (ep[0], em[0])]
+  import collections
+  import numpy as np
+
+
+  def dalitz_candidates(a, ev):
+      """Graph-level π⁰/η Dalitz candidates of event ev.
+
+      Returns (candidates, skipped). Each candidate is (parent node, decay
+      vertex, particle_* rows of the e+ and the e-). skipped lists parent nodes
+      with e± children that are not exactly one e+e- pair, e.g. a double Dalitz
+      decay π⁰ → e+e-e+e- or a pair with one leg outside the acceptance.
+      """
+      pdg = a["node_pdg_id"][ev]
+      children = collections.defaultdict(list)
+      for start, end in zip(a["node_edge_start"][ev], a["node_edge_end"][ev]):
+          children[start].append(end)
+      candidates, skipped = [], []
+      for m in np.flatnonzero((pdg == 111) | (pdg == 221)):
+          ep = [c for c in children[m] if pdg[c] == -11]
+          em = [c for c in children[m] if pdg[c] == 11]
+          if len(ep) == 1 and len(em) == 1:
+              vertex = (a["node_decx"][ev][m], a["node_decy"][ev][m], a["node_decz"][ev][m])
+              rows = [a["node_final_state_idx"][ev][c] for c in (ep[0], em[0])]
+              candidates.append((m, vertex, rows))
+          elif ep or em:
+              skipped.append(m)
+      return candidates, skipped
   ```
 
+  `tests/test_dalitz_recipe.py` runs this code block on generated events.
   Measured in 14 TeV minimum bias (`config_minbias.json` with
-  `pt_min_gev = 0`, issue #91): 0.31 π⁰ Dalitz decays per event without and 0.32
-  with beam spot; for all of them both legs are in `particle_*` and the links are
-  consistent. Things to know:
+  `pt_min_gev = 0`, issue #91), as yields of this selection: 0.31 π⁰ candidates
+  per event without and 0.32 with beam spot; for all of them both legs are in
+  `particle_*` and the links are consistent. (These numbers were measured with
+  an earlier version that accepted any number of e⁺ and e⁻ children; double
+  Dalitz decays have a branching ratio of 3.4 × 10⁻⁵, so the difference is
+  negligible.) Things to know:
   - Select on the e⁺e⁻ pair, not on all three children: the graph holds only
     particles passed to Geant4 and their ancestors, so the photon child is
     missing when it is outside the generator acceptance (about 10 % of the
     decays).
+  - A candidate is a graph-level selection, not proof of the exclusive decay
+    γe⁺e⁻: the acceptance cuts can remove further leptons of the same decay, so
+    a double Dalitz decay with one pair outside the acceptance looks like a
+    single pair. Parents with more than one e⁺ or e⁻ child are returned in
+    `skipped` rather than paired arbitrarily.
+  - The parent is the nearest *recorded* ancestor, which need not be the meson
+    that decayed. If a π⁰ decays within 1 nm of its own production point
+    (cτ ≈ 25 nm, so a few per cent of slow π⁰), the graph omits it; for a π⁰
+    from η → 3π⁰ the pair is then attributed to the η (`node_pdg_id` 221). If
+    an η is produced and decays within 1 nm,
+    the η is omitted and its pair hangs from the next ancestor, so the
+    selection finds no candidate. For the actual decaying meson or an inclusive
+    efficiency, compare with the full generator history.
   - The legs are soft (median pT ≈ 70–80 MeV). With `pt_min_gev = 0.5`, as in
     `config_minbias.json`, only about 1 % of the pairs keep both legs (#47); use
     `pt_min_gev = 0` for Dalitz studies.

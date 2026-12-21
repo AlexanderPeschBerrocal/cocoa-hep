@@ -41,7 +41,9 @@ class InnerConstruction {
         // Material of a tracker component after the variation's material
         // override and density scale.
         G4Material* ComponentMaterial(const std::string& component, G4Material* nominal);
-        G4Material* ScaledMaterial(G4Material* base, double scale);
+        // base with its density times scale; one material per (base, scale).
+        // user names the requester in error messages.
+        G4Material* ScaledMaterial(G4Material* base, double scale, const std::string& user);
         G4Material* NistMaterial(const std::string& name);
         // Placements that the variation added or moved; always checked for
         // overlaps, independent of Check_Geometry_overlap.

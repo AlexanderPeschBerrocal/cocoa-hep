@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -572,18 +573,41 @@ G4Material* InnerConstruction::NistMaterial(const std::string& name)
     return material;
 }
 
-G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
+G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale,
+                                              const std::string& user)
 {
     if (scale == 1.0)
         return base;
+    // One material per base material and exact scale factor (issue #261).
+    // The cache is keyed by that pair, not by name or density: a density
+    // tolerance let scales within 1e-9 of each other share whichever material
+    // was built first, so the result depended on the construction order.
+    // Materials are global in Geant4, so the cache is too.
+    static std::map<std::pair<const G4Material*, double>, G4Material*> cache;
+    const auto key = std::make_pair(static_cast<const G4Material*>(base), scale);
+    if (const auto it = cache.find(key); it != cache.end())
+        return it->second;
+
+    // Geant4 raises a density below universe_mean_density to that minimum
+    // with only a warning, which would give a material other than the one
+    // requested (issue #261).
+    const double density = base->GetDensity() * scale;
+    if (density < universe_mean_density) {
+        std::ostringstream message;
+        message.precision(12);
+        message << user << ": " << base->GetName() << " scaled by " << scale << " gives "
+                << density / (g / cm3) << " g/cm3, below the minimum density Geant4 supports ("
+                << universe_mean_density / (g / cm3) << " g/cm3)";
+        G4Exception("InnerConstruction::ScaledMaterial", "COCOA_GEOMETRY_VARIATION",
+                    FatalException, message.str().c_str());
+    }
+
     // Named e.g. G4_C_x1p1000 for G4_C at 110 %. Four decimals keep names
     // short and stable (they enter the geometry fingerprint and the Materials
-    // tree). An existing material is reused only if its density matches the
-    // request; otherwise the next candidate name is tried: full precision
-    // (1.10001 and 1.10002 round alike), then numbered suffixes, because the
-    // full-precision name can repeat the rounded one (1.0625 after 1.06251,
-    // issue #174). The density is checked for every candidate.
-    const double density = base->GetDensity() * scale;
+    // tree). If another material has that name already, the next candidate is
+    // tried: full precision (1.10001 and 1.10002 round alike), then numbered
+    // suffixes, because the full-precision name can repeat the rounded one
+    // (1.0625 after 1.06251, issue #174).
     auto make_name = [&](const char* format) {
         char factor[32];
         std::snprintf(factor, sizeof(factor), format, scale);
@@ -591,24 +615,30 @@ G4Material* InnerConstruction::ScaledMaterial(G4Material* base, double scale)
         std::replace(tag.begin(), tag.end(), '.', 'p');
         return base->GetName() + "_x" + tag;
     };
-    auto matches = [density](const G4Material* material) {
-        return std::abs(material->GetDensity() - density) <= 1e-9 * density;
-    };
     const std::string precise = make_name("%.17g");
     std::vector<std::string> candidates{make_name("%.4f")};
     if (precise != candidates.front())
         candidates.push_back(precise);
-    for (std::size_t i = 0;; ++i)
-    {
-        const std::string name = i < candidates.size()
+    std::string name;
+    for (std::size_t i = 0;; ++i) {
+        name = i < candidates.size()
             ? candidates[i] : precise + "_" + std::to_string(i - candidates.size() + 2);
-        G4Material* existing = G4Material::GetMaterial(name, false);
-        if (!existing)
-            return new G4Material(name, density, base, base->GetState(),
-                                  base->GetTemperature(), base->GetPressure());
-        if (matches(existing))
-            return existing;
+        if (!G4Material::GetMaterial(name, false))
+            break;
     }
+    auto* material = new G4Material(name, density, base, base->GetState(),
+                                    base->GetTemperature(), base->GetPressure());
+    if (material->GetDensity() != density) {
+        std::ostringstream message;
+        message.precision(12);
+        message << user << ": material " << name << " was built with "
+                << material->GetDensity() / (g / cm3) << " g/cm3 instead of the requested "
+                << density / (g / cm3) << " g/cm3";
+        G4Exception("InnerConstruction::ScaledMaterial", "COCOA_GEOMETRY_VARIATION",
+                    FatalException, message.str().c_str());
+    }
+    cache.emplace(key, material);
+    return material;
 }
 
 G4Material* InnerConstruction::ComponentMaterial(const std::string& component, G4Material* nominal)
@@ -618,7 +648,7 @@ G4Material* InnerConstruction::ComponentMaterial(const std::string& component, G
     const auto override_it = variation.material_override.find(component);
     if (override_it != variation.material_override.end())
         base = NistMaterial(override_it->second);
-    return ScaledMaterial(base, variation.DensityScale(component));
+    return ScaledMaterial(base, variation.DensityScale(component), "component '" + component + "'");
 }
 
 void InnerConstruction::BuildVariationVolumes()
@@ -629,7 +659,8 @@ void InnerConstruction::BuildVariationVolumes()
 
     // Extra material as tube segments, e.g. a localised excess (B1).
     for (const auto& spec : variation.extra_volumes) {
-        auto* material = ScaledMaterial(NistMaterial(spec.material), spec.density_scale);
+        auto* material = ScaledMaterial(NistMaterial(spec.material), spec.density_scale,
+                                        "extra volume '" + spec.name + "'");
         auto* solid = new G4Tubs(
             "Inner_Variation_" + spec.name + "_Solid",
             spec.r_min, spec.r_max, 0.5 * (spec.z_max - spec.z_min),
@@ -681,7 +712,7 @@ void InnerConstruction::BuildVariationVolumes()
                 auto& tileLV = tileLVs[{iphi, level}];
                 if (!tileLV) {
                     tileLV = new G4LogicalVolume(
-                        tileSolid, ScaledMaterial(base, factor),
+                        tileSolid, ScaledMaterial(base, factor, "modulated shell '" + spec.name + "'"),
                         "Inner_Variation_" + spec.name + "_Tile_LV_" + std::to_string(iphi) +
                             "_" + std::to_string(level));
                     tileLV->SetVisAttributes(extraVis);

@@ -229,6 +229,10 @@ TrackerGeometryVariation TrackerGeometryVariation::FromJson(const Json::Value &r
         const Json::Value &shifts = root["barrel_service_dr_mm"];
         if (!shifts.isObject())
             Fail(source, "'barrel_service_dr_mm' must be an object of layer index: shift");
+        // The shift moves the carbon support and the cooling pipes of a layer
+        // (issue #220). 'components' was read above.
+        const bool carbon = variation.ComponentEnabled("barrel_carbon_supports");
+        const bool pipes = variation.ComponentEnabled("cooling_pipes");
         for (const auto &key : shifts.getMemberNames()) {
             // Only the literal keys "0" to "8": aliases such as "01", "+1" or " 1"
             // would name a layer twice, and the later value would silently
@@ -238,11 +242,20 @@ TrackerGeometryVariation TrackerGeometryVariation::FromJson(const Json::Value &r
                              "\"0\" to \"8\" (0-4 pixel, 5-8 strip barrel layers)");
             const int layer = key[0] - '0';
             const double shift = Number(shifts, key, "barrel_service_dr_mm", source, true);
-            // The carbon support starts 0.2 mm behind the layer backing; a
-            // larger inward shift would push it into the backing (issue #41).
-            if (shift < -0.2)
+            // With both components switched off a shift would move nothing
+            // and still be recorded as a variation (issue #220).
+            if (shift != 0. && !carbon && !pipes)
+                Fail(source, "barrel_service_dr_mm: shift of layer '" + key + "' moves nothing: "
+                             "'barrel_carbon_supports' and 'cooling_pipes' are switched off");
+            // The carbon support starts 0.2 mm behind the layer backing and
+            // the cooling pipes 1.5 mm behind it; a larger inward shift would
+            // push them into the backing (issues #41, #220).
+            if (carbon && shift < -0.2)
                 Fail(source, "barrel_service_dr_mm: shift of layer '" + key + "' must be >= -0.2 mm "
                              "(the carbon support starts 0.2 mm behind the layer backing)");
+            if (shift < -1.5)
+                Fail(source, "barrel_service_dr_mm: shift of layer '" + key + "' must be >= -1.5 mm "
+                             "(the cooling pipes start 1.5 mm behind the layer backing)");
             variation.barrel_service_dr[layer] = shift * mm;
         }
     }

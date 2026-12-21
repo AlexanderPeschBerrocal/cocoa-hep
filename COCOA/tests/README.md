@@ -22,6 +22,7 @@ python COCOA/tests/test_gdml_tracker.py /path/to/build/COCOA
 python COCOA/tests/test_random_seed.py /path/to/build/COCOA
 python COCOA/tests/test_primary_deposits.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_material.py /path/to/build/COCOA
+python COCOA/tests/test_shard_merge.py /path/to/build/COCOA
 python COCOA/tests/test_topo_noise.py /path/to/build/COCOA
 python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_input_checks.py /path/to/build/COCOA
@@ -186,6 +187,17 @@ before, they shared whichever material was built first). G4_Galactic scaled by
 x1e-30 fall below Geant4's minimum density of 1e-25 g/cm3 and must stop the run
 with a message naming the component, material and minimum (#261: before,
 Geant4 raised the density with a warning and a duplicate material was built).
+
+The shard-merge suite (about 1 minute, needs `hadd`) simulates four photon
+events from one HepMC file as one job and as shards (`first_event` 0 and 2) with
+the same seed, a rerun of the first shard, and a shard with another tracker
+density (issue #124). `run_key` must be equal in `RunInfo` and every event,
+equal for the rerun (with another `Output_file_path`) and different for every
+other job. `util/merge_outputs.py` must merge the two shards into the events of
+the single job with `Materials` and `Volumes` once, and the result must
+validate. Merging the other geometry, the rerun or the same file twice must be
+rejected, and `util/validate_output.py` must reject the `hadd` of the two
+shards (tables repeated) and of a shard with the other geometry.
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
 photons each. Clustered cells without any deposit hold only noise; they must

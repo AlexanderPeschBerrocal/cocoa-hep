@@ -108,7 +108,7 @@ public:
     void set_tree_branches(TTree *outTree);
     void set_event_tree_branches(TTree *outTree);
     void fill_var();
-    void SetEventInfo(int event_id, long long run_seed);
+    void SetEventInfo(int event_id, long long run_seed, long long run_key);
 
     // Called from the user actions.
     void RegisterPrimary(int g4_track_id, int particle_row);
@@ -173,6 +173,7 @@ private:
     // Event-level branches.
     int       m_event_id = -1;
     long long m_run_seed = 0;
+    long long m_run_key = -1;
 
     // Branch buffers.
     struct Vertex_branches

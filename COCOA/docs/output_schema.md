@@ -38,8 +38,9 @@ and are only listed briefly.
 
 | Branch | Type | Description |
 |---|---|---|
-| `event_id` | int | Geant4 event ID within the run (0, 1, ...). |
-| `run_seed` | int64 | Random seed of the run (`--seed`, or the time-based default). Together with `event_id` this identifies an event uniquely across merged files. |
+| `event_id` | int | Geant4 event ID within the run (0, 1, ...). It starts at 0 in every job, also for a HepMC shard read from `first_event` on. |
+| `run_seed` | int64 | Random seed of the run (`--seed`, or the time-based default). |
+| `run_key` | int64 | Identity of the run's inputs, the same as `RunInfo.run_key`. Together with `event_id` it identifies an event across files: see [Event keys and merging files](#event-keys-and-merging-files). Missing in files made before issue #124. |
 | `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. |
 | `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but are rejected for a production vertex outside the world are not counted. |
 
@@ -283,7 +284,10 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 
 ## Run-level trees
 
-### `RunInfo` (one entry)
+### `RunInfo` (one entry per run)
+
+A file written by COCOA has one entry; a file merged with
+`util/merge_outputs.py` has one per merged run, in the order of its events.
 
 | Branch | Type | Description |
 |---|---|---|
@@ -298,6 +302,7 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
+| `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
 | `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (splitmix64, never 0). `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. (`--nevents 0` is a setup-only run that writes no ROOT file.) |
 | `n_events_processed` | int | Number of events in this file. |
@@ -346,6 +351,36 @@ build the same geometry as `config_default.json` and `config_minbias.json`.
 | `name` | string | Logical volume name. |
 | `material_idx` | int | Row in `Materials`. |
 | `in_tracker` | int | 1 if the volume belongs to the tracker region. |
+
+## Event keys and merging files
+
+`(run_key, event_id)` identifies an event across files (issue #124).
+`(run_seed, event_id)`, documented as the key before, is not unique: shards of
+one HepMC file run with the same seed (`first_event` 0 and 2, say) both number
+their events from 0. `run_key` differs between them because their
+`macro_applied` differs. Two files with the same `run_key` come from the same
+inputs: reruns of one job, which contain the same events if the COCOA version is
+the same. The key identifies input files by path and nested macros
+(`/control/execute`) by their command, not by content.
+
+The `*_material_idx` and `*_volume_idx` columns index the `Materials` and
+`Volumes` tables of their own file. ROOT's `hadd` concatenates these tables, so
+in a file merged with `hadd` the indices no longer identify one row, and with
+different geometries they point to different volumes.
+`util/validate_output.py` fails on such a file. Merge files with
+
+```bash
+python3 util/merge_outputs.py merged.root shard_*.root
+```
+
+It merges only files with the same event trees and the same geometry
+(`geometry_fingerprint`, identical `Materials` and `Volumes`), all with
+`run_key`. Every event must belong to a `RunInfo` row of its file, and
+`(run_key, event_id)` must be unique across the inputs, so the same run given
+twice is rejected. The output holds the events and `RunInfo` rows of all
+inputs in the given order and `Materials` and `Volumes` once. Other `RunInfo`
+differences (configuration, COCOA commit) are reported but do not stop the
+merge.
 
 ## Configuration keys
 
@@ -670,7 +705,11 @@ Mapping of the former photon branches:
     are present or both absent; `node_idx` is the row number; `cell_layer` is
     below the configured number of layers (sublayers in `High_Tree`, read from
     `RunInfo.config_json`);
-  - the run-level trees, and `run_seed` of every event against `RunInfo`;
+  - the run-level trees, and `run_seed` of every event against `RunInfo`; in
+    a file with several `RunInfo` rows (merged), one geometry fingerprint for
+    all rows, every event's `run_key` in a row, `event_id` 0..n-1 within each
+    run and unique `(run_key, event_id)`; a file merged with `hadd` fails
+    because its `Materials` and `Volumes` are repeated;
   - whether a truth graph is expected follows from the run (`config_json`,
     and the last `/generator/select` in `macro_applied`): without
     `Save_truth_particle_graph` all `node_*` are empty and every

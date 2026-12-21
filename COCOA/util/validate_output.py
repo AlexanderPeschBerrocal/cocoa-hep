@@ -233,8 +233,19 @@ def run_checks(d: Data) -> Checker:
     run_info, materials, volumes = d.run_info, d.materials, d.volumes
     if not (run_info and materials and volumes):
         return c
-    c.check(int(run_info["schema_version"][0]) == 2, "RunInfo.schema_version == 2")
-    c.check(int(run_info["n_events_processed"][0]) == n_events, "RunInfo.n_events_processed equals the number of entries")
+    n_runs = len(run_info["schema_version"])
+    merged = n_runs > 1
+    if merged:
+        print(f"  {n_runs} RunInfo rows (merged file)")
+    c.check(bool(np.all(run_info["schema_version"] == 2)), "RunInfo.schema_version == 2")
+    c.check(int(np.sum(run_info["n_events_processed"])) == n_events,
+            "RunInfo.n_events_processed (summed over the RunInfo rows) equals the number of entries")
+    if merged:
+        # One Materials/Volumes index space for all runs needs one geometry (#124).
+        c.check(len(set(map(str, run_info["geometry_fingerprint"]))) == 1,
+                "all RunInfo rows have the same geometry_fingerprint (files with different geometries "
+                "cannot share Materials and Volumes)")
+        c.check("run_key" in run_info, "RunInfo.run_key present (needed to assign the events of a merged file to its runs)")
     # Only the format: 32 lower-case hexadecimal digits, as TMD5 writes them
     # (issue #160: the length alone passed 32 copies of "Z"). A well-formed
     # fingerprint does not authenticate the geometry; compare it with the
@@ -256,8 +267,10 @@ def run_checks(d: Data) -> Checker:
                 "RunInfo.geometry_variation_json matches geometry_variation_name")
     n_materials = len(materials["material_idx"])
     n_volumes = len(volumes["volume_idx"])
-    c.check(np.array_equal(materials["material_idx"], np.arange(n_materials)), "Materials.material_idx is 0..N-1")
-    c.check(np.array_equal(volumes["volume_idx"], np.arange(n_volumes)), "Volumes.volume_idx is 0..N-1")
+    # A plain hadd of several files repeats the tables (local indices, #124).
+    hint = " (merge files with util/merge_outputs.py, not hadd)" if merged else ""
+    c.check(np.array_equal(materials["material_idx"], np.arange(n_materials)), "Materials.material_idx is 0..N-1" + hint)
+    c.check(np.array_equal(volumes["volume_idx"], np.arange(n_volumes)), "Volumes.volume_idx is 0..N-1" + hint)
     c.check(bool(np.all((volumes["material_idx"] >= 0) & (volumes["material_idx"] < n_materials))), "Volumes.material_idx -> Materials")
     for column in ("density_g_cm3", "x0_mm", "lambda_mm"):
         c.check(bool(np.all(np.isfinite(materials[column]) & (materials[column] > 0))), f"Materials.{column} finite and > 0")
@@ -272,10 +285,33 @@ def run_checks(d: Data) -> Checker:
     print("Structure")
     if d.tree != "High_Tree":
         c.check("event_id" in keys and "run_seed" in keys, "event_id and run_seed present")
-        if "event_id" in keys:
-            c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
-        if "run_seed" in keys:
-            c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == int(run_info["run_seed"][0]))), "run_seed equals RunInfo.run_seed in every event")
+        has_key = "run_key" in keys and "run_key" in run_info
+        if not has_key and not merged:   # files from before issue #124 do not have it
+            print("  note: no run_key (file written before issue #124)")
+        if has_key and "event_id" in keys and "run_seed" in keys:
+            # Every event belongs to one RunInfo row by run_key; within a run
+            # event_id is 0..n-1, and (run_key, event_id) is unique (#124).
+            row_of = {int(k): i for i, k in enumerate(run_info["run_key"])}
+            c.check(len(row_of) == n_runs, "RunInfo.run_key is unique per row")
+            event_key = ak.to_numpy(a["run_key"]).astype(np.int64)
+            event_id = ak.to_numpy(a["event_id"])
+            known = np.isin(event_key, list(row_of))
+            c.check(bool(np.all(known)), "run_key of every event is a RunInfo.run_key")
+            if np.all(known):
+                rows = np.array([row_of[int(k)] for k in event_key], dtype=int)
+                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == run_info["run_seed"][rows])),
+                        "run_seed equals RunInfo.run_seed of the event's run in every event")
+                ok = True
+                for i, key in enumerate(run_info["run_key"]):
+                    ids = event_id[event_key == int(key)]
+                    ok &= len(ids) == int(run_info["n_events_processed"][i]) and np.array_equal(np.sort(ids), np.arange(len(ids)))
+                c.check(bool(ok), "event_id is 0..n-1 within each run (n = RunInfo.n_events_processed)")
+                c.check(len(set(zip(event_key.tolist(), event_id.tolist()))) == n_events, "(run_key, event_id) is unique")
+        else:
+            if "event_id" in keys:
+                c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
+            if "run_seed" in keys:
+                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == int(run_info["run_seed"][0]))), "run_seed equals RunInfo.run_seed in every event")
     removed = [k for k in keys if k.startswith(("primary_photon_", "nucl_int_")) or k in ("conv_el_primary_photon_idx", "conv_el_prod_x")]
     c.check(not removed, f"schema-1 branches removed (found: {removed[:3]})")
 

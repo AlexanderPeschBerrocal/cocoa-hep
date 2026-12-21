@@ -80,7 +80,8 @@ void EventAction::BeginOfEventAction(const G4Event *anEvent) //const G4Event* an
 	det_ana.clear();
 	Truth_record_data &truth = Truth_record_data::GetInstance();
 	truth.clear();
-	truth.SetEventInfo(anEvent->GetEventID(), Config_reader_var::GetInstance().run_seed);
+	const Config_reader_var &config = Config_reader_var::GetInstance();
+	truth.SetEventInfo(anEvent->GetEventID(), config.run_seed, config.run_key);
 	// const G4Event* ev = anEvent;
 
 #ifdef DEBUG_HEPMC

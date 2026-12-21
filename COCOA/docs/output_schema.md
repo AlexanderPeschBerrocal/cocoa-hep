@@ -50,9 +50,14 @@ after the fiducial cuts (`Fiducial_cuts`). Only primaries appear in this table,
 independent of any other configuration option.
 
 The fiducial cuts are applied to the generator's stable final-state particles.
-A particle that passes them but was produced beyond the calorimeter inner radius
-is replaced by its nearest ancestor produced inside it, and that ancestor is
-passed to Geant4 whatever its own pT, energy or η. A row can therefore be below
+A particle that passes them but was produced outside the tracker region
+(r > `tracker_region_r_max_mm` or |z| > `tracker_region_abs_z_max_mm`, i.e.
+beyond the calorimeter inner radius or the endcap calorimeter face) is replaced
+by its nearest ancestors produced inside it, one per parent branch of a vertex
+with several parents, and those ancestors are passed to Geant4 whatever their
+own pT, energy or η. Before issue #48 only the radius was tested, so daughters
+of forward decays beyond the endcap face started inside the endcap calorimeter,
+and only the first parent of such a vertex was kept. A row can therefore be below
 the configured cuts: for example, a K⁰L with pT = 0.99 GeV decaying at r = 1.5 m
 into a photon pair enters the table with `pt_min_gev = 1` if one of its photons
 has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
@@ -370,7 +375,7 @@ status 1 before an event is simulated (issue #114: an unknown value wrote only
 The values shown for `Truth_record` are the defaults used when the block is absent.
 
 The fiducial cuts act on the generator's stable final-state particles, not on
-the ancestors that replace particles produced beyond the calorimeter (see
+the ancestors that replace particles produced outside the tracker region (see
 `particle_*`). They remove a large part of a minimum-bias event: at
 `pt_min_gev = 0.5`, 73 % of the final-state particles and 38 % of their energy
 at |η| < 3, and about 85 % of the primary-photon conversions in the tracker

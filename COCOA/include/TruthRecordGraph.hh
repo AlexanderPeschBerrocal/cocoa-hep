@@ -6,6 +6,8 @@
 #include "HepMC/GenEvent.h"
 #include "Config_reader_var.hh"
 #include "TTree.h"
+#include <cmath>
+#include <set>
 #include <vector>
 #include <stdio.h>
 #include <iostream>
@@ -19,7 +21,11 @@ public:
     Config_reader_var &config = Config_reader_var::GetInstance();
     std::vector<HepMC::GenParticle *> m_interesting_particles;
     std::vector<HepMC::GenParticle *> m_final_state_particles;
+    // Tracker region (Inner_det): r <= r_inn_calo and |z| <= r_inn_calo *
+    // sinh(max_eta_barrel). A generator particle produced outside it is
+    // replaced by its ancestors produced inside (issue #48).
     float m_max_radius = config.r_inn_calo;
+    double m_max_abs_z = static_cast<double>(config.r_inn_calo) * std::sinh(static_cast<double>(config.max_eta_barrel));
     static TruthRecordGraph &GetInstance()
     {
         static TruthRecordGraph fsp;
@@ -52,8 +58,13 @@ public:
     void clean_daugthers(   std::vector<HepMC::GenParticle *> &interesting_particles,
                             std::vector<int> &all_daughters, std::vector<int> &direct_daughters);
     void find_daughters(HepMC::GenParticle *parent, std::vector<HepMC::GenParticle *> &interesting_particles, std::vector<int> &direct_daughters);
-    HepMC::GenParticle *check_prod_location(HepMC::GenParticle *particle);
-    HepMC::GenParticle *find_next_level_parent(HepMC::GenParticle *particle);
+    // Particles that Geant4 starts in place of particle: particle itself if it
+    // is produced inside the tracker region, otherwise the nearest ancestors
+    // produced inside it, on every parent branch (issue #48). Branches that
+    // end without such an ancestor (beams, unknown origins) are skipped;
+    // empty if no branch has one.
+    std::vector<HepMC::GenParticle *> simulated_ancestors(HepMC::GenParticle *particle);
+    bool produced_inside(const HepMC::GenParticle *particle) const;
     float prod_radius(HepMC::GenParticle *particle);
 
     std::vector<int> CharmHadrons = {   411, 421, 10411, 10421, 413, 423, 10413, 10423, 20413, 20423, 415, 425, 431, 10431, 433, 10433, 20433, 435,
@@ -63,6 +74,16 @@ public:
     std::vector<int> BottomHadrons = {511, 521, 10511, 10521, 513, 523, 10513, 10523, 20513, 20523, 2515, 2525, 531, 10531, 533, 10533, 20533, 2535, 541, 10541, 543, 10543, 20543, 2545};
 
 private:
+    // The traversals skip particles reached before on another path, so shared
+    // ancestry costs linear rather than exponential time (issue #48).
+    void collect_ancestors(HepMC::GenParticle *particle, std::vector<HepMC::GenParticle *> &found,
+                           std::set<const HepMC::GenParticle *> &visited);
+    void add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to,
+                                std::set<const HepMC::GenParticle *> &visited);
+    bool is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child,
+                      std::set<const HepMC::GenParticle *> &visited);
+    void find_daughters(HepMC::GenParticle *parent, std::vector<HepMC::GenParticle *> &interesting_particles,
+                        std::vector<int> &direct_daughters, std::set<const HepMC::GenParticle *> &visited);
     std::vector<int> node_idx, node_pdg_id;
     std::vector<float> node_phi, node_eta, node_pt, node_m;
     std::vector<float> node_prodx, node_prody, node_prodz;

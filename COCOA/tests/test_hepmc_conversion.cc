@@ -293,9 +293,10 @@ void ancestor_boundary(Converter& converter, TruthRecordGraph& graph)
     decay->add_particle_in(parent);
     auto* daughter = particle(211, 1);
     decay->add_particle_out(daughter);
-    require(graph.check_prod_location(parent) == parent,
+    using Particles = std::vector<HepMC::GenParticle*>;
+    require(graph.simulated_ancestors(parent) == Particles{parent},
             "particle exactly on the radius is directly accepted");
-    require(graph.check_prod_location(daughter) == parent,
+    require(graph.simulated_ancestors(daughter) == Particles{parent},
             "ancestor exactly on the radius must use the same acceptance");
     G4Event output;
     converter.HepMC2G4(&input, &output);
@@ -322,7 +323,7 @@ void ancestor_multiple_parents(Converter& converter, TruthRecordGraph& graph)
     interaction->add_particle_in(second_parent);
     auto* daughter = particle(211, 1);
     interaction->add_particle_out(daughter);
-    require(graph.check_prod_location(daughter) == second_parent,
+    require(graph.simulated_ancestors(daughter) == std::vector<HepMC::GenParticle*>{second_parent},
             "ancestor search must try other parents after a dead end");
     G4Event output;
     converter.HepMC2G4(&input, &output);
@@ -342,14 +343,12 @@ void ancestor_without_origin(Converter& converter, TruthRecordGraph& graph)
     production->add_particle_in(beam);
     auto* daughter = particle(211, 1);
     production->add_particle_out(daughter);
-    require(graph.check_prod_location(daughter) == nullptr,
+    require(graph.simulated_ancestors(daughter).empty(),
             "missing ancestor origins must return failure without crashing");
-    require(graph.check_prod_location(beam) == nullptr &&
-            graph.find_next_level_parent(beam) == nullptr &&
+    require(graph.simulated_ancestors(beam).empty() && !graph.produced_inside(beam) &&
             std::isinf(graph.prod_radius(beam)),
             "missing production positions must not be interpreted as the origin");
-    require(graph.check_prod_location(nullptr) == nullptr &&
-            graph.find_next_level_parent(nullptr) == nullptr &&
+    require(graph.simulated_ancestors(nullptr).empty() && !graph.produced_inside(nullptr) &&
             std::isinf(graph.prod_radius(nullptr)),
             "null particles must not be dereferenced");
 
@@ -358,7 +357,7 @@ void ancestor_without_origin(Converter& converter, TruthRecordGraph& graph)
     auto* valid_parent = particle(130, 2);
     origin->add_particle_out(valid_parent);
     production->add_particle_in(valid_parent);
-    require(graph.check_prod_location(daughter) == valid_parent,
+    require(graph.simulated_ancestors(daughter) == std::vector<HepMC::GenParticle*>{valid_parent},
             "search must continue past a parent without an origin");
     G4Event output;
     converter.HepMC2G4(&input, &output);
@@ -775,7 +774,7 @@ void ancestry_graph(Converter& converter, TruthRecordGraph& graph)
         expect_error([&] { graph.is_parent_of(first, unrelated); }, "Cyclic HepMC ancestry");
         expect_error([&] { graph.find_daughters(first, interesting, daughters); }, "Cyclic HepMC ancestry");
         if (radius > graph.m_max_radius)
-            expect_error([&] { graph.find_next_level_parent(first); }, "Cyclic HepMC ancestry");
+            expect_error([&] { graph.simulated_ancestors(first); }, "Cyclic HepMC ancestry");
     }
     graph.clear();
     // A diamond is a valid DAG, not a cycle: both paths share an ancestor.
@@ -816,10 +815,139 @@ void ancestry_graph(Converter& converter, TruthRecordGraph& graph)
     expect_error([&] { converter.HepMC2G4(&deep, &rejected); }, "exceeds maximum depth");
     std::vector<HepMC::GenParticle*> parents, interesting;
     std::vector<int> daughters;
-    expect_error([&] { graph.find_next_level_parent(tail); }, "exceeds maximum depth");
+    expect_error([&] { graph.simulated_ancestors(tail); }, "exceeds maximum depth");
     expect_error([&] { graph.add_all_moving_parents(tail, parents); }, "exceeds maximum depth");
     expect_error([&] { graph.is_parent_of(head, unrelated); }, "exceeds maximum depth");
     expect_error([&] { graph.find_daughters(head, interesting, daughters); }, "exceeds maximum depth");
+}
+// Issue #48: the tracker region ends at |z| = r_inn_calo * sinh(max_eta_barrel)
+// (3193.9 mm), not only at r = r_inn_calo. A K0L that Pythia decays at
+// (500, 0, +-4000) mm, inside the endcap calorimeter, is started at its origin;
+// one decaying exactly at the |z| boundary keeps its daughters.
+void endcap_boundary(Converter& converter, TruthRecordGraph& graph)
+{
+    close(graph.m_max_abs_z, 1500. * std::sinh(1.5), "tracker region |z|");
+    for (double z : {4000., -4000., graph.m_max_abs_z, -graph.m_max_abs_z}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* origin = vertex(input, 0.);
+        auto* parent = particle(130, 2, 20000.);
+        origin->add_particle_out(parent);
+        auto* decay = new HepMC::GenVertex(HepMC::FourVector(500., 0., z, 0.));
+        input.add_vertex(decay);
+        decay->add_particle_in(parent);
+        auto* first = particle(22, 1, 12000.);
+        auto* second = particle(22, 1, 8000.);
+        decay->add_particle_out(first);
+        decay->add_particle_out(second);
+        const bool outside = std::abs(z) > graph.m_max_abs_z;
+        require(graph.produced_inside(first) == !outside, "region test at z = " + std::to_string(z));
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(output.GetNumberOfPrimaryVertex() == 1, "one vertex at z = " + std::to_string(z));
+        auto* primary_vertex = output.GetPrimaryVertex();
+        if (outside) {
+            require(primary_vertex->GetNumberOfParticle() == 1 &&
+                    primary_vertex->GetPrimary()->GetPDGcode() == 130,
+                    "a decay beyond the endcap face must start the parent");
+            close(primary_vertex->GetZ0(), 0., "parent origin z");
+            require(graph.m_final_state_particles == std::vector<HepMC::GenParticle*>{parent},
+                    "truth must hold the parent");
+        } else {
+            require(primary_vertex->GetNumberOfParticle() == 2, "boundary decay keeps both photons");
+            close(primary_vertex->GetZ0(), z, "boundary decay z");
+        }
+    }
+}
+
+// Issue #48 (was #75): two photons from 100 mm meet at a vertex at r = 1600 mm.
+// Both incoming branches (3 and 4 GeV) are started, in either parent order;
+// before, only the first eligible parent was.
+void late_multi_parent(Converter& converter, TruthRecordGraph& graph)
+{
+    for (bool swap : {false, true}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* first_origin = vertex(input, 100.);
+        auto* second_origin = new HepMC::GenVertex(HepMC::FourVector(100., -100., 0., 0.));
+        input.add_vertex(second_origin);
+        auto* a = particle(22, 2, 3000.);
+        auto* b = particle(22, 2, 4000.);
+        first_origin->add_particle_out(a);
+        second_origin->add_particle_out(b);
+        auto* late = vertex(input, 1600.);
+        late->add_particle_in(swap ? b : a);
+        late->add_particle_in(swap ? a : b);
+        late->add_particle_out(particle(22, 1, 3000.));
+        late->add_particle_out(particle(22, 1, 4000.));
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        double energy = 0.;
+        int count = 0;
+        for (int i = 0; i < output.GetNumberOfPrimaryVertex(); ++i)
+            for (auto* primary = output.GetPrimaryVertex(i)->GetPrimary(); primary; primary = primary->GetNext()) {
+                energy += primary->GetTotalEnergy();
+                ++count;
+            }
+        require(count == 2, "both incoming branches must be started (swap " + std::to_string(swap) + ")");
+        close(energy, 7000., "total energy of the started branches");
+        require(graph.m_final_state_particles.size() == 2 &&
+                std::count(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), a) == 1 &&
+                std::count(graph.m_final_state_particles.begin(), graph.m_final_state_particles.end(), b) == 1,
+                "truth must hold both parents once");
+    }
+}
+
+// Issue #48 (was #27): repeated split/rejoin vertices (one particle -> two ->
+// one, 40 times) are a valid DAG with 2^40 paths. Every traversal must visit
+// each particle once; before, the ancestry, descendant and daughter searches
+// followed every path (16.8 million daughter entries at 24 levels). CTest's
+// 30 s timeout is the bound.
+void shared_ancestry(Converter& converter, TruthRecordGraph& graph)
+{
+    constexpr int levels = 40;
+    // moving: distinct vertex positions, so every particle is a truth node;
+    // static: the intermediate particles do not move and are searched through;
+    // late: the DAG lies beyond the tracker radius and is replaced by its root.
+    for (const std::string mode : {"moving", "static", "late"}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* root = particle(22, 2, 10000.);
+        vertex(input, 0.)->add_particle_out(root);
+        auto* current = root;
+        std::vector<HepMC::GenParticle*> middle;
+        for (int i = 0; i < levels; ++i) {
+            const double x = mode == "moving" ? 10. + 2 * i : mode == "static" ? 10. : 2000. + 2 * i;
+            auto* split = vertex(input, x);
+            auto* join = vertex(input, mode == "moving" || mode == "late" ? x + 1. : x);
+            split->add_particle_in(current);
+            for (int j = 0; j < 2; ++j) {
+                auto* child = particle(22, 2, 5000.);
+                split->add_particle_out(child);
+                join->add_particle_in(child);
+                middle.push_back(child);
+            }
+            current = particle(22, i + 1 == levels ? 1 : 2, 10000.);
+            join->add_particle_out(current);
+        }
+        const auto start = std::chrono::steady_clock::now();
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(graph.is_parent_of(root, current) && !graph.is_parent_of(middle[0], middle[1]),
+                mode + ": descendant search");
+        std::vector<HepMC::GenParticle*> parents;
+        graph.add_all_moving_parents(current, parents);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        require(output.GetNumberOfPrimaryVertex() == 1 &&
+                output.GetPrimaryVertex()->GetNumberOfParticle() == 1,
+                mode + ": one primary");
+        require(graph.m_final_state_particles.size() == 1 &&
+                graph.m_final_state_particles.front() == (mode == "late" ? root : current),
+                mode + ": selected particle");
+        if (mode == "moving")
+            require(parents.size() == 3 * levels, "moving: every ancestor is a node");
+        std::cout << mode << ": " << levels << " split/rejoin levels in " << seconds << " s\n";
+    }
 }
 } // namespace
 
@@ -859,6 +987,9 @@ int main(int argc, char** argv)
         else if (name == "ascii_records") ascii_records(converter, graph);
         else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);
         else if (name == "ancestry_graph") ancestry_graph(converter, graph);
+        else if (name == "endcap_boundary") endcap_boundary(converter, graph);
+        else if (name == "late_multi_parent") late_multi_parent(converter, graph);
+        else if (name == "shared_ancestry") shared_ancestry(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

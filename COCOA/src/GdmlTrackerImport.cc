@@ -8,6 +8,7 @@
 #include "G4Material.hh"
 #include "G4PVPlacement.hh"
 #include "G4PhysicalVolumeStore.hh"
+#include "G4ReflectionFactory.hh"
 #include "G4SolidStore.hh"
 #include "G4Transform3D.hh"
 #include "G4VSolid.hh"
@@ -30,10 +31,13 @@ namespace
 // in, they would change the geometry fingerprint of an identical geometry.
 // An address is "0x" followed by hexadecimal digits up to the next "0x", the
 // first other character or the end of the name: any number of digits at the
-// end of the name (the writer's suffix), at least 8 inside it.
+// end of the name (the writer's suffix), at least 8 inside it. The reader's
+// reflected copies append "_refl" to the name (G4ReflectionFactory), so
+// "Holder0x42_refl" ends in the writer's suffix as well.
 std::string StripPointer(const std::string &name)
 {
     const auto is_hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+    const std::string &reflected = G4ReflectionFactory::Instance()->GetVolumesNameExtension();
     std::string result;
     std::size_t i = 0;
     while (i < name.size())
@@ -44,7 +48,8 @@ std::string StripPointer(const std::string &name)
             while (end < name.size() && is_hex(name[end]) && name.compare(end, 2, "0x") != 0)
                 ++end;
             const std::size_t digits = end - (i + 2);
-            if (digits >= 8 || (digits > 0 && end == name.size()))
+            const bool at_end = end == name.size() || (!reflected.empty() && name.compare(end, std::string::npos, reflected) == 0);
+            if (digits >= 8 || (digits > 0 && at_end))
             {
                 i = end;
                 continue;
@@ -194,17 +199,39 @@ std::vector<G4VPhysicalVolume *> GdmlTrackerImport::Place(const Tracker_gdml_var
                                      " logical volumes named '" + name + "'; list a unique one");
         targets.insert(*found->second.begin());
     }
-
-    Collector collector(targets);
     if (targets.count(world))
         throw std::runtime_error("Tracker_gdml: the world volume of " + spec.file + " cannot be imported; list its daughters");
+
+    // A placement with a reflection (<scale> with a negative determinant) is
+    // read by G4ReflectionFactory: it places a reflected copy of the volume
+    // ("<name>_refl", with reflected solid and daughters) with the remaining
+    // proper rotation, also below a reflected mother. That copy is a logical
+    // volume of its own; it is imported together with the listed volume.
+    G4ReflectionFactory *reflection = G4ReflectionFactory::Instance();
+    std::map<G4LogicalVolume *, G4LogicalVolume *> listed;   // imported volume -> listed volume
+    for (const std::string &name : spec.volumes)
+        if (reflection->IsReflected(*by_name[name].begin()))
+            throw std::runtime_error("Tracker_gdml: '" + name + "' in " + spec.file +
+                                     " is a reflected copy made by the GDML reader; list the volume it reflects, "
+                                     "whose reflected and unreflected placements are all imported");
+    for (G4LogicalVolume *target : std::set<G4LogicalVolume *>(targets))
+    {
+        listed[target] = target;
+        if (G4LogicalVolume *reflected = reflection->GetReflectedLV(target))
+        {
+            targets.insert(reflected);
+            listed[reflected] = target;
+        }
+    }
+
+    Collector collector(targets);
     collector.Collect(world, G4Transform3D());
     for (const std::string &name : spec.volumes)
     {
         G4LogicalVolume *target = *by_name[name].begin();
         bool placed = false;
         for (const Occurrence &occurrence : collector.occurrences)
-            placed = placed || occurrence.volume == target;
+            placed = placed || listed[occurrence.volume] == target;
         if (!placed)
             throw std::runtime_error("Tracker_gdml: logical volume '" + name + "' is not placed in the world of " +
                                      spec.file + " (or only inside another listed volume)");
@@ -214,6 +241,8 @@ std::vector<G4VPhysicalVolume *> GdmlTrackerImport::Place(const Tracker_gdml_var
     std::map<G4LogicalVolume *, int> copies;
     for (const Occurrence &occurrence : collector.occurrences)
     {
+        // Reflected copies come from G4ReflectionFactory with a proper
+        // rotation (see above); a G4PVPlacement cannot hold a reflection.
         const G4Transform3D &t = occurrence.to_world;
         const double determinant = t.xx() * (t.yy() * t.zz() - t.yz() * t.zy()) -
                                    t.xy() * (t.yx() * t.zz() - t.yz() * t.zx()) +
@@ -221,7 +250,7 @@ std::vector<G4VPhysicalVolume *> GdmlTrackerImport::Place(const Tracker_gdml_var
         if (determinant < 0)
             throw std::runtime_error("Tracker_gdml: '" + occurrence.volume->GetName() +
                                      "' is placed with a reflection, which is not supported");
-        const int copy = copies[occurrence.volume]++;
+        const int copy = copies[listed[occurrence.volume]]++;
         placed.push_back(new G4PVPlacement(t, occurrence.volume, occurrence.volume->GetName(), mother, false, copy,
                                            false));
         const G4ThreeVector position = t.getTranslation();

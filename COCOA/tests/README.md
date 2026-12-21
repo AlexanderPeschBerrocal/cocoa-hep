@@ -124,11 +124,17 @@ non-boolean switch must stop the run with status 1.
 
 The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a
 +20 mm shift of barrel layer 6 moves its carbon support and its eight cooling
-pipes by exactly 20 mm and leaves the front-end boards unchanged; -0.1 mm is
-accepted, -10 mm is rejected when the variation is read. Shifting layers 5
-and 6 in one variation moves each by its own amount, and a layer key other than
-the literal "0" to "8" ("01", "+1", " 1", "1.0", "-0", "9") is rejected, so no
-two keys can name the same layer (#167).
+pipes by exactly 20 mm and leaves the front-end boards unchanged. The carbon
+displacement is computed from the support's volume (issue #220: before, the
+test only required it to grow). -0.1 mm and the limit -0.2 mm are accepted and
+move the support and the pipes inwards by that amount; -0.20001 mm and -10 mm
+are rejected when the variation is read. With `barrel_carbon_supports` switched
+off the limit is -1.5 mm: -1 mm and -1.5 mm move the pipes and pass the overlap
+check, -1.50001 mm is rejected. A nonzero shift with the carbon supports and
+the cooling pipes switched off moves nothing and is rejected (#220). Shifting
+layers 5 and 6 in one variation moves each by its own amount, and a layer key
+other than the literal "0" to "8" ("01", "+1", " 1", "1.0", "-0", "9") is
+rejected, so no two keys can name the same layer (#167).
 
 The fiducial-cuts suite (about 3 minutes) checks the cut policy: a K0L with
 pT = 990 MeV decaying beyond the calorimeter inner radius into a photon pair is
@@ -173,7 +179,13 @@ lighter by the water it held (issue #166: before, the bore was left out and
 filled with aluminium, +51 % mass). Two G4_C components with density scales
 that round alike (1.06251 and 1.0625, 0.000149 and 0.0001, in both orders) must
 each get their own density, and the same scale twice the same material (issue
-#174: before, the second could reuse the first one's material).
+#174: before, the second could reuse the first one's material). So must scales
+within 1e-9 of each other (1.0625 and 1.0625000005, in both orders; issue #261:
+before, they shared whichever material was built first). G4_Galactic scaled by
+2 is accepted as one material for both components; G4_Galactic x0.5 and G4_C
+x1e-30 fall below Geant4's minimum density of 1e-25 g/cm3 and must stop the run
+with a message naming the component, material and minimum (#261: before,
+Geant4 raised the density with a warning and a duplicate material was built).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
 photons each. Clustered cells without any deposit hold only noise; they must

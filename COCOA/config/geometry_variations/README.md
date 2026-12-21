@@ -74,7 +74,9 @@ error, so a typo cannot silently give the nominal geometry.
     // Multiply the density of components; "all" applies to every component
     // that has no own entry. A scaled material is named after its base and
     // factor (G4_C_x1p1000); scales that round alike get a longer name or a
-    // numbered suffix, never another scale's density.
+    // numbered suffix, never another scale's density. Equal scales of the
+    // same base material share one material. A scaled density below the
+    // Geant4 minimum (1e-25 g/cm3, the density of G4_Galactic) is rejected.
     "density_scale": { "all": 1.0, "cable_bundle": 1.5 },
 
     // Replace the material of a component by a Geant4 NIST material
@@ -89,7 +91,10 @@ error, so a typo cannot silently give the nominal geometry.
     // (layer key "0"-"4": pixel barrel, "5"-"8": strip barrel; exactly these
     // single-digit keys, so "01" or "+1" are rejected). The front-end
     // boards stay in place. Shifts below -0.2 mm (carbon support into the
-    // layer backing) are rejected.
+    // layer backing) are rejected; with barrel_carbon_supports switched off
+    // the limit is -1.5 mm (cooling pipes into the backing). A nonzero shift
+    // with both barrel_carbon_supports and cooling_pipes switched off would
+    // move nothing and is rejected.
     "barrel_service_dr_mm": { "6": 20.0 },
 
     // Additional material as tube segments.

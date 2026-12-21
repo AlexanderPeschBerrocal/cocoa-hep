@@ -1,4 +1,4 @@
-"""Full-executable regression: tracker material variations (issues #166, #174).
+"""Full-executable regression: tracker material variations (issues #166, #174, #261).
 
 Run in the COCOA runtime: python COCOA/tests/test_tracker_material.py EXECUTABLE
 Requires numpy. Retains artifacts in a temporary directory.
@@ -20,6 +20,18 @@ endcap_backing, with density scales that round alike (1.06251 and 1.0625,
 - every volume gets the density of its own requested scale;
 - different scales give different materials, an equal scale the same one.
 Before the fix the second request could reuse the first one's material.
+
+#261, the same two components:
+- scales within 1e-9 of each other (1.0625 and 1.0625000005, in both orders)
+  still get their own density; before, the second request reused the first
+  one's material within a relative density tolerance of 1e-9, so the result
+  depended on the construction order;
+- G4_Galactic (the minimum density Geant4 supports) scaled by 2 is accepted
+  and both components share one material;
+- G4_Galactic x0.5 and G4_C x1e-30 are rejected with a diagnostic naming the
+  component, material and minimum density. Before, Geant4 raised the density
+  to its minimum with a warning, COCOA exited 0 and the second request
+  created a duplicate material (G4_Galactic_x0p5000 and G4_Galactic_x0p5).
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -35,7 +47,9 @@ import numpy as np
 
 FIRST, SECOND = "barrel_carbon_supports", "endcap_backing"
 LV_PREFIX = {FIRST: "Inner_Detailed_Carbon_LV_", SECOND: "Inner_Detailed_EndcapBacking_LV_"}
-PAIRS = [(1.06251, 1.0625), (1.0625, 1.06251), (0.000149, 0.0001), (0.0001, 0.000149), (1.0625, 1.0625)]
+PAIRS = [(1.06251, 1.0625), (1.0625, 1.06251), (0.000149, 0.0001), (0.0001, 0.000149), (1.0625, 1.0625),
+         (1.0625, 1.0625000005), (1.0625000005, 1.0625), (1.0625, 1.062500002)]
+GALACTIC = {FIRST: "G4_Galactic", SECOND: "G4_Galactic"}
 
 
 def main():
@@ -48,7 +62,7 @@ def main():
     for system in ("ECAL", "HCAL"):
         base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [8, 8, 8]
 
-    def run(name, variation=None):
+    def run(name, variation=None, expected=None):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -67,14 +81,31 @@ def main():
             command += ["-g", str(folder / "variation.json")]
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+        if expected:
+            text = (folder / "run.log").read_text(errors="replace")
+            assert result.returncode != 0, f"{name}: exit 0; see {folder}"
+            assert all(part in text for part in expected), (name, expected, folder)
+            return None
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
         return json.loads((folder / "events.geometry.json").read_text())["volumes"]
 
     cases = {"nominal": None, "no_coolant": {"name": "no_coolant", "components": {"coolant": False}}}
     for i, (a, b) in enumerate(PAIRS):
         cases[f"scales_{i}"] = {"name": f"scales_{i}", "density_scale": {FIRST: a, SECOND: b}}
+    cases["galactic_x2"] = {"name": "galactic_x2", "material_override": GALACTIC,
+                            "density_scale": {FIRST: 2.0, SECOND: 2.0}}
+    rejected = {
+        "galactic_x0p5": ({"name": "galactic_x0p5", "material_override": GALACTIC,
+                           "density_scale": {FIRST: 0.5, SECOND: 0.5}},
+                          [f"component '{FIRST}'", "G4_Galactic scaled by 0.5", "minimum density", "1e-25"]),
+        "carbon_x1e-30": ({"name": "carbon_x1e-30", "density_scale": {FIRST: 1e-30, SECOND: 1e-30}},
+                          [f"component '{FIRST}'", "G4_C scaled by 1e-30", "minimum density"]),
+    }
     with ThreadPoolExecutor(4) as pool:
         geometry = dict(zip(cases, pool.map(lambda item: run(*item), cases.items())))
+        list(pool.map(lambda item: run(item[0], *item[1]), rejected.items()))
+    for name in rejected:
+        print(f"PASS #261: {name} rejected with a diagnostic", flush=True)
 
     # Issue #166.
     def pipes(volumes):
@@ -134,6 +165,14 @@ def main():
         assert (materials[FIRST] == materials[SECOND]) == (scales[0] == scales[1]), (scales, materials)
         print(f"PASS #174: {FIRST} x{scales[0]}, {SECOND} x{scales[1]} -> "
               f"{materials[FIRST].pop()}, {materials[SECOND].pop()}", flush=True)
+    # Issue #261: a valid scale of the minimum-density material, one material for both.
+    galactic = {}
+    for component in (FIRST, SECOND):
+        for lv, material, rho in carbon(geometry["galactic_x2"], component):
+            assert np.isclose(rho, 2e-25, rtol=1e-12, atol=0), (component, lv, material, rho)
+            galactic.setdefault(component, set()).add(material)
+    assert galactic[FIRST] == galactic[SECOND] and len(galactic[FIRST]) == 1, galactic
+    print(f"PASS #261: G4_Galactic x2 -> {galactic[FIRST].pop()} for both components", flush=True)
     print("PASS: tracker material variations", flush=True)
 
 

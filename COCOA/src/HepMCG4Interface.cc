@@ -216,42 +216,47 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 				}
 			}
 
-			// if the particle decayed "too far" into the detector, replace it with its parent. otherwise this function just returns the original particle.
-			HepMC::GenParticle *pptr = m_truthrecordgraph.check_prod_location(*vpitr);
-			if (!pptr || !pptr->production_vertex())
+			// A particle produced outside the tracker region (r or |z|) is
+			// replaced by its ancestors produced inside it, on every parent
+			// branch (issue #48); otherwise it is selected itself.
+			const std::vector<HepMC::GenParticle *> ancestors = m_truthrecordgraph.simulated_ancestors(*vpitr);
+			if (ancestors.empty())
 			{
 				throw std::runtime_error("No ancestor with a valid production vertex was found for HepMC particle " +
 				                         std::to_string((*vpitr)->barcode()));
 			}
 
-			// The selected ancestor can start inside the world even when its
-			// descendant's decay vertex is outside. Check the selected origin.
-			const HepMC::GenVertex* production_vertex = pptr->production_vertex();
-			const HepMC::FourVector& pos = production_vertex->position();
-			if (!CheckVertexInsideWorld(G4ThreeVector(pos.x(), pos.y(), pos.z()) * mm))
-				continue;
-
-			if (config_json_var.Save_truth_particle_graph)
+			for (HepMC::GenParticle *pptr : ancestors)
 			{
-				m_truthrecordgraph.add_to_vector(pptr, m_truthrecordgraph.m_interesting_particles);
-				m_truthrecordgraph.add_all_moving_parents(pptr, m_truthrecordgraph.m_interesting_particles);
-			}
+				// The selected ancestor can start inside the world even when its
+				// descendant's decay vertex is outside. Check the selected origin.
+				const HepMC::GenVertex* production_vertex = pptr->production_vertex();
+				const HepMC::FourVector& pos = production_vertex->position();
+				if (!CheckVertexInsideWorld(G4ThreeVector(pos.x(), pos.y(), pos.z()) * mm))
+					continue;
 
-			G4int pdgcode = (pptr)->pdg_id();
-			// skip neutrinos
-			if (abs(pdgcode) == 12 || abs(pdgcode) == 14 || abs(pdgcode) == 16)
-			{
-				continue;
-			}
+				if (config_json_var.Save_truth_particle_graph)
+				{
+					m_truthrecordgraph.add_to_vector(pptr, m_truthrecordgraph.m_interesting_particles);
+					m_truthrecordgraph.add_all_moving_parents(pptr, m_truthrecordgraph.m_interesting_particles);
+				}
 
-			// Deduplicate over the whole event: separate descendant vertices can
-			// select the same ancestor. Group by the selected production vertex.
-			if (!selected_particles.insert(pptr).second)
-				continue;
-			auto inserted = vertex_indices.emplace(production_vertex, selected_vertices.size());
-			if (inserted.second)
-				selected_vertices.push_back({production_vertex, {}});
-			selected_vertices[inserted.first->second].second.push_back(pptr);
+				G4int pdgcode = (pptr)->pdg_id();
+				// skip neutrinos
+				if (abs(pdgcode) == 12 || abs(pdgcode) == 14 || abs(pdgcode) == 16)
+				{
+					continue;
+				}
+
+				// Deduplicate over the whole event: separate descendant vertices can
+				// select the same ancestor. Group by the selected production vertex.
+				if (!selected_particles.insert(pptr).second)
+					continue;
+				auto inserted = vertex_indices.emplace(production_vertex, selected_vertices.size());
+				if (inserted.second)
+					selected_vertices.push_back({production_vertex, {}});
+				selected_vertices[inserted.first->second].second.push_back(pptr);
+			}
 		}
 	}
 

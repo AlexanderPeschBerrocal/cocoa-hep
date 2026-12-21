@@ -163,10 +163,22 @@ bool TruthRecordGraph::is_parent_same(HepMC::GenParticle *particle)
 	return false;
 }
 
-HepMC::GenParticle *TruthRecordGraph::find_next_level_parent(HepMC::GenParticle *particle)
+bool TruthRecordGraph::produced_inside(const HepMC::GenParticle *particle) const
 {
+	// An unknown production point must never be treated as the origin.
 	if (!particle || !particle->production_vertex())
-		return nullptr;
+		return false;
+	const HepMC::FourVector &position = particle->production_vertex()->position();
+	// Inclusive boundaries. The radius is compared as before (float), so a
+	// vertex exactly at r_inn_calo stays inside.
+	const float r = TMath::Sqrt(position.x() * position.x() + position.y() * position.y());
+	return r <= m_max_radius && std::abs(position.z()) <= m_max_abs_z;
+}
+
+void TruthRecordGraph::collect_ancestors(HepMC::GenParticle *particle,
+                                         std::vector<HepMC::GenParticle *> &found,
+                                         std::set<const HepMC::GenParticle *> &visited)
+{
 	static thread_local std::set<const HepMC::GenParticle*> active;
 	AncestryGuard guard(active, particle);
 
@@ -174,26 +186,37 @@ HepMC::GenParticle *TruthRecordGraph::find_next_level_parent(HepMC::GenParticle 
 			 parent = particle->production_vertex()->particles_begin(HepMC::parents);
 		 parent != particle->production_vertex()->particles_end(HepMC::parents); ++parent)
 	{
+		// A parent reached before on another path was handled there; one on
+		// the active path is a cycle, which the guard reports.
+		if (!visited.insert(*parent).second && !active.count(*parent))
+			continue;
 		// Incoming beam particles (status 4, with or without a production
-		// vertex) cannot supply a Geant4 origin; keep searching other parents.
-		// A parentless particle with a production vertex in a hand-written
-		// event can.
+		// vertex) cannot supply a Geant4 origin; neither can a particle
+		// without a production vertex. A parentless particle with a
+		// production vertex in a hand-written event can.
 		if (!(*parent)->production_vertex() || (*parent)->status() == 4)
 			continue;
-
-		float r = prod_radius(*parent);
-
-		// Use the same inclusive boundary as check_prod_location().
-		if (r <= m_max_radius)
+		if (produced_inside(*parent))
 		{
-			return (*parent);
+			add_to_vector(*parent, found);
+			continue;
 		}
-		HepMC::GenParticle *ancestor = find_next_level_parent(*parent);
-		if (ancestor)
-			return ancestor;
-		// A dead end in one ancestry branch must not discard other parents.
+		// Every parent branch is followed: a late vertex with several
+		// parents keeps all of them, not only the first (issue #48).
+		collect_ancestors(*parent, found, visited);
 	}
-	return nullptr;
+}
+
+std::vector<HepMC::GenParticle *> TruthRecordGraph::simulated_ancestors(HepMC::GenParticle *particle)
+{
+	if (!particle || !particle->production_vertex())
+		return {};
+	if (produced_inside(particle))
+		return {particle};
+	std::vector<HepMC::GenParticle *> found;
+	std::set<const HepMC::GenParticle *> visited;
+	collect_ancestors(particle, found, visited);
+	return found;
 }
 
 float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
@@ -202,26 +225,18 @@ float TruthRecordGraph::prod_radius(HepMC::GenParticle *particle)
 	if (!particle || !particle->production_vertex())
 		return std::numeric_limits<float>::infinity();
 	HepMC::FourVector pos_start = (particle)->production_vertex()->position();
-	//HepMC::FourVector pos_end = (particle)->end_vertex()->position();
-
 	float r = TMath::Sqrt(pos_start.x() * pos_start.x() + pos_start.y() * pos_start.y());
 	return r;
 }
 
-HepMC::GenParticle *TruthRecordGraph::check_prod_location(HepMC::GenParticle *particle)
+void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to)
 {
-	if (!particle || !particle->production_vertex())
-		return nullptr;
-	float r = prod_radius(particle);
-
-	if (r > m_max_radius)
-	{
-		return find_next_level_parent(particle);
-	}
-	return particle;
+	std::set<const HepMC::GenParticle *> visited;
+	add_all_moving_parents(to_add, add_to, visited);
 }
 
-void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to)
+void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to,
+                                              std::set<const HepMC::GenParticle *> &visited)
 {
 	if (!to_add) return;
 	static thread_local std::set<const HepMC::GenParticle*> active;
@@ -236,6 +251,11 @@ void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::v
 		 parent != to_add->production_vertex()->particles_end(HepMC::parents);
 		 ++parent)
 	{
+		// Whether a parent is added depends on the parent only, so a parent
+		// reached before on another path has been handled completely,
+		// including its ancestors. One on the active path is a cycle.
+		if (!visited.insert(*parent).second && !active.count(*parent))
+			continue;
 
 		int parent_pdgid = (*parent)->pdg_id();
 		bool is_charm = isCharmHadron(parent_pdgid);
@@ -284,11 +304,18 @@ void TruthRecordGraph::add_all_moving_parents(HepMC::GenParticle *to_add, std::v
 			}
 		}
 
-		add_all_moving_parents(*parent, add_to);
+		add_all_moving_parents(*parent, add_to, visited);
 	}
 }
 
 bool TruthRecordGraph::is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child)
+{
+	std::set<const HepMC::GenParticle *> visited;
+	return is_parent_of(parent, potential_child, visited);
+}
+
+bool TruthRecordGraph::is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child,
+                                    std::set<const HepMC::GenParticle *> &visited)
 {
 	if (!parent || !potential_child) return false;
 	static thread_local std::set<const HepMC::GenParticle*> active;
@@ -309,21 +336,16 @@ bool TruthRecordGraph::is_parent_of(HepMC::GenParticle *parent, HepMC::GenPartic
 		{
 			return true;
 		}
-		else
+		// A child reached before on another path was searched already.
+		if (!visited.insert(*child).second && !active.count(*child))
+			continue;
+		if (is_parent_of(*child, potential_child, visited))
 		{
-			if (is_parent_of(*child, potential_child))
-			{
-				found_match_for_potential_child = true;
-			}
+			found_match_for_potential_child = true;
 		}
 	}
-	
-	if (found_match_for_potential_child)
-	{
-		return true;
-	}
 
-	return false;
+	return found_match_for_potential_child;
 }
 
 void TruthRecordGraph::clean_daugthers(std::vector<HepMC::GenParticle *> &interesting_particles,
@@ -356,6 +378,13 @@ void TruthRecordGraph::clean_daugthers(std::vector<HepMC::GenParticle *> &intere
 
 void TruthRecordGraph::find_daughters(HepMC::GenParticle *parent, std::vector<HepMC::GenParticle *> &interesting_particles, std::vector<int> &direct_daughters)
 {
+	std::set<const HepMC::GenParticle *> visited;
+	find_daughters(parent, interesting_particles, direct_daughters, visited);
+}
+
+void TruthRecordGraph::find_daughters(HepMC::GenParticle *parent, std::vector<HepMC::GenParticle *> &interesting_particles,
+                                      std::vector<int> &direct_daughters, std::set<const HepMC::GenParticle *> &visited)
+{
 	if (!parent) return;
 	static thread_local std::set<const HepMC::GenParticle*> active;
 	AncestryGuard guard(active, parent);
@@ -375,9 +404,11 @@ void TruthRecordGraph::find_daughters(HepMC::GenParticle *parent, std::vector<He
 			int idx = std::distance(interesting_particles.begin(), it);
 			direct_daughters.push_back(idx);
 		}
-		else
+		// An unselected child reached before on another path was searched
+		// already (its selected descendants are in direct_daughters).
+		else if (visited.insert(*child).second || active.count(*child))
 		{
-			find_daughters(*child, interesting_particles, direct_daughters);
+			find_daughters(*child, interesting_particles, direct_daughters, visited);
 		}
 	}
 }

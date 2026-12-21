@@ -25,6 +25,7 @@ Config_reader_var::Config_reader_var()  :
     use_ID_support = true;
     use_detailed_tracker_material = false;
     r_inn_calo = 1500;
+    max_eta_barrel = 1.5;
     Layer_gap = 8;
     fieldValue = 0.0;
     max_charged_track_length_in_field = 1.0e6;

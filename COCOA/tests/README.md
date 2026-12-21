@@ -384,6 +384,15 @@ deduplication, world checks and primary/truth ordering after vertex grouping.
 Ancestor-search regressions also cover the inclusive radius boundary, a dead
 end in the first parent branch, and incoming particles without production
 vertices. Missing origins are rejected rather than interpreted as zero.
+Issue #48 adds three cases. `endcap_boundary`: a K0L decaying at
+(500, 0, ±4000) mm, beyond the endcap face at |z| = 1500 mm × sinh(1.5), is
+passed to Geant4 at its origin; one decaying exactly at the face keeps its
+photons. `late_multi_parent`: a vertex at r = 1600 mm with two incoming photons
+(3 and 4 GeV) starts both, in either parent order. `shared_ancestry`: 40
+repeated split/rejoin vertices (2^40 paths) are converted, with the truth
+graph, in milliseconds; the ancestry, descendant and daughter searches used to
+follow every path, so the case runs into the 30 s CTest timeout without the
+fix.
 
 Additional cases cover vertex-order-independent angular cuts, overlapping
 ancestor/descendant selections, dynamical generator masses in MeV/GeV, and

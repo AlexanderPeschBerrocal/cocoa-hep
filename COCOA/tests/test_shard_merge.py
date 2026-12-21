@@ -1,0 +1,156 @@
+"""Full-executable regression: event keys of shards and merging (issue #124).
+
+Run in the COCOA runtime: python COCOA/tests/test_shard_merge.py EXECUTABLE
+Requires PyROOT, uproot and numpy, and hadd on PATH. Retains artifacts in a
+temporary directory.
+
+Four single-photon events (12, 16, 22 and 28 GeV) in one HepMC file, simulated
+with config_default.json at reduced calorimeter granularity as
+- "whole": events 0-3, seed 41657;
+- "a": events 0-1 and "b": events 2-3 (first_event 2), both with seed 41657,
+  and "a_again", a rerun of "a";
+- "varied": events 2-3, seed 41658, tracker density x1.1 (another geometry).
+
+Checks:
+- run_key is the same in RunInfo and in every event, equal for a rerun of a
+  job (also with another Output_file_path in its configuration), and
+  different for every other job. Before #124 "a" and "b" both had the
+  keys (41657, 0) and (41657, 1), so the documented event key was not unique;
+- util/merge_outputs.py merges "a" and "b": 4 events with the energies of
+  "whole", 2 RunInfo rows, one copy of Materials and Volumes, and
+  util/validate_output.py passes;
+- it rejects "a" with "varied" (another geometry fingerprint), "a" with
+  "a_again" (the same run twice) and "a" given twice, and writes nothing;
+- util/validate_output.py rejects the plain hadd of "a" and "b" (Materials and
+  Volumes repeated) and of "a" and "varied" (two geometries in one file).
+"""
+
+import copy
+import json
+import math
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+import uproot
+
+ENERGIES = [12000, 16000, 22000, 28000]
+
+
+def main():
+    executable = Path(sys.argv[1]).resolve()
+    cocoa = Path(__file__).resolve().parents[1]
+    output = Path(tempfile.mkdtemp(prefix="cocoa-shard-merge-"))
+    print(f"Artifacts: {output}", flush=True)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    lines = ["HepMC::Version 2.06.11", "HepMC::IO_GenEvent-START_EVENT_LISTING"]
+    for i, energy in enumerate(ENERGIES):
+        eta, phi = 0.3, 0.35
+        pt = energy / math.cosh(eta)
+        px, py, pz = pt * math.cos(phi), pt * math.sin(phi), pt * math.sinh(eta)
+        lines += [f"E {701 + 137 * i} -1 -1 -1 -1 0 0 1 0 0 0 0", "U MEV MM", "V -1 0 0 0 0 0 0 1 0",
+                  f"P 10001 22 {px:.17g} {py:.17g} {pz:.17g} {energy} 0 1 0 0 0 0"]
+    lines.append("HepMC::IO_GenEvent-END_EVENT_LISTING")
+    (output / "events.hmc").write_text("\n".join(lines) + "\n")
+
+    base = json.loads((cocoa / "config/config_default.json").read_text())
+    for system, n in (("ECAL", 8), ("HCAL", 8)):
+        base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [n, n, n]
+
+    def run(name, first, count, seed, variation=None):
+        folder = output / name
+        folder.mkdir()
+        for asset in ("tracking_configuration", "pflow_configuration", "macro"):
+            (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
+        config = copy.deepcopy(base)
+        # Another output path in every job: it does not enter run_key.
+        config["Output_file_path"] = str(folder / "unused.root")
+        if variation:
+            config["Geometry_definition"]["Tracker_geometry_variation"] = variation
+        (folder / "config.json").write_text(json.dumps(config))
+        (folder / "input.mac").write_text(
+            f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n"
+            f"/generator/hepmcAscii/first_event {first}\n/run/beamOn {count}\n")
+        # The same output file name in every job, as in a batch system.
+        command = [str(executable), "-c", "config.json", "-m", "input.mac", "-s", str(seed), "-o", "events.root"]
+        with (folder / "run.log").open("w") as log:
+            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=900)
+        assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
+        return folder / "events.root"
+
+    files = {
+        "whole": run("whole", 0, 4, 41657),
+        "a": run("a", 0, 2, 41657),
+        "b": run("b", 2, 2, 41657),
+        "a_again": run("a_again", 0, 2, 41657),
+        "varied": run("varied", 2, 2, 41658, {"name": "batch_density", "density_scale": {"all": 1.1}}),
+    }
+
+    def read(path):
+        f = uproot.open(path)
+        events = f["Out_Tree"].arrays(["event_id", "run_seed", "run_key", "particle_e"], library="np")
+        return f["RunInfo"].arrays(library="np"), events, {n: f[n].num_entries for n in ("Materials", "Volumes")}
+
+    keys = {}
+    for name, path in files.items():
+        run_info, events, _ = read(path)
+        key = int(run_info["run_key"][0])
+        assert len(run_info["run_key"]) == 1 and key >= 0, (name, run_info["run_key"])
+        assert np.all(events["run_key"] == key), (name, events["run_key"], key)
+        keys[name] = key
+    assert keys["a"] == keys["a_again"], keys
+    distinct = [keys[n] for n in ("whole", "a", "b", "varied")]
+    assert len(set(distinct)) == 4, keys
+    print(f"PASS run_key: equal in RunInfo and every event, reproduced by a rerun, distinct for the "
+          f"four jobs ({', '.join(f'{n} {k:016x}' for n, k in keys.items())})", flush=True)
+
+    merge = [sys.executable, str(cocoa / "util/merge_outputs.py")]
+    validate = [sys.executable, str(cocoa / "util/validate_output.py")]
+
+    merged = output / "merged.root"
+    result = subprocess.run(merge + [str(merged), str(files["a"]), str(files["b"])], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    run_info, events, tables = read(merged)
+    _, whole_events, whole_tables = read(files["whole"])
+    assert len(run_info["run_key"]) == 2 and list(run_info["run_key"]) == [keys["a"], keys["b"]], run_info["run_key"]
+    assert [float(e.sum()) for e in events["particle_e"]] == [float(e.sum()) for e in whole_events["particle_e"]], \
+        (events["particle_e"], whole_events["particle_e"])
+    assert list(zip(events["run_key"], events["event_id"])) == [(keys["a"], 0), (keys["a"], 1), (keys["b"], 0), (keys["b"], 1)]
+    assert tables == whole_tables, (tables, whole_tables)
+    result = subprocess.run(validate + [str(merged)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr
+    for name in ("a", "whole"):
+        result = subprocess.run(validate + [str(files[name])], capture_output=True, text=True)
+        assert result.returncode == 0, (name, result.stdout[-3000:])
+    print(f"PASS merge a+b: 4 events with the energies of 'whole', 2 RunInfo rows, Materials/Volumes once "
+          f"({tables['Materials']}/{tables['Volumes']} rows), validator passes", flush=True)
+
+    for name, inputs, expected in (("other geometry", ["a", "varied"], "geometry_fingerprint"),
+                                   ("same run twice", ["a", "a_again"], "the same run twice"),
+                                   ("same file twice", ["a", "a"], "the same run twice")):
+        target = output / f"rejected_{inputs[1]}.root"
+        result = subprocess.run(merge + [str(target)] + [str(files[n]) for n in inputs], capture_output=True, text=True)
+        assert result.returncode == 1 and expected in result.stderr, (name, result.returncode, result.stderr)
+        assert not target.exists(), name
+        print(f"PASS merge rejects {name}: {result.stderr.strip()}", flush=True)
+
+    hadd = shutil.which("hadd")
+    assert hadd, "hadd not found"
+    for name, inputs, expected in (("a+b", ["a", "b"], "Materials.material_idx is 0..N-1"),
+                                   ("a+varied", ["a", "varied"], "same geometry_fingerprint")):
+        target = output / f"hadd_{inputs[1]}.root"
+        subprocess.run([hadd, "-f", str(target)] + [str(files[n]) for n in inputs], check=True, capture_output=True)
+        result = subprocess.run(validate + [str(target)], capture_output=True, text=True)
+        failed = [line for line in result.stdout.splitlines() if "FAIL" in line]
+        assert result.returncode == 1 and any(expected in line for line in failed), (name, failed)
+        print(f"PASS validator rejects hadd {name}: {len(failed)} failed checks, e.g. '{failed[0].strip()}'", flush=True)
+    print("PASS: shard keys and merging", flush=True)
+
+
+if __name__ == "__main__":
+    main()

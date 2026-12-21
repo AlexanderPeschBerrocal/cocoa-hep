@@ -179,7 +179,8 @@ def main():
         variants[variation.stem] = run(variation.stem, variation)
     # Same geometry (the fingerprint is compared), different variation label.
     compare(nominal, variants["B0_nominal"],
-            ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json"])
+            ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json",
+             "run_key"])   # the variation is an input of the run key (issue #124)
 
     # config_minbias has no ID-support iron (issue #82); switch it on to test
     # its density scaling.

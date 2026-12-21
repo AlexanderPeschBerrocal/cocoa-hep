@@ -11,8 +11,14 @@
 class Run_metadata
 {
 public:
-    // Records the start time of the run.
+    // Records the start time of the run and computes its run_key.
     static void BeginRun();
+    // 63-bit key from what determines the events of a run: the configuration
+    // (without Output_file_path), the tracker variation and imported GDML file, the macro commands
+    // as applied (generator, input file, first_event, beamOn) and the seed.
+    // Equal inputs give equal keys, so a rerun of a job reproduces its key;
+    // jobs that differ in any of these give different keys (issue #124).
+    static long long RunKey();
     // Writes the three trees into the current ROOT directory.
     static void Write(int n_events_processed);
 

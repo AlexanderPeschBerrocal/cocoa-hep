@@ -175,6 +175,9 @@ public:
     // Macro commands as applied, after the --seed, --input and --nEvents overrides.
     std::string macro_applied;
     long long   run_seed = 0;
+    // Identity of the run's inputs (RunInfo.run_key, Out_Tree.run_key), set when
+    // the run starts; (run_key, event_id) identifies an event (issue #124).
+    long long   run_key = -1;
     unsigned int root_random_seed = 0; // seed of ROOT's gRandom, derived from run_seed (issue #31)
     int         n_events_requested = -1;
 

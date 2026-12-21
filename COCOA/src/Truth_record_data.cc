@@ -89,16 +89,18 @@ void Truth_record_data::clear()
     m_nucl_dau_branches.clear();
 }
 
-void Truth_record_data::SetEventInfo(int event_id, long long run_seed)
+void Truth_record_data::SetEventInfo(int event_id, long long run_seed, long long run_key)
 {
     m_event_id = event_id;
     m_run_seed = run_seed;
+    m_run_key = run_key;
 }
 
 void Truth_record_data::set_event_tree_branches(TTree *outTree)
 {
     outTree->Branch("event_id", &m_event_id, "event_id/I");
     outTree->Branch("run_seed", &m_run_seed, "run_seed/L");
+    outTree->Branch("run_key", &m_run_key, "run_key/L");
 }
 
 void Truth_record_data::set_tree_branches(TTree *outTree)

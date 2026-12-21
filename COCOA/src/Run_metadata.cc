@@ -27,6 +27,7 @@
 #include "Pythia8/Pythia.h"
 
 #include "TMD5.h"
+#include <json/json.h>
 #include "TROOT.h"
 #include "TTree.h"
 
@@ -202,10 +203,54 @@ private:
 };
 } // namespace
 
+long long Run_metadata::RunKey()
+{
+    const Config_reader_var &config = Config_reader_var::GetInstance();
+    TMD5 md5;
+    // Every field with its name and length, so that no two different inputs
+    // give the same byte stream.
+    auto add = [&md5](const std::string &name, const std::string &value) {
+        const std::string record = name + "=" + std::to_string(value.size()) + ":" + value + "\n";
+        md5.Update(reinterpret_cast<const UChar_t *>(record.data()), record.size());
+    };
+    // The configuration without Output_file_path, which does not change the
+    // events: jobs that differ only in where they write are the same run.
+    // Canonical JSON (comments dropped, members sorted) as read by jsoncpp.
+    std::string configuration = config.config_json_text;
+    {
+        Json::CharReaderBuilder reader;
+        reader["allowComments"] = true;
+        Json::Value root;
+        std::string errors;
+        std::istringstream stream(config.config_json_text);
+        if (Json::parseFromStream(reader, stream, &root, &errors) && root.isObject())
+        {
+            root.removeMember("Output_file_path");
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            writer["commentStyle"] = "None";
+            writer["precision"] = 17;
+            configuration = Json::writeString(writer, root);
+        }
+    }
+    add("config", configuration);
+    add("geometry_variation_json", config.tracker_variation.json);
+    add("tracker_gdml_md5", config.tracker_gdml.md5);
+    add("macro_applied", config.macro_applied);
+    add("run_seed", std::to_string(config.run_seed));
+    UChar_t digest[16];
+    md5.Final(digest);
+    unsigned long long key = 0;
+    for (int i = 0; i < 8; ++i)
+        key = (key << 8) | digest[i];
+    return static_cast<long long>(key & 0x7fffffffffffffffULL);
+}
+
 void Run_metadata::BeginRun()
 {
     Track_limits::Get().Reset();
     g_start_time_utc = NowUtc();
+    Config_reader_var::GetInstance().run_key = RunKey();
 }
 
 void Run_metadata::Write(int n_events_processed)
@@ -232,6 +277,7 @@ void Run_metadata::Write(int n_events_processed)
     std::string macro_applied = config.macro_applied;
     std::string output_path = config.Output_file_path;
     Long64_t run_seed = config.run_seed;
+    Long64_t run_key = config.run_key;
     UInt_t root_random_seed = config.root_random_seed;
     int n_events_requested = config.n_events_requested;
     int n_processed = n_events_processed;
@@ -333,6 +379,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("macro_applied", &macro_applied);
     run_info.Branch("output_path", &output_path);
     run_info.Branch("run_seed", &run_seed, "run_seed/L");
+    run_info.Branch("run_key", &run_key, "run_key/L");
     run_info.Branch("root_random_seed", &root_random_seed, "root_random_seed/i");
     run_info.Branch("n_events_requested", &n_events_requested, "n_events_requested/I");
     run_info.Branch("n_events_processed", &n_processed, "n_events_processed/I");

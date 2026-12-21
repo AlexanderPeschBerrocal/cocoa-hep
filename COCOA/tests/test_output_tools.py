@@ -151,6 +151,28 @@ def main():
 
     # --- Corruptions the validator must report -----------------------------------
     first = lambda branch: next(i for i, n in enumerate(ak.to_list(ak.num(a[branch], axis=1))) if n)
+    # Two runs with different secondary-photon thresholds (#331). Use the
+    # same event twice and make one conversion in the second run secondary.
+    event = first("conv_vtx_in_e")
+    merged = copy.copy(data)
+    merged.a = a[[event, event]]
+    merged.a = ak.with_field(merged.a, [0, 0], "event_id")
+    merged.a = ak.with_field(merged.a, [10, 20], "run_key")
+    photon = int(a["conv_vtx_in_particle_idx"][event][0])
+    assert photon >= 0
+    merged.a = set_value(merged.a, "conv_vtx_in_particle_idx", -1, event=1)
+    merged.a = set_value(merged.a, "particle_end_process_subtype", 0, event=1, index=photon)
+    merged.run_info = {name: np.repeat(values, 2) for name, values in data.run_info.items()}
+    merged.run_info["n_events_processed"][:] = 1
+    merged.run_info["run_key"][:] = [10, 20]
+    threshold = merged.run_info["truth_record_conversion_secondary_photon_e_min_mev"]
+    energy = float(a["conv_vtx_in_e"][event][0])
+    threshold[:] = [2 * energy, 0]
+    assert not validate.run_checks(merged).failures
+    threshold[:] = [0, 2 * energy]
+    assert validate.run_checks(merged).failures == ["secondary conversions above the recording threshold"]
+    print("PASS secondary conversions checked against their own run's threshold (#331)", flush=True)
+
     corruptions = {
         "truth-graph edge start out of range": lambda d: set_value(d, "node_edge_start", 99999, first("node_edge_start")),
         "truth-graph edge end -1": lambda d: set_value(d, "node_edge_end", -1, first("node_edge_end")),

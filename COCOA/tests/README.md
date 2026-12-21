@@ -77,7 +77,9 @@ losing energy before the calorimeter, a lost event graph, and a graph although
 recording was disabled). Valid variations must pass: a triplet conversion, the
 last layer, the barrel/endcap corner, a photon that returns from the
 calorimeter and is absorbed in the tracker, an absent edge pair, and no graph
-with recording disabled. Valid but inconsistent links must be reported with
+with recording disabled. In a merged sample the secondary photon conversion
+threshold must apply to the events of its own run (#331).
+Valid but inconsistent links must be reported with
 event and row (issues #170, #172): a material that is not the volume's, a
 conversion in a non-tracker volume, a flipped `particle_end_in_tracker`, a
 nuclear subtype 14, an incoming track ID of -1 and a primary's vertex with
@@ -197,7 +199,10 @@ other job. `util/merge_outputs.py` must merge the two shards into the events of
 the single job with `Materials` and `Volumes` once, and the result must
 validate. Merging the other geometry, the rerun or the same file twice must be
 rejected, and `util/validate_output.py` must reject the `hadd` of the two
-shards (tables repeated) and of a shard with the other geometry.
+shards (tables repeated) and of a shard with the other geometry. The merger
+must also reject the first `hadd` as its only input and a file with fewer
+`High_Tree` than `Low_Tree` entries. Two shards with truth graph recording
+on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
 photons each. Clustered cells without any deposit hold only noise; they must

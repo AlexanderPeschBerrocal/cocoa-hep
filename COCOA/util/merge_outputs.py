@@ -9,7 +9,8 @@ row, and with different geometries they point to different volumes (issue
 #124). This tool merges only what can share one index space:
 
 - every input has the same event trees (same branch names and types), RunInfo,
-  Materials and Volumes;
+  Materials and Volumes. High_Tree, if present, has one entry per Low_Tree
+  entry. The indices in each table number its rows from zero;
 - all RunInfo rows have the same geometry_fingerprint, and the Materials and
   Volumes tables of all inputs are identical; inputs with different geometries
   are rejected;
@@ -85,18 +86,31 @@ def check(inputs: list[Path]) -> list[str]:
     keys = {}
     run_keys = {}
     for path in inputs:
-        f = uproot.open(path)
-        names = {k.split(";")[0] for k in f.keys()}
-        missing = [n for n in ("RunInfo",) + RUN_TABLES if n not in names]
-        if missing:
-            raise MergeError(f"{path}: no {', '.join(missing)} tree (not a COCOA output file?)")
-        trees = event_trees(f)
-        run_info = f["RunInfo"].arrays(library="np")
-        if "run_key" not in run_info:
-            raise MergeError(f"{path}: RunInfo has no run_key (file written before issue #124); "
-                             "its events have no key that is unique across files")
-        tables = {name: f[name].arrays(library="np") for name in RUN_TABLES}
-        current = dict(trees=trees, signatures={t: signature(f[t]) for t in trees}, run_info=run_info, tables=tables)
+        # As in validate_output.py: fsspec can hang on local basket reads in LCG.
+        with uproot.open(path, handler=uproot.source.file.MultithreadedFileSource) as f:
+            names = {k.split(";")[0] for k in f.keys()}
+            missing = [n for n in ("RunInfo",) + RUN_TABLES if n not in names]
+            if missing:
+                raise MergeError(f"{path}: no {', '.join(missing)} tree (not a COCOA output file?)")
+            trees = event_trees(f)
+            run_info = f["RunInfo"].arrays(library="np")
+            if "run_key" not in run_info:
+                raise MergeError(f"{path}: RunInfo has no run_key (file written before issue #124); "
+                                 "its events have no key that is unique across files")
+            tables = {name: f[name].arrays(library="np") for name in RUN_TABLES}
+            # Even the first input may itself be a plain hadd of several shards.
+            for table, column in (("Materials", "material_idx"), ("Volumes", "volume_idx")):
+                indices = tables[table].get(column)
+                if indices is None or not np.array_equal(indices, np.arange(len(indices))):
+                    raise MergeError(f"{path}: {table}.{column} must be 0..N-1 (file merged with hadd?)")
+            # High_Tree has no event key. Its rows match Low_Tree by position,
+            # so a missing entry would shift every subsequent shard.
+            if "High_Tree" in trees:
+                if "Low_Tree" not in trees or f["High_Tree"].num_entries != f["Low_Tree"].num_entries:
+                    raise MergeError(f"{path}: High_Tree and Low_Tree must have the same number of entries")
+            current = dict(trees=trees, signatures={t: signature(f[t]) for t in trees}, run_info=run_info, tables=tables)
+            tree = "Out_Tree" if "Out_Tree" in trees else "Low_Tree"
+            events = f[tree].arrays(["event_id", "run_seed", "run_key"], library="np")
         fingerprints = set(map(str, run_info["geometry_fingerprint"]))
         if len(fingerprints) != 1:
             raise MergeError(f"{path}: RunInfo rows with different geometry fingerprints")
@@ -128,8 +142,6 @@ def check(inputs: list[Path]) -> list[str]:
             rows[key] = i
         for key in rows:
             run_keys[key] = path
-        tree = "Out_Tree" if "Out_Tree" in trees else "Low_Tree"
-        events = f[tree].arrays(["event_id", "run_seed", "run_key"], library="np")
         expected = int(np.sum(run_info["n_events_processed"]))
         if len(events["event_id"]) != expected:
             raise MergeError(f"{path}: {len(events['event_id'])} events, RunInfo.n_events_processed sums to {expected}")

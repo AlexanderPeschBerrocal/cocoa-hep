@@ -375,12 +375,18 @@ python3 util/merge_outputs.py merged.root shard_*.root
 
 It merges only files with the same event trees and the same geometry
 (`geometry_fingerprint`, identical `Materials` and `Volumes`), all with
-`run_key`. Every event must belong to a `RunInfo` row of its file, and
+`run_key`. In each input, `material_idx` and `volume_idx` must number the
+rows of their tables from zero without gaps or repeats. A plain `hadd`
+therefore fails even as the only input. Where `High_Tree` is present, it
+must have as many entries as `Low_Tree` because the rows correspond by
+position. Every event must belong to a `RunInfo` row of its file, and
 `(run_key, event_id)` must be unique across the inputs, so the same run given
 twice is rejected. The output holds the events and `RunInfo` rows of all
 inputs in the given order and `Materials` and `Volumes` once. Other `RunInfo`
 differences (configuration, COCOA commit) are reported but do not stop the
-merge.
+merge. For each event, `util/validate_output.py` uses the generator, truth
+graph setting and secondary photon conversion threshold of the `RunInfo`
+row identified by its `run_key`.
 
 ## Configuration keys
 

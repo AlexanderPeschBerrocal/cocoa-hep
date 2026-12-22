@@ -18,7 +18,8 @@ segmentation):
   unit, a third value or text after the bounds (issue #199: they were dropped
   silently, "1 1 deg" scanned 1 rad), a trailing "!" or a single bound
   (issue #287: "1 1 !" was accepted), or |phi| above 2 pi by any amount
-  (issue #287: a tolerance of 1e-9 rad); an inline comment, phi = +-2 pi and
+  (issue #287: a tolerance of 1e-9 rad), or one malformed token in place of
+  two numbers ("0.1.3" was read as 0.1 and .3); an inline comment, phi = +-2 pi and
   values just inside are accepted;
 - 100 rays within 4e-8 of eta = 1.5 (a barrel/endcap transition) are stored
   with 100 distinct directions in double precision; the calorimeter material
@@ -202,7 +203,10 @@ def main():
                           # #287: |phi| <= 2 pi is exact; 6.283185308 passed the old 1e-9 tolerance.
                           ("bad_phi_above_2pi", "phi 6.283185308 6.283185308"),
                           ("bad_phi_below_minus_2pi", "phi -6.283185308 -6.283185308"),
-                          ("bad_phi_just_above_2pi", "phi 0 6.2831853071795872")):
+                          ("bad_phi_just_above_2pi", "phi 0 6.2831853071795872"),
+                          # One malformed token must not supply both bounds ("0.1.3" was 0.1 and .3).
+                          *((f"bad_{axis}_token_{k}", f"{axis} {token}") for axis in ("eta", "phi")
+                            for k, token in enumerate(("0+1", "0.1.3", "-1-0.1", "0.1 0.3x")))):
         run(name, base, f"/generator/select particleGun\n/generator/geantino/{command}\n/run/beamOn 1\n", expected=1)
 
     def fixed(name, config, eta_range, phi, n):

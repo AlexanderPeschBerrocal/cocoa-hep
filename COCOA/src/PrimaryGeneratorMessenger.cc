@@ -31,9 +31,11 @@
 #include "G4UImanager.hh"
 #include "G4UIcommandStatus.hh"
 #include <cmath>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 #include <algorithm>
 #include "G4UIdirectory.hh"
 #include "G4UIparameter.hh"
@@ -104,20 +106,28 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command,
     G4cout << "current generator type: "
             << fPrimaryAction-> GetGeneratorName() << G4endl;
   } else if ( command == fGeantinoEta || command == fGeantinoPhi ) {
-    std::istringstream values(newValues);
+    // Exactly two whitespace-separated tokens, each a complete number. Reading
+    // the doubles straight from the line split one token into two bounds:
+    // "0.1.3" was taken as 0.1 and .3 (issue #287). An inline comment
+    // ("# ...") after the bounds is allowed.
+    std::istringstream line(newValues);
+    std::vector<std::string> tokens;
+    for (std::string token; line >> token && token[0] != '#';)
+      tokens.push_back(token);
+    auto number = [](const std::string& token, double& value) {
+      std::istringstream in(token);
+      in.imbue(std::locale::classic());
+      return static_cast<bool>(in >> value) && in.peek() == std::istringstream::traits_type::eof();
+    };
     double low = 0, high = 0;
-    const bool parsed = static_cast<bool>(values >> low >> high);
-    std::string extra;
-    // A unit, a third value or text after the bounds; an inline comment
-    // ("# ...") is allowed.
-    const bool trailing = parsed && static_cast<bool>(values >> extra) && extra[0] != '#';
+    const bool parsed = tokens.size() == 2 && number(tokens[0], low) && number(tokens[1], high);
     const bool is_eta = command == fGeantinoEta;
     // |eta| <= 10 keeps the span finite and the direction well defined.
     // |phi| <= 2 pi allows [0, 2 pi] and [-pi, pi]; the bound is exact
     // (issue #287): 6.283185307179586, the double nearest to 2 pi that
     // M_PI gives, is accepted, anything larger is not.
     const double limit = is_eta ? 10. : 2. * M_PI;
-    if ( !parsed || trailing || !std::isfinite(low) || !std::isfinite(high) || low > high ||
+    if ( !parsed || !std::isfinite(low) || !std::isfinite(high) || low > high ||
          std::max(std::abs(low), std::abs(high)) > limit ) {
       G4ExceptionDescription message;
       message << command->GetCommandPath() << " needs exactly two numbers min <= max (in rad for phi, no unit)"

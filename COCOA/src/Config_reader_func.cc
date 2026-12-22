@@ -1,5 +1,6 @@
 #include "G4NistManager.hh"
 #include "Config_reader_func.hh"
+#include "G4PhysicalConstants.hh"
 #include "Jet_Builder_func.hh"
 
 #include "TMD5.h"
@@ -612,10 +613,8 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     // *Materials
     // ==============================================================
     Check_calorimeter_lists(path, config_var.Use_high_granularity);
-    Check_calorimeter_material(path, "ECAL");
-    config_var.Material_ECAL = Material_build("ECAL");
-    Check_calorimeter_material(path, "HCAL");
-    config_var.Material_HCAL = Material_build("HCAL");
+    config_var.Material_ECAL = Material_build(path, "ECAL");
+    config_var.Material_HCAL = Material_build(path, "HCAL");
 
     //* Fill low resolution
     Json::Value &characters = configs["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_ECAL"];
@@ -628,10 +627,11 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     for ( const char *key : { "SamplingFraction_ECAL", "SamplingFraction_HCAL" } ) {
         // Each deposit is kept with this probability and scaled by its inverse:
         // above 1 the signal was scaled down, at or below 0 it vanished
-        // (issue #126). 0 is rejected as well; it would record no signal.
+        // (issue #126). The smallest random number TRandom3 draws is 2^-32
+        // (2.3e-10); a fraction below it would never keep a deposit.
         const double fraction = configs["Geometry_definition"].get( key, 0.02 ).asDouble();
-        if ( !( fraction > 0 && fraction <= 1 ) )
-            ConfigFatal( path, std::string( "Geometry_definition." ) + key + " must be a number in (0, 1]" );
+        if ( !( fraction >= 1e-9 && fraction <= 1 ) )
+            ConfigFatal( path, std::string( "Geometry_definition." ) + key + " must be a number in [1e-9, 1]" );
     }
     config_var.samplingFraction_ECAL = configs["Geometry_definition"].get("SamplingFraction_ECAL", 0.02 ).asFloat();
     config_var.samplingFraction_HCAL = configs["Geometry_definition"].get("SamplingFraction_HCAL", 0.02 ).asFloat();
@@ -796,11 +796,9 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     
 }
 
-// Per-layer lists of the calorimeter and its material definitions
-// (Check_calorimeter_material; issue #162):
-// lists of different length made the layer loops read past the end of a
-// vector or throw std::out_of_range, and a short mixing-proportion list
-// silently dropped a material.
+// Per-layer lists of the calorimeter (issue #162): lists of different length
+// made the layer loops read past the end of a vector or throw
+// std::out_of_range.
 void Config_reader_func::Check_calorimeter_lists(const std::string &path, bool high_granularity)
 {
     const Json::Value &geometry = configs["Geometry_definition"];
@@ -851,90 +849,98 @@ void Config_reader_func::Check_calorimeter_lists(const std::string &path, bool h
     }
 }
 
-// Run just before Material_build(name), so that a custom material built for
-// the ECAL counts as known for the HCAL, as in Material_build.
-void Config_reader_func::Check_calorimeter_material(const std::string &path, const std::string &name)
+// Mixture of the ECAL or HCAL absorber and active material (issue #162).
+// Checks and construction share one loop, so that the custom-property row
+// checked for a name is the one it is built with. A name that is neither a
+// Geant4 NIST material nor already defined (a custom ECAL material used again
+// for the HCAL) takes the next row of Characteristic_of_custom_material_for_*.
+G4Material *Config_reader_func::Material_build(const std::string &path, const std::string &name)
 {
     const Json::Value &geometry = configs["Geometry_definition"];
+    const std::string materials_key = "Geometry_definition.Material_for_" + name;
+    const std::string mixing_key = "Geometry_definition." + name + "_material_mixing_in_volume_proportion";
+    const std::string custom_key = "Geometry_definition.Characteristic_of_custom_material_for_" + name;
+    const Json::Value &names = geometry["Material_for_" + name];
+    const Json::Value &mixing = geometry[name + "_material_mixing_in_volume_proportion"];
+    const Json::Value &custom = geometry["Characteristic_of_custom_material_for_" + name];
     auto size_error = [&]( const std::string &key, size_t expected, size_t actual, const std::string &reference ) {
         ConfigFatal( path, key + " has " + std::to_string( actual ) + " entries, expected " +
                                std::to_string( expected ) + " (" + reference + ")" );
     };
-    const std::string materials_key = "Geometry_definition.Material_for_" + name;
-    const std::string mixing_key = "Geometry_definition." + name + "_material_mixing_in_volume_proportion";
-    const std::string custom_key = "Geometry_definition.Characteristic_of_custom_material_for_" + name;
-    const Json::Value &materials = geometry["Material_for_" + name];
-    const Json::Value &mixing = geometry[name + "_material_mixing_in_volume_proportion"];
-    const Json::Value &custom = geometry["Characteristic_of_custom_material_for_" + name];
-    if ( materials.size() == 0 )
+
+    if ( names.size() == 0 )
         ConfigFatal( path, materials_key + " must list at least one material" );
-    if ( mixing.size() != materials.size() )
-        size_error( mixing_key, materials.size(), mixing.size(), "one per material of " + materials_key );
-    double total = 0;
+    if ( mixing.size() != names.size() )
+        size_error( mixing_key, names.size(), mixing.size(), "one per material of " + materials_key );
+    double largest = 0;
     for ( const Json::Value &proportion : mixing ) {
         if ( !std::isfinite( proportion.asDouble() ) || proportion.asDouble() < 0 )
             ConfigFatal( path, mixing_key + " must hold numbers >= 0" );
-        total += proportion.asDouble();
+        largest = std::max( largest, proportion.asDouble() );
     }
-    if ( !( total > 0 ) )
+    if ( !( largest > 0 ) )
         ConfigFatal( path, mixing_key + " must have a positive sum" );
-    // Names that are not Geant4 NIST materials are built from
-    // Characteristic_of_custom_material_for_*, one [Z, A in g/mole,
-    // density in g/cm3] per such name, in order.
-    size_t n_custom = 0;
-    for ( const Json::Value &material : materials )
-        if ( !G4NistManager::Instance()->FindOrBuildMaterial( material.asString() ) )
-            ++n_custom;
+
+    G4NistManager *nist = G4NistManager::Instance();
+    std::set<std::string> seen;
+    std::vector<G4Material *> materials;
+    Json::ArrayIndex n_custom = 0;
+    // Built in list order, which fixes the Geant4 material indices.
+    for ( const Json::Value &entry : names ) {
+        const std::string material = entry.asString();
+        if ( !seen.insert( material ).second )
+            ConfigFatal( path, materials_key + " lists '" + material + "' more than once; give it one entry with the summed proportion" );
+        G4Material *built = nist->FindOrBuildMaterial( material );
+        if ( !built ) {
+            const Json::ArrayIndex row = n_custom++;
+            if ( row >= custom.size() )
+                continue; // reported below with the full count
+            const Json::Value &properties = custom[row];
+            const bool complete = properties.size() == 3;
+            const double z = complete ? properties[0].asDouble() : 0;
+            const double a = complete ? properties[1].asDouble() * g / mole : 0;
+            const double density = complete ? properties[2].asDouble() * g / cm3 : 0;
+            // Above uranium the Geant4 bremsstrahlung model has no data (em0044)
+            // and transport can hang; above 104 Geant4 aborts (mat060). A density
+            // below universe_mean_density is raised to it with only a warning.
+            if ( !( z >= 1 && z <= 92 ) || !( a > 0 ) || !std::isfinite( a ) ||
+                 !( density >= universe_mean_density ) || !std::isfinite( density ) )
+                ConfigFatal( path, custom_key + "[" + std::to_string( row ) + "] ('" + material +
+                                       "') must be [Z in [1, 92], A > 0 (g/mole), density >= 1e-25 (g/cm3)]" );
+            built = new G4Material( material, z, a, density );
+        }
+        materials.push_back( built );
+    }
     if ( custom.size() != n_custom )
         size_error( custom_key, n_custom, custom.size(),
-                    "one [Z, A, density] per material of " + materials_key + " that is not a Geant4 NIST material" );
-    for ( Json::ArrayIndex i = 0; i < custom.size(); ++i ) {
-        const Json::Value &entry = custom[i];
-        if ( entry.size() != 3 || !( entry[0].asDouble() >= 1 ) || !( entry[1].asDouble() > 0 ) ||
-             !( entry[2].asDouble() > 0 ) || !std::isfinite( entry[1].asDouble() ) || !std::isfinite( entry[2].asDouble() ) )
-            ConfigFatal( path, custom_key + "[" + std::to_string( i ) +
-                                   "] must be [Z >= 1, A > 0 (g/mole), density > 0 (g/cm3)]" );
-    }
-}
+                    "one [Z, A, density] per material of " + materials_key +
+                        " that is not a Geant4 NIST material or already defined for the ECAL" );
 
-G4Material *Config_reader_func::Material_build(std::string name)
-{
-    G4NistManager *nistManager = G4NistManager::Instance();
-    long double a, z, density_liq, fracMass;
-    std::vector<std::string> sMaterial_vector;
-    std::vector<G4Material *> Material_vector;
-    G4Material *Material;
-
-    Json::Value &characters = configs["Geometry_definition"]["Material_for_" + name];
-    Fill_1D_vector(characters, sMaterial_vector);
-    int icustom_element = 0;
-    for (unsigned long imat_ecal = 0; imat_ecal < sMaterial_vector.size(); imat_ecal++)
-    {
-        G4Material *element = nistManager->FindOrBuildMaterial(sMaterial_vector[imat_ecal]);
-        if (!element)
-        {
-            element = new G4Material(sMaterial_vector[imat_ecal], 
-                                     z = configs["Geometry_definition"]["Characteristic_of_custom_material_for_" + name][icustom_element][0].asDouble(),
-                                     a = configs["Geometry_definition"]["Characteristic_of_custom_material_for_" + name][icustom_element][1].asDouble() * g / mole,
-                                     density_liq = configs["Geometry_definition"]["Characteristic_of_custom_material_for_" + name][icustom_element][2].asDouble() * g / cm3);
-        icustom_element++;
-        }
-        Material_vector.push_back(element);
+    // Only the ratios of the proportions matter. Scaling them so that the
+    // largest is in [0.5, 1) keeps the products finite; a power of two leaves
+    // the result unchanged to the last bit.
+    int exponent = 0;
+    std::frexp( largest, &exponent );
+    std::vector<double> mass;
+    long double total_mass = 0;
+    long double total_volume = 0;
+    for ( Json::ArrayIndex i = 0; i < mixing.size(); ++i ) {
+        const double volume = std::ldexp( mixing[i].asDouble(), -exponent );
+        mass.push_back( materials[i]->GetDensity() * volume );
+        total_mass += mass.back();
+        total_volume += volume;
     }
-    long double numerator = 0;
-    long double denominator = 0;
-    for (unsigned long irho_ecal = 0; irho_ecal < configs["Geometry_definition"][name + "_material_mixing_in_volume_proportion"].size(); irho_ecal++)
-    {
-        numerator += Material_vector[irho_ecal]->GetDensity() * configs["Geometry_definition"][name + "_material_mixing_in_volume_proportion"][(int)irho_ecal].asDouble();
-        denominator += configs["Geometry_definition"][name + "_material_mixing_in_volume_proportion"][(int)irho_ecal].asDouble();
+    const double density = total_mass / total_volume;
+    if ( !std::isfinite( density ) || !( density > 0 ) )
+        ConfigFatal( path, mixing_key + " and the densities of " + materials_key + " give no finite density" );
+    G4Material *mixture = new G4Material( "Material_" + name, density, materials.size() );
+    for ( size_t i = 0; i < materials.size(); ++i ) {
+        const long double fraction = mass[i] / total_mass * 100 * perCent;
+        mixture->AddMaterial( materials[i], fraction );
     }
-    Material = new G4Material("Material_" + name, numerator / denominator, sMaterial_vector.size());
-    for (unsigned long imat_ecal = 0; imat_ecal < Material_vector.size(); imat_ecal++)
-    {
-        Material->AddMaterial(Material_vector[imat_ecal],
-                              fracMass = (Material_vector[imat_ecal]->GetDensity() * configs["Geometry_definition"][name + "_material_mixing_in_volume_proportion"][(int)imat_ecal].asDouble()) / (numerator)*100 * perCent);
-    }
-    return Material;
+    if ( !std::isfinite( mixture->GetRadlen() ) || !std::isfinite( mixture->GetNuclearInterLength() ) )
+        ConfigFatal( path, mixing_key + " and " + materials_key + " give no finite radiation or interaction length" );
+    return mixture;
 }
 void Config_reader_func::Fill_1D_vector(const Json::Value &Json_list, std::vector<std::vector<long double>> &vec)
 {

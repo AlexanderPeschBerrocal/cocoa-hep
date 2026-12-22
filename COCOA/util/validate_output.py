@@ -250,6 +250,38 @@ def at_linked(column: ak.Array, index: ak.Array, otherwise) -> ak.Array:
     return ak.fill_none(column[ak.mask(index, index >= 0)], otherwise, axis=1)
 
 
+def root_random_seed(run_seed: int, version: int) -> int | None:
+    """Seed of ROOT's gRandom for a run seed, as in include/Root_random_seed.hh; None for an unknown version."""
+    if version not in (1, 2):
+        return None
+    if version == 2 and 1 <= run_seed < 2**32:   # one-to-one (#257)
+        z = run_seed
+        z = (z ^ z >> 16) * 0x85EBCA6B % 2**32
+        z = (z ^ z >> 13) * 0xC2B2AE35 % 2**32
+        return z ^ z >> 16
+    z = (run_seed + 0x9E3779B97F4A7C15) % 2**64
+    z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 % 2**64
+    z = (z ^ z >> 27) * 0x94D049BB133111EB % 2**64
+    z ^= z >> 31
+    return (z ^ z >> 32) % 2**32 or 1
+
+
+def root_seed_problems(run_info: dict) -> list[str]:
+    """What is wrong with root_random_seed in each RunInfo row. Files without
+    root_random_seed_version (issue #31 to #257) have version 1."""
+    if "root_random_seed" not in run_info:
+        return ["root_random_seed missing"]
+    problems = []
+    versions = run_info.get("root_random_seed_version", np.ones(len(run_info["run_seed"]), dtype=int))
+    for row, (seed, recorded, version) in enumerate(zip(run_info["run_seed"], run_info["root_random_seed"], versions)):
+        expected = root_random_seed(int(seed), int(version))
+        if expected is None:
+            problems.append(f"unknown root_random_seed_version {version} in row {row}")
+        elif int(recorded) != expected:
+            problems.append(f"{recorded} instead of {expected} for run seed {seed} in row {row}, version {version}")
+    return problems
+
+
 def same_rows(x: ak.Array, y: ak.Array) -> bool:
     """Both have the same number of rows in every event."""
     return np.array_equal(ak.to_numpy(ak.num(x, axis=1)), ak.to_numpy(ak.num(y, axis=1)))
@@ -376,8 +408,9 @@ def run_checks(d: Data) -> Checker:
     z_max = float(run_info["tracker_region_abs_z_max_mm"][0])
     print(f"  commit {run_info['cocoa_git_describe'][0]} (dirty={run_info['cocoa_git_dirty'][0]}), "
           f"seed {run_info['run_seed'][0]}, tracker region r < {r_max:.0f} mm, |z| < {z_max:.0f} mm")
-    if "root_random_seed" in run_info:   # files from before issue #31 do not have it
-        c.check(int(run_info["root_random_seed"][0]) != 0, "RunInfo.root_random_seed set (ROOT gRandom seeded from run_seed)")
+    if "root_random_seed" in run_info or "root_random_seed_version" in run_info:   # else from before issue #31
+        problems = root_seed_problems(run_info)
+        c.check(not problems, f"RunInfo.root_random_seed belongs to run_seed ({'; '.join(problems)})")
 
     configs = [run_configuration(run_info, i) for i in range(n_runs)]
     # Written since the first schema-2 file, and valid because COCOA read it.

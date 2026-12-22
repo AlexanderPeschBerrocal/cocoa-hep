@@ -308,7 +308,8 @@ A file written by COCOA has one entry; a file merged with
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
 | `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
-| `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (splitmix64, never 0). `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
+| `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (never 0) with the mapping of `root_random_seed_version`. `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
+| `root_random_seed_version` | int | 2 since issue #257: run seeds 1 to 2³² − 1 have different ROOT seeds. Other run seeds (0, negative, 2³² and above) share them and give a warning in the log. Files with a `root_random_seed` but without this field have version 1, where two run seeds could give the same ROOT seed and so the same noise (e.g. 12158 and 16372). The mappings are in `include/Root_random_seed.hh` and, for both versions, in `util/validate_output.py`. The noise and smearing of a `run_seed` differ between the versions; to reproduce a version-1 file, use the COCOA commit in its `RunInfo`. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. (`--nevents 0` is a setup-only run that writes no ROOT file.) |
 | `n_events_processed` | int | Number of events in this file. |
 | `type_of_running` | string | `Type_of_running` from the config. |
@@ -378,7 +379,7 @@ different geometries they point to different volumes.
 python3 util/merge_outputs.py merged.root shard_*.root
 ```
 
-It merges only files with the same event trees and the same geometry
+It merges only files with the same event trees, the same `RunInfo` fields and the same geometry
 (`geometry_fingerprint`, identical `Materials` and `Volumes`), all with
 `run_key`. In each input, `material_idx` and `volume_idx` must number the
 rows of their tables from zero without gaps or repeats. A plain `hadd`
@@ -761,6 +762,7 @@ Mapping of the former photon branches:
     run has `Do_superclustering`. `particle_calo_*`, `gen_*` and
     `run_key` may be absent (older files), but not in part;
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
+    `root_random_seed` is the one that belongs to `run_seed`;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
     both or neither (files from before #171), and both if there is a `run_key`;
     the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in

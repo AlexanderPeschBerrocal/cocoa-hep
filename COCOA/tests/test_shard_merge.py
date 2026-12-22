@@ -21,7 +21,8 @@ Checks:
   "whole", 2 RunInfo rows, one copy of Materials and Volumes, and
   util/validate_output.py passes;
 - "a" and "no_graph" merge and validate in either order;
-- the merger rejects a plain hadd and a file with a short High_Tree;
+- the merger rejects a plain hadd, a file with a short High_Tree, and files
+  whose RunInfo fields differ (#257);
 - it rejects "a" with "varied" (another geometry fingerprint), "a" with
   "a_again" (the same run twice) and "a" given twice, and writes nothing;
 - util/validate_output.py rejects the plain hadd of "a" and "b" (Materials and
@@ -222,6 +223,23 @@ def main():
         result = subprocess.run(merge + [str(output / "never.root"), str(files["no_graph"]), str(path)],
                                 capture_output=True, text=True, timeout=120)
         assert result.returncode == 1 and f"{path}: RunInfo.{column} " in result.stderr and "row 1" in result.stderr, result.stderr
+
+    # Another COCOA version can have fewer RunInfo fields. ROOT gave their rows
+    # the value of the file before, or dropped the field (#257).
+    source = ROOT.TFile.Open(str(files["b"]))
+    older = output / "older_b.root"
+    target = ROOT.TFile.Open(str(older), "RECREATE")
+    source.Get("RunInfo").SetBranchStatus("root_random_seed_version", 0)
+    for name in ("RunInfo", "Materials", "Volumes", "Out_Tree"):
+        source.Get(name).CloneTree(-1).Write()
+    target.Close()
+    source.Close()
+    for inputs in ((files["a"], older), (older, files["a"])):
+        target = output / "rejected_older.root"
+        result = subprocess.run(merge + [str(target), *map(str, inputs)], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 1 and "RunInfo fields root_random_seed_version are not in both" in result.stderr, result.stderr
+        assert not target.exists()
+    print("PASS merge rejects files with different RunInfo fields, in either order", flush=True)
 
     # Only the entry counts matter here. Use the same event branches for
     # both trees and drop the second entry of High_Tree.

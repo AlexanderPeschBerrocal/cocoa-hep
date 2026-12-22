@@ -201,7 +201,12 @@ that every written cell is electronic noise (topo-cluster seed threshold
 3 sigma), with the seeds 101, 202 and 101 again. `RunInfo.root_random_seed`
 must be set and follow the seed, the noise cells must differ between 101 and
 202, and the two runs with 101 must give identical events (issue #31: before,
-ROOT's `gRandom` was never seeded and every seed gave the same noise).
+ROOT's `gRandom` was never seeded and every seed gave the same noise). The seeds
+12158 and 16372, which shared a ROOT seed before issue #257, must give different
+noise. The recorded ROOT seed must follow the documented mapping, which must be
+one-to-one for run seeds 1 to 2³² − 1; seeds outside that range must give a
+warning. The validator must reject a ROOT seed that does not belong to the run
+seed, in any row, and accept files with the older mapping or without a ROOT seed.
 
 The tracker-material suite (about 2 minutes) builds the detailed tracker of
 `config_minbias.json` and reads the exported geometry JSON. Without coolant
@@ -232,7 +237,7 @@ shards (tables repeated) and of a shard with the other geometry. The merger
 must also reject the first `hadd` as its only input and a file with fewer
 `High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
 field, and one that is invalid or differs in the second row of an input
-(issue #295). Two shards with truth graph recording
+(issue #295), and files with different `RunInfo` fields (issue #257). Two shards with truth graph recording
 on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV

@@ -8,8 +8,8 @@ event tree) are local to each input, so after hadd they no longer identify one
 row, and with different geometries they point to different volumes (issue
 #124). This tool merges only what can share one index space:
 
-- every input has the same event trees (same branch names and types), RunInfo,
-  Materials and Volumes. High_Tree, if present, has one entry per Low_Tree
+- every input has the same event trees (same branch names and types), RunInfo
+  (same fields), Materials and Volumes. High_Tree, if present, has one entry per Low_Tree
   entry. The indices in each table number its rows from zero;
 - all RunInfo rows have the same geometry_fingerprint, and the Materials and
   Volumes tables of all inputs are identical; inputs with different geometries
@@ -134,6 +134,12 @@ def check(inputs: list[Path]) -> list[str]:
                                      f"{expected} in row 0 of {reference['path']}: "
                                      "files with different geometries cannot share Materials and Volumes")
         if not first:
+            # ROOT would fill a field that one file lacks with the value of the
+            # file before it, or drop it.
+            unmatched = sorted(set(run_info) ^ set(reference["run_info"]))
+            if unmatched:
+                raise MergeError(f"{path}: RunInfo fields {', '.join(unmatched)} are not in both this file and "
+                                 f"{reference['path']} (written by different COCOA versions?)")
             for name in RUN_TABLES:
                 if not same_table(tables[name], reference["tables"][name]):
                     raise MergeError(f"{path}: {name} differs from {reference['path']} although the "

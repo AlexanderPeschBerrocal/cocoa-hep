@@ -331,7 +331,7 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
 
-The input-check suite (about a minute, 70 cases in parallel) covers issues
+The input-check suite (about a minute, 84 cases in parallel) covers issues
 #149-#152, #100, #114, #157, #267, #268, #309 and #317. An output that names an input or another output (`-o` equal to
 `-c`, a relative alias of the macro, a symbolic link to the configuration, a
 hard link to the `--input` file, the HepMC file opened by the macro, a geometry
@@ -372,6 +372,15 @@ stops the run before any output; `--nevents 0` makes a nested run setup-only,
 rejected. Aliases, quoted file names, `/control/loop`, `/control/foreach`,
 `/control/macroPath`, a per-event macro on `/run/beamOn`, a macro that executes
 itself and a missing nested macro are rejected before anything is written.
+Cases from the review of #309: the reader's default file `xxx.dat`, read by an
+open command without a name or by a HepMC run without an open command, keeps
+its checksum against `-o xxx.dat` and a geometry JSON at `xxx.dat`;
+`/control/ifBatch`, `/control/doifBatch`, a command path with `//`
+(`/control//execute`) and `/control/cd` are rejected with `--nevents 0` and no ROOT
+file (the first three ran an event before); `--input` with an open command only after the
+run, or without any HepMC run, is rejected; `--input` names with repeated
+blanks, braces or quotes are rejected; a directory as nested macro is rejected,
+an empty nested macro is valid.
 
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every

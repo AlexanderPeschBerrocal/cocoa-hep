@@ -68,7 +68,14 @@ status 1 before any file is written, and the input keeps its checksum:
 - aliases, quoted file names, /control/loop, /control/foreach,
   /control/macroPath, /run/beamOn with a per-event macro, a macro that
   executes itself and a missing nested macro stop the run with status 1 and
-  no ROOT file.
+  no ROOT file;
+- review of #309: the reader's default xxx.dat (open without a name, or a
+  HepMC run without open) keeps its checksum against -o and a geometry JSON;
+  /control/ifBatch, /control/doifBatch, "//" in a command path and
+  /control/cd are rejected with --nevents 0 and no ROOT file; --input with
+  the open only after the run, or without a HepMC run, and --input names with
+  repeated blanks, braces or quotes are rejected; a directory as nested macro
+  is rejected, an empty nested macro runs.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -294,7 +301,14 @@ def main():
     def alias_open(folder):
         before = sample(folder)
         rejected(*run(folder, ["-o", "sample.hmc"],
-                      mac="/control/alias file sample.hmc\n" + macro(hepmc="{file}")), "aliases ({...})")
+                      mac="/control/alias file sample.hmc\n" + macro(hepmc="{file}")),
+                 "/control/alias is not supported in batch runs")
+        assert md5(folder / "sample.hmc") == before, "HepMC input changed"
+
+    @case
+    def alias_use(folder):
+        before = sample(folder)
+        rejected(*run(folder, ["-o", "sample.hmc"], mac=macro(hepmc="{file}")), "aliases ({...})")
         assert md5(folder / "sample.hmc") == before, "HepMC input changed"
 
     @case
@@ -311,15 +325,51 @@ def main():
                  "quoted file names are not supported")
         assert md5(folder / "one file.hmc") == before and not (folder / "out.root").exists()
 
+    # Without a name the open command reopens the reader's current file,
+    # initially "xxx.dat"; a HepMC run without any open command reads it too.
+    # Both were replaced before the reader could refuse them (review of #309).
+    default_open = "/generator/select hepmcAscii\n/generator/hepmcAscii/open\n/run/beamOn 1\n"
+    for name, mac, extra, variant in (
+            ("open_without_name", default_open, ["-o", "xxx.dat"], None),
+            ("run_without_open", "/generator/select hepmcAscii\n/run/beamOn 1\n", ["-o", "xxx.dat"], None),
+            ("geometry_json", default_open, ["-o", "out.root"],
+             dict(config, Save_geometry_json=True, Geometry_json_path="xxx.dat"))):
+        @case
+        def default_input(folder, mac=mac, extra=extra, variant=variant):
+            before = sample(folder, "xxx.dat")
+            rejected(*run(folder, extra, mac=mac, text=variant and json.dumps(variant)),
+                     "HepMC input (input.mac:2) xxx.dat and ")
+            assert md5(folder / "xxx.dat") == before, "default HepMC input replaced"
+            assert not (folder / "out.root").exists(), "ROOT output written"
+        cases["default_input_" + name] = cases.pop("default_input")
+
     @case
-    def open_without_name(folder):
-        # Without a name the open command reopens the reader's current file,
-        # "xxx.dat"; only the reader sees that name and refuses it as input.
-        (folder / "xxx.dat").write_bytes(b"sentinel")
-        rejected(*run(folder, ["-o", "xxx.dat"],
-                      mac="/generator/select hepmcAscii\n/generator/hepmcAscii/open\n/run/beamOn 1\n"),
-                 "HepMC input xxx.dat and ROOT output xxx.dat are the same file")
-        assert (folder / "xxx.dat").read_bytes() == b"sentinel", "output replaced the input"
+    def input_open_after_run(folder):
+        sample(folder, "xxx.dat")
+        sample(folder)
+        rejected(*run(folder, ["-i", "sample.hmc", "-o", "out.root"],
+                      mac="/generator/select hepmcAscii\n/run/beamOn 1\n/generator/hepmcAscii/open sample.hmc\n"),
+                 "input.mac:2: this HepMC run reads xxx.dat, not the --input file sample.hmc")
+        assert not (folder / "out.root").exists(), "ROOT output written"
+
+    @case
+    def input_no_hepmc_run(folder):
+        sample(folder)
+        rejected(*run(folder, ["-i", "sample.hmc", "-o", "out.root"],
+                      mac="/generator/hepmcAscii/open sample.hmc\n/generator/select particleGun\n/run/beamOn 1\n"),
+                 "the macro runs no HepMC events")
+        assert not (folder / "out.root").exists(), "ROOT output written"
+
+    for name, value in (("blanks", "one  file.hmc"), ("alias", "{file}.hmc"), ("quoted", '"sample.hmc"')):
+        @case
+        def input_name(folder, value=value):
+            sample(folder)
+            sample(folder, "one file.hmc")
+            rejected(*run(folder, ["-i", value, "-o", "out.root"],
+                          mac="/control/echo x\n" + macro(hepmc="sample.hmc")),
+                     "Geant4 would read this name differently")
+            assert not (folder / "out.root").exists(), "ROOT output written"
+        cases["input_name_" + name] = cases.pop("input_name")
 
     @case
     def nested_macro_collides(folder):
@@ -407,6 +457,13 @@ def main():
         assert n == 2 and applied.endswith("/run/beamOn 2\n"), (n, applied)
 
     @case
+    def nested_empty_macro(folder):
+        (folder / "empty.mac").write_bytes(b"")
+        status, _ = run(folder, ["-o", "out.root"], mac="/control/execute empty.mac\n" + macro())
+        assert status == 0, f"exit {status}"
+        assert events(folder / "out.root")[0] == 1
+
+    @case
     def nested_second_run(folder):
         sample(folder, events=2)
         (folder / "child.mac").write_text(nested_child)
@@ -420,12 +477,21 @@ def main():
              "/control/macroPath is not supported"),
             ("per_event_macro", macro("/run/beamOn 1 child.mac"), "a macro run for every event"),
             ("self", "/control/execute input.mac\n", "macro input.mac executes itself"),
-            ("missing_macro", "/control/execute absent.mac\n", "cannot read macro file absent.mac")):
+            ("missing_macro", "/control/execute absent.mac\n", "cannot open macro file absent.mac"),
+            ("directory_macro", "/control/execute sub\n" + macro(), "macro sub is a directory"),
+            # Review of #309: these ran an event despite --nevents 0.
+            ("if_batch", "/control/ifBatch child.mac\n/run/beamOn 0\n", "/control/ifBatch is not supported"),
+            ("doif_batch", "/control/doifBatch /run/beamOn 1\n/run/beamOn 0\n",
+             "/control/doifBatch is not supported"),
+            ("double_slash", "/control//execute child.mac\n/run/beamOn 0\n", "a command path with a repeated '/'"),
+            ("cd", "/control/cd /run/\nbeamOn 1\n/run/beamOn 0\n", "/control/cd is not supported")):
         @case
         def unsupported_macro(folder, mac=mac, message=message):
             sample(folder)
             (folder / "child.mac").write_text(nested_child)
-            rejected(*run(folder, ["-o", "out.root"], mac=mac), message)
+            (folder / "sub").mkdir()
+            rejected(*run(folder, ["-n", "0", "-o", "out.root"] if "beamOn 0" in mac else ["-o", "out.root"],
+                          mac=mac), message)
             assert not (folder / "out.root").exists(), "ROOT output written"
         cases["unsupported_" + name] = cases.pop("unsupported_macro")
 

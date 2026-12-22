@@ -54,6 +54,7 @@
 #include "Config_reader_var.hh"
 #include "CSVReader.hh"
 #include "Path_utils.hh"
+#include "HepMCG4AsciiReader.hh"
 
 #include "RunTest.hh"
 
@@ -66,6 +67,7 @@
 #include <iostream>
 #include <cstdint>
 #include <charconv>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <system_error>
@@ -206,6 +208,22 @@ static std::string command_argument(const std::vector<std::string> &tokens)
 	return join_tokens(std::vector<std::string>(tokens.begin() + 1, tokens.end()));
 }
 
+// Reads a macro file byte for byte. A directory opens as a stream but reads as
+// empty, so it is rejected explicitly; an empty file is a valid macro.
+static std::string read_macro_file(const std::string &path, const std::string &where)
+{
+	std::error_code error;
+	if (std::filesystem::is_directory(path, error))
+		fatal_error(where + "macro " + path + " is a directory");
+	std::ifstream stream(path, std::ios::binary);
+	if (!stream)
+		fatal_error(where + "cannot open macro file " + path);
+	std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+	if (stream.bad())
+		fatal_error(where + "cannot read macro file " + path);
+	return text;
+}
+
 // Batch runs apply every command themselves, also those of nested macros, so
 // that the --input and --nevents overrides, the path checks and
 // RunInfo.macro_applied see the commands Geant4 runs. Geant4 executed nested
@@ -217,9 +235,14 @@ static std::string command_argument(const std::vector<std::string> &tokens)
 static void expand_macro(const std::string &text, const std::string &name, std::vector<std::string> &stack,
                          std::vector<MacroCommand> &commands, std::vector<std::string> &nested_files)
 {
-	static const std::set<std::string> unsupported = {
-		"/control/loop", "/control/foreach", "/control/macroPath", "/control/if",
-		"/control/doif", "/control/strif", "/control/strdoif"};
+	// The /control/ commands a batch macro may use besides /control/execute.
+	// The others run macros or commands conditionally (/control/loop,
+	// /control/ifBatch, /control/doifBatch, ...), change where commands or
+	// macros are found (/control/cd, /control/macroPath) or define aliases,
+	// which COCOA cannot see before the run.
+	static const std::set<std::string> control_allowed = {
+		"/control/verbose", "/control/echo", "/control/manual", "/control/saveHistory",
+		"/control/stopSavingHistory", "/control/useDoublePrecision", "/control/maximumStoredHistory"};
 	constexpr std::size_t max_depth = 16;
 	std::istringstream lines(text);
 	std::string line;
@@ -235,7 +258,12 @@ static void expand_macro(const std::string &text, const std::string &name, std::
 			if (token.find_first_of("{}") != std::string::npos)
 				fatal_error(where + "aliases ({...}) are not supported in batch runs, because COCOA checks "
 				            "the macro's inputs and overrides before the run; write the value out");
-		if (unsupported.count(command))
+		// Geant4 reads "/control//execute" as /control/execute.
+		if (command.find("//") != std::string::npos)
+			fatal_error(where + "a command path with a repeated '/' is not supported in batch runs; write "
+			            "it with single '/'");
+		if (command.rfind("/control/", 0) == 0 && command != "/control/execute" &&
+		    !control_allowed.count(command) && command.rfind("/control/cout/", 0) != 0)
 			fatal_error(where + command + " is not supported in batch runs, because COCOA checks the "
 			            "macro's inputs and overrides before the run; use /control/execute or write the "
 			            "commands out");
@@ -258,16 +286,87 @@ static void expand_macro(const std::string &text, const std::string &name, std::
 				fatal_error(where + "macro " + path + " executes itself");
 		if (stack.size() >= max_depth)
 			fatal_error(where + "macros are nested more than " + std::to_string(max_depth) + " deep");
-		std::ifstream stream(path, std::ios::binary);
-		std::ostringstream nested;
-		nested << stream.rdbuf();
-		if (!stream || stream.bad())
-			fatal_error(where + "cannot read macro file " + path);
+		const std::string nested = read_macro_file(path, where);
 		nested_files.push_back(path);
 		stack.push_back(path);
-		expand_macro(nested.str(), path, stack, commands, nested_files);
+		expand_macro(nested, path, stack, commands, nested_files);
 		stack.pop_back();
 	}
+}
+
+// --input is passed on in a Geant4 command, which would read some names
+// differently from the path checked and recorded (#309 review): blanks are
+// collapsed, quotes kept and {aliases} replaced. Such names are rejected.
+static void check_input_name(const std::string &path)
+{
+	if (path.find_first_of("\"{}#\t\r\n") != std::string::npos || path.front() == ' ' ||
+	    path.back() == ' ' || path.find("  ") != std::string::npos)
+		fatal_error("--input '" + path + "': Geant4 would read this name differently; names with quotes, "
+		            "braces, '#', tabs, or leading, trailing or repeated blanks are not supported");
+}
+
+// A file the HepMC reader will read, and the macro command that makes it.
+struct HepmcRead
+{
+	std::string path;
+	std::string source;
+};
+
+// Follows the generator state through the expanded macro, as the messengers
+// would change it, and returns every file the HepMC reader will read: at an
+// open command (without a name it reopens its current file), at first_event,
+// and at the first event of a HepMC run, which opens the current file if no
+// open command came before (initially HepMCG4AsciiReader's default name). The
+// default name was replaced before the reader could refuse it (#309 review).
+// With --input, every HepMC run with events must read that file, so its open
+// command must come before the run.
+static std::vector<HepmcRead> hepmc_reads(const std::vector<MacroCommand> &commands, const std::string &input,
+                                          long long n_events)
+{
+	std::vector<HepmcRead> reads;
+	std::string generator = "particleGun";   // PrimaryGeneratorAction's default
+	std::string current = HepMCG4AsciiReader::kDefaultFileName;
+	bool runs_events = false, runs_hepmc = false;
+	for (const auto &command : commands)
+	{
+		const auto &tokens = command.tokens;
+		if (tokens[0] == "/generator/select" && tokens.size() > 1)
+			generator = tokens[1];
+		else if (tokens[0] == "/generator/hepmcAscii/open")
+		{
+			if (input != "")
+				current = input;
+			else if (tokens.size() > 1)
+				current = command_argument(tokens);
+			reads.push_back({current, command.source});
+		}
+		else if (tokens[0] == "/generator/hepmcAscii/first_event")
+			reads.push_back({current, command.source});
+		else if (tokens[0] == "/run/beamOn")
+		{
+			// Geant4's default is one event; a count it rejects counts as events.
+			long long n = 1;
+			if (n_events >= 0)
+				n = n_events;
+			else if (tokens.size() > 1 && !parse_integer(tokens[1], 0, std::numeric_limits<int>::max(), n))
+				n = 1;
+			if (n <= 0)
+				continue;
+			runs_events = true;
+			if (generator != "hepmcAscii")
+				continue;
+			runs_hepmc = true;
+			reads.push_back({current, command.source});
+			if (input != "" && current != input)
+				fatal_error(command.source + ": this HepMC run reads " + current + ", not the --input file " +
+				            input + ": --input replaces the file of an open command, and no open command "
+				            "comes before this run");
+		}
+	}
+	if (input != "" && runs_events && !runs_hepmc)
+		fatal_error("--input " + input + " was given, but the macro runs no HepMC events "
+		            "(/generator/select hepmcAscii before /run/beamOn)");
+	return reads;
 }
 
 // No output may replace an input or another output of the same job (issue
@@ -311,6 +410,11 @@ public:
 			throw std::runtime_error("a second /run/beamOn with events (" + std::to_string(n_event) + ", after " +
 			                         std::to_string(events_requested) + ") would replace the ROOT output of the "
 			                         "first run; use one /run/beamOn per job, with the total number of events");
+		// Every /run/beamOn of the macro gets the --nevents count; any other
+		// would be a command the override did not see (#309 review).
+		if (required_events >= 0 && n_event != required_events)
+			throw std::runtime_error("a /run/beamOn with " + std::to_string(n_event) + " events escaped the "
+			                         "--nevents " + std::to_string(required_events) + " override");
 		++beam_on_calls;
 		if (n_event > 0) events_requested += n_event;
 		G4RunManager::BeamOn(n_event, macroFile, n_select);
@@ -321,6 +425,7 @@ public:
 		}
 	}
 	bool single_run = false;   // batch mode
+	long long required_events = -1;   // --nevents, or -1
 	long long beam_on_calls = 0;
 	long long events_requested = 0;
 	long long events_completed = 0;
@@ -541,6 +646,7 @@ int main(int argc, char **argv)
 	const bool batch = (ui == nullptr) && !config_var.check_geometry_overlap_only;
 	std::vector<MacroCommand> macro_commands;
 	std::vector<std::string> nested_macros;
+	std::vector<HepmcRead> hepmc_inputs;
 	if (batch)
 	{
 		if (macro_file_path == "")
@@ -554,14 +660,7 @@ int main(int argc, char **argv)
 			}
 		}
 		config_var.macro_path_used = macro_file_path;
-		ifstream macro_stream(macro_file_path, std::ios::binary);
-		if (!macro_stream)
-			fatal_error("cannot open macro file: " + macro_file_path);
-		std::ostringstream bytes;
-		bytes << macro_stream.rdbuf();
-		if (macro_stream.bad())
-			fatal_error("cannot read macro file: " + macro_file_path);
-		config_var.macro_text = bytes.str();
+		config_var.macro_text = read_macro_file(macro_file_path, "");
 		std::vector<std::string> stack = {macro_file_path};
 		expand_macro(config_var.macro_text, macro_file_path, stack, macro_commands, nested_macros);
 		// The overrides must apply to a command of the macro, before anything
@@ -578,6 +677,9 @@ int main(int argc, char **argv)
 		if (input_file_path != "" && !has_command("/generator/hepmcAscii/open"))
 			fatal_error("--input " + input_file_path + " was given, but the macro " + macro_file_path +
 			            " (with its nested macros) has no /generator/hepmcAscii/open command to apply it to");
+		if (input_file_path != "")
+			check_input_name(input_file_path);
+		hepmc_inputs = hepmc_reads(macro_commands, input_file_path, nEvents);
 	}
 
 	// Inputs and outputs of this job, before any of them is opened (issue #149).
@@ -596,10 +698,8 @@ int main(int argc, char **argv)
 			roles.push_back({"calibration table", table, false});
 		if (input_file_path != "")
 			roles.push_back({"HepMC input (--input)", input_file_path, false});
-		else
-			for (const auto &command : macro_commands)
-				if (command.tokens[0] == "/generator/hepmcAscii/open" && command.tokens.size() > 1)
-					roles.push_back({"HepMC input (" + command.source + ")", command_argument(command.tokens), false});
+		for (const auto &read : hepmc_inputs)
+			roles.push_back({"HepMC input (" + read.source + ")", read.path, false});
 		if (!config_var.check_geometry_overlap_only)
 			roles.push_back({"ROOT output", root_file_path, true});
 		if (config_var.Save_geometry_json)
@@ -641,6 +741,8 @@ int main(int argc, char **argv)
 
 	CountingRunManager *runManager = new CountingRunManager;
 	runManager->single_run = batch;
+	if (batch)
+		runManager->required_events = nEvents;
 
 	// User Initialization classes (mandatory)
 	//

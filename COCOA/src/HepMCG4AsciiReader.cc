@@ -128,7 +128,7 @@ bool ParseWeightNames(const std::string& line, std::vector<std::string>& names)
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 HepMCG4AsciiReader::HepMCG4AsciiReader()
-  :  filename("xxx.dat"), line_number(0), has_lookahead(false), verbose(0), i_first_event(0)
+  :  filename(kDefaultFileName), line_number(0), has_lookahead(false), verbose(0), i_first_event(0)
 {
   messenger= new HepMCG4AsciiReaderMessenger(this);
   

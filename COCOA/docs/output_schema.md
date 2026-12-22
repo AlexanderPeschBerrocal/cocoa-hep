@@ -766,8 +766,8 @@ Mapping of the former photon branches:
     `particle_truth_node_idx` is -1, whatever the generator; with it and HepMC
     or Pythia input `node_*` exists and every particle has a node, also in an
     event whose graph is missing; particle-gun runs are exempt. `config_json` is
-    read as COCOA reads it (comments and trailing commas allowed); if it cannot
-    be read, that is a failure;
+    read as COCOA reads it (comments and trailing commas allowed); if it is
+    missing or cannot be read, that is a failure;
   - physics consistency of the truth record, e.g. leg energies sum to the
     photon energy, the legs of a conversion are e⁺e⁻ or (triplet) e⁺e⁻e⁻, the
     conversion point of a primary photon equals its `particle_end_*`, an
@@ -781,7 +781,8 @@ Mapping of the former photon branches:
   `--strict` is given. The default tree is `Out_Tree`, or `Low_Tree` for high
   granularity; `--tree High_Tree` checks the high-granularity tree, which has
   only `cell_*`, `track_*` and graph branches of its own, against the tables of
-  `Low_Tree`.
+  `Low_Tree`. If the row counts of the other tree are missing or for another
+  number of events, that is a failure and only the links to it are skipped.
 - `util/compare_outputs.py REFERENCE.root CANDIDATE.root [--ignore NAME ...]`
   compares two files made with the same configuration and seed (`--ignore`
   names event-tree branches or `RunInfo` fields that are not compared):

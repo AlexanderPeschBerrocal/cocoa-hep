@@ -99,7 +99,8 @@ missing truth graph, and a graph or links although recording was disabled, must
 fail also if the generator is undetermined; particle-gun runs and events without
 particles may lack the graph (issue #283). A second sample with high granularity
 must pass in `Low_Tree` and `High_Tree`, and missing `High_Tree` columns and
-invalid references into `Low_Tree` must be reported (issue #311).
+invalid references between the trees must be reported, also if the other tree's
+row counts are missing or for another number of events (issue #311).
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a

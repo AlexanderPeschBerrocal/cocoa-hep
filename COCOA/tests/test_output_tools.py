@@ -58,6 +58,7 @@ import tempfile
 
 import awkward as ak
 import numpy as np
+import uproot
 
 
 def module(path, name):
@@ -152,7 +153,7 @@ def check_columns(validate, data, new_failures):
     """Remove each column the checks read (#160, #296)."""
     a = data.a
     with contextlib.redirect_stdout(io.StringIO()):
-        read = validate.run_checks(data).columns.read
+        read = validate.run_checks(data).columns.read | {"cell_e", "track_d0"}   # read by the loader for the other tree
     layers = {f"track_{axis}_layer_{i}" for axis in "xyz" for i in range(6)}
     # At least the columns whose absence went unnoticed or raised.
     assert layers | {"nucl_vtx_in_g4_track_id", "conv_vtx_material_idx", "conv_vtx_volume_idx", "particle_g4_track_id",
@@ -187,11 +188,16 @@ def check_columns(validate, data, new_failures):
     failures = new_failures(a[[k for k in a.fields if k not in layers]])
     assert any(all(k in f for k in layers) for f in failures), failures
     assert "track_{x,y,z}_layer_* have one row per track" in new_failures(ak.with_field(a, a["track_x_layer_0"][:, :0], "track_x_layer_0"))
-    for table in ("cell", "track", "topo"):
-        assert f"table {table}_* present" in new_failures(a[[k for k in a.fields if not k.startswith(table + "_")]]), table
     # Files from before #118 and #47 have none of these columns.
     for prefix in ("particle_calo_", "gen_"):
         assert not new_failures(a[[k for k in a.fields if not k.startswith(prefix)]]), prefix
+    # COCOA's default mode is Standard: the same tables are required without the key.
+    config = validate.run_configuration(data.run_info)
+    del config["Type_of_running"]
+    for change in ({}, {"config_json": [json.dumps(config)]}):
+        assert not new_failures(a, **change), change
+        for table in ("cell", "track", "topo"):
+            assert f"table {table}_* present" in new_failures(a[[k for k in a.fields if not k.startswith(table + "_")]], **change), (table, change)
     print("PASS validator reports missing track coordinates and tables, and accepts files from before #118 and #47 (#296)", flush=True)
 
 
@@ -243,8 +249,22 @@ def check_graph(validate, data, new_failures):
     off_config = json.loads(off["config_json"][0])
     plain, with_comments = (new_failures(layer, config_json=[text]) for text in (json.dumps(off_config), commented(off_config)))
     assert plain == with_comments and any(disabled in f for f in plain) and any("cell_layer in [0, 6)" in f for f in plain), (plain, with_comments)
-    assert any("config_json is readable" in f for f in new_failures(a, config_json=['{"Type_of_running": ']))
-    print("PASS validator: comments in config_json do not change the checks, an unreadable one is a failure (#282)", flush=True)
+    # Missing, unreadable or without layers: named, and independent checks still run.
+    bad = set_value(layer[[k for k in a.fields if not k.startswith("topo_")]], "particle_lambda_tracker", -5.0, event)
+    without = {k: v for k, v in data.run_info.items() if k != "config_json"}
+    no_layers = json.loads(json.dumps(config))
+    del no_layers["Geometry_definition"]["Detector_granularity"]
+    for message, run_info in (("config_json present", without), ("config_json is readable", {**without, "config_json": ['{"Type_of_running": ']}),
+                              ("config_json has the calorimeter layers", {**without, "config_json": [json.dumps(no_layers)]})):
+        for arrays, others in ((a, set()), (bad, {"particle_lambda_tracker >= 0", "table topo_* present"})):
+            changed = dataclasses.replace(data, a=arrays, keys=list(arrays.fields), run_info=run_info)
+            with contextlib.redirect_stdout(io.StringIO()):
+                failures = set(validate.run_checks(changed).failures)
+            assert any(message in f for f in failures) and others <= failures, (message, failures)
+    changed = dataclasses.replace(data, volumes={k: v for k, v in data.volumes.items() if k != "in_tracker"})
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert "Volumes.in_tracker present" in validate.run_checks(changed).failures
+    print("PASS validator: comments in config_json do not change the checks; missing, unreadable or without layers is a failure (#282)", flush=True)
 
 
 def check_high_granularity(validate, sample):
@@ -261,12 +281,39 @@ def check_high_granularity(validate, sample):
         failures, printed, checker = failures_of(data)
         assert not failures and "skipped" not in printed and "note: calorimeter" not in printed, (tree, failures, printed)
         print(f"PASS validator: {checker.passed} checks pass on {tree} (#311)", flush=True)
+
+    # Low_Tree: links to the cells of High_Tree need the cell count of High_Tree.
+    low = validate.load(str(sample), "Low_Tree")
+    column = "high_cell_to_low_cell_edge"
+    assert int(ak.sum(ak.num(low.a[column], axis=1))) > 0, "sample has no links between low and high cells"
+    beyond = ak.with_field(low.a, low.a[column] + 100000, column)
+    range_failure, count_failure = f"{column} -> cell_* of High_Tree", "High_Tree has the table cell_* that Low_Tree points to"
+    assert range_failure in failures_of(low, beyond)[0]
+    assert failures_of(low, beyond, n_high_cells=None)[0] == {count_failure}
+    # The same with files: without cell_e the count comes from another column.
+    with uproot.open(sample, handler=uproot.source.file.MultithreadedFileSource) as f:
+        class WithoutColumns:
+            def __init__(self, tree, dropped):
+                self.tree, self.dropped = tree, dropped
+            def keys(self):
+                return [k for k in self.tree.keys() if not self.dropped(k)]
+            def __getitem__(self, key):
+                return self.tree[key]
+        high = f["High_Tree"]
+        n_cells = validate.table_rows(WithoutColumns(high, lambda k: k == "cell_e"), "cell")
+        assert ak.to_list(n_cells) == ak.to_list(low.n_high_cells) and ak.sum(n_cells) > 0
+        assert range_failure in failures_of(low, beyond, n_high_cells=n_cells)[0]
+        assert validate.table_rows(WithoutColumns(high, lambda k: k.startswith("cell_")), "cell") is None
+    # One event too few: named with both counts, other checks go on.
+    beyond = set_value(beyond, "particle_lambda_tracker", -5.0)
+    assert failures_of(low, beyond, n_high_cells=low.n_high_cells[:5])[0] == {
+        "High_Tree (cell_*) has as many events as Low_Tree (5 and 6)", "particle_lambda_tracker >= 0"}
     a = data.a
     assert {"cell_parent_idx", "cell_parent_list", "cell_conv_el_idx", "cell_layer", "track_parent_idx", "particle_to_node_idx"} <= checker.columns.read
     # 3 + 3 layers in Low_Tree, 4 + 3 sublayers in High_Tree.
     assert "track_x_layer_6" in a.fields and "track_x_layer_7" not in a.fields
     # High_Tree has no pflow_* table that cell_pflow_object_idx could point to.
-    for column in sorted(checker.columns.read - {"cell_pflow_object_idx"}):
+    for column in sorted((checker.columns.read | {"cell_e", "track_d0"}) - {"cell_pflow_object_idx"}):
         assert any(column in f for f in failures_of(data, ak.without_field(a, column))[0]), column
     # (track_* of High_Tree has no rows, #15; its graph edges use the tracks of Low_Tree.)
     for column in ("cell_parent_idx", "cell_conv_el_idx", "track_to_cell_edge_start"):
@@ -277,8 +324,18 @@ def check_high_granularity(validate, sample):
         kept = a[[k for k in a.fields if not k.startswith(table + "_")]]
         assert f"table {table}_* present" in failures_of(data, kept)[0], table
     for table in data.companion_rows:
-        rows = {k: v for k, v in data.companion_rows.items() if k != table}
-        assert any("Low_Tree has the tables" in f for f in failures_of(data, companion_rows=rows)[0]), table
+        # No count, or one event too few: one failure that says so, local checks go on.
+        local = ak.with_field(a, 0 * a["cell_layer"] + 7, "cell_layer")
+        for rows, message in ((None, f"Low_Tree has the table {table}_* that High_Tree points to"),
+                              (data.companion_rows[table][:5], f"Low_Tree ({table}_*) has as many events as High_Tree (5 and 6)")):
+            companion = {k: v for k, v in {**data.companion_rows, table: rows}.items() if v is not None}
+            failures, printed, _ = failures_of(data, local, companion_rows=companion)
+            assert failures == {message, "cell_layer in [0, 7)"} and f"the rows of Low_Tree {table}_*" in printed, (table, failures)
+    # Links between the cells of the two trees are checked in High_Tree too.
+    assert "low_cell_to_high_cell_edge" in a.fields and "high_cell_to_low_cell_edge" in a.fields
+    for column, tree in (("low_cell_to_high_cell_edge", "Low_Tree"), ("high_cell_to_low_cell_edge", "High_Tree")):
+        linked = ak.with_field(a, ak.Array([[99999]] * len(a)), column)
+        assert f"{column} -> cell_* of {tree}" in failures_of(data, linked)[0], column
     print("PASS validator: missing High_Tree columns and invalid references into Low_Tree reported (#311)", flush=True)
 
 

@@ -79,11 +79,11 @@ REQUIRED_COLUMNS = {
                           ("nucl_vtx", ("process_subtype", "n_dau_total", "n_dau_charged")))},
     **{(out,): ("vtx_idx", "e", "px", "py", "pz", "q", "calo_reached", "calo_e", "calo_x", "calo_y", "calo_z", *extra)
        for out, extra in (("conv_el", ("pdgid",)), ("nucl_dau", ()))},
-    ("cell",): ("parent_idx", "parent_list", "parent_energy", "layer"),
+    ("cell",): ("e", "parent_idx", "parent_list", "parent_energy", "layer"),
     ("cell", "conv_el"): ("conv_el_idx",),
     ("cell", "topo"): ("topo_idx",),
     ("cell", "pflow"): ("pflow_object_idx",),
-    ("track",): ("parent_idx",),
+    ("track",): ("d0", "parent_idx"),
     ("track", "pflow"): ("pflow_object_idx",),
     ("supercluster", "topo"): ("topos",),
     ("supercluster", "track"): ("track", "conv_track"),
@@ -94,14 +94,14 @@ OPTIONAL_GROUPS = (
     tuple(f"particle_calo_{k}" for k in ("reached", "e", "x", "y", "z")),
     tuple(f"gen_{k}" for k in ("n_final", "e_final", "n_dropped", "e_dropped")),
 )
-# Branches of Low_Tree that give the row counts of the tables High_Tree points to.
-COMPANION_BRANCHES = {"particle": "particle_pdgid", "conv_el": "conv_el_q", "track": "track_d0"}
+# Tables of Low_Tree that High_Tree points to.
+COMPANION_TABLES = ("particle", "conv_el", "track", "cell")
 
 MD5_HEX = re.compile(r"[0-9a-f]{32}")
 
 
 class MissingColumn(Exception):
-    """A check read a column that the file does not have."""
+    """A check needs a column, or the row counts of a table, that the file does not have."""
 
 
 class Columns:
@@ -161,7 +161,7 @@ class Data:
     run_info: dict
     materials: dict
     volumes: dict
-    n_high_cells: ak.Array | None = None     # cells per event in High_Tree, if present
+    n_high_cells: ak.Array | None = None     # cells per event in High_Tree (for Low_Tree)
     keys: list = field(default_factory=list)
     companion_rows: dict = field(default_factory=dict)  # tables stored in the other tree (High_Tree -> Low_Tree)
 
@@ -177,16 +177,11 @@ def load(path: str, tree: str | None = None) -> Data:
     run_level = {}
     for name in ("RunInfo", "Materials", "Volumes"):
         run_level[name] = f[name].arrays(library="np") if name in names else {}
-    n_high = None
-    if tree == "Low_Tree" and "High_Tree" in names and "cell_e" in f["High_Tree"].keys():
-        n_high = ak.num(f["High_Tree"]["cell_e"].array(library="ak"), axis=1)
+    n_high = table_rows(f["High_Tree"], "cell") if tree == "Low_Tree" and "High_Tree" in names else None
     companion = {}
     if tree == "High_Tree" and "Low_Tree" in names:
-        # High_Tree cells point into the particle_* and conv_el_* tables of Low_Tree.
-        low = f["Low_Tree"]
-        for table, branch in COMPANION_BRANCHES.items():
-            if branch in low.keys():
-                companion[table] = ak.num(low[branch].array(library="ak"), axis=1)
+        counts = {table: table_rows(f["Low_Tree"], table) for table in COMPANION_TABLES}
+        companion = {table: n for table, n in counts.items() if n is not None}
     return Data(path, tree, t.arrays(library="ak"), run_level["RunInfo"], run_level["Materials"], run_level["Volumes"],
                 n_high, list(t.keys()), companion)
 
@@ -200,6 +195,12 @@ def table_branches(keys: list[str], table: str) -> list[str]:
     if table == "topo":
         branches = [k for k in branches if not k.startswith("topo_jet")]
     return branches
+
+
+def table_rows(tree, table: str) -> ak.Array | None:
+    """Rows of a table per event, from the first of its columns in the tree; None without any."""
+    branches = table_branches(tree.keys(), table)
+    return ak.num(tree[branches[0]].array(library="ak"), axis=1) if branches else None
 
 
 def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
@@ -345,11 +346,17 @@ def run_checks(d: Data) -> Checker:
         c.check(int(run_info["root_random_seed"][0]) != 0, "RunInfo.root_random_seed set (ROOT gRandom seeded from run_seed)")
 
     configs = [run_configuration(run_info, i) for i in range(n_runs)]
+    # Written since the first schema-2 file, and valid because COCOA read it.
+    # Missing or unreadable means that the layer and truth-graph checks below
+    # cannot be done: not a pass (#282).
+    c.check("config_json" in run_info, "RunInfo.config_json present (needed for the layer and truth-graph checks)")
     if "config_json" in run_info:
-        # COCOA read it, so it is valid. Unreadable here means that the layer
-        # and truth-graph checks below cannot be done: not a pass (#282).
         c.check(None not in configs, "RunInfo.config_json is readable (needed for the layer and truth-graph checks)")
-    standard = all(config is not None and config.get("Type_of_running") == "Standard" for config in configs)
+    c.check("in_tracker" in volumes, "Volumes.in_tracker present")
+    # COCOA's default is Standard. RunInfo has the mode also without a configuration.
+    standard = all((config.get("Type_of_running", "Standard") if config is not None
+                    else str(run_info["type_of_running"][i]) if "type_of_running" in run_info else None) == "Standard"
+                   for i, config in enumerate(configs))
 
     # ---- Event-level and table structure --------------------------------------
     print("Structure")
@@ -411,14 +418,38 @@ def run_checks(d: Data) -> Checker:
         # Written in every Standard run, if only with empty rows.
         for table in ("cell", "track") if d.tree == "High_Tree" else ("cell", "track", "topo"):
             c.check(table in length, f"table {table}_* present")
+    # Row counts of the other tree (High_Tree -> Low_Tree, Low_Tree -> cells of
+    # High_Tree). Without usable counts the checks that need them are skipped
+    # and the reason is a failure (#311).
+    other = {}
     if d.tree == "High_Tree":
-        lost = [branch for table, branch in COMPANION_BRANCHES.items() if table not in d.companion_rows]
-        c.check(not lost, f"Low_Tree has the tables High_Tree points to (missing: {', '.join(lost)})")
+        other = {("Low_Tree", table): d.companion_rows.get(table) for table in COMPANION_TABLES}
+    elif "high_cell_to_low_cell_edge" in keys or "low_cell_to_high_cell_edge" in keys:
+        other = {("High_Tree", "cell"): d.n_high_cells}
+    for (tree, table), n in other.items():
+        c.check(n is not None, f"{tree} has the table {table}_* that {d.tree} points to")
+        if n is not None:
+            c.check(len(n) == n_events, f"{tree} ({table}_*) has as many events as {d.tree} ({len(n)} and {n_events})")
+        if n is None or len(n) != n_events:
+            c.missing.add(f"the rows of {tree} {table}_*")
+
+    def other_rows(tree, table):
+        n = other.get((tree, table))
+        if n is None or len(n) != n_events:
+            raise MissingColumn(f"the rows of {tree} {table}_*")
+        return n
 
     def rows(table):
+        """Rows per event of the table that this tree's indices point to (none if it is absent)."""
         if table in length:
             return length[table]
-        return d.companion_rows.get(table, np.zeros(n_events, dtype=np.int64))
+        if ("Low_Tree", table) in other:
+            return other_rows("Low_Tree", table)
+        return np.zeros(n_events, dtype=np.int64)
+
+    def graph_tracks():
+        """The high-granularity graph is built from the high cells and the tracks of Low_Tree."""
+        return other_rows("Low_Tree", "track") if d.tree == "High_Tree" else rows("track")
 
     if "cell" in length:
         if "cell_pflow_object_idx" in keys:
@@ -463,7 +494,7 @@ def run_checks(d: Data) -> Checker:
                     f"{start} and {end} have equal lengths")
 
     # Columns read below (REQUIRED_COLUMNS, issues #160, #296, #311).
-    present = set(length) | set(d.companion_rows)
+    present = set(length) | {table for _, table in other}
     missing = [f"{tables[0]}_{column}" for tables, columns in REQUIRED_COLUMNS.items()
                if tables[0] in length and all(t in present for t in tables[1:])
                for column in columns if f"{tables[0]}_{column}" not in keys]
@@ -475,14 +506,10 @@ def run_checks(d: Data) -> Checker:
 
     # ---- Links ------------------------------------------------------------------
     print("Links")
-    n_particle = rows("particle")
-    n_cell, n_track, n_topo = rows("cell"), rows("track"), rows("topo")
-    # The high-granularity graph is built from the high cells and the tracks of Low_Tree.
-    n_graph_tracks = d.companion_rows.get("track", n_track)
     if "particle" in length:
         if "track" in length:
             with c.block():
-                c.check(valid_index(a["particle_track_idx"], n_track), "particle_track_idx -> track_*")
+                c.check(valid_index(a["particle_track_idx"], rows("track")), "particle_track_idx -> track_*")
         with c.block():
             c.check(valid_index(a["particle_end_material_idx"], n_materials), "particle_end_material_idx -> Materials")
         with c.block():
@@ -509,7 +536,7 @@ def run_checks(d: Data) -> Checker:
             elif source is None:
                 print("  note: graph completeness not checked (generator undetermined)" + label)
             elif source in ("hepmcAscii", "pythia8"):
-                c.check("node" in length or not np.any(ak.to_numpy(n_particle)[events]),
+                c.check("node" in length or not np.any(ak.to_numpy(rows("particle"))[events]),
                         f"table node_* present (Save_truth_particle_graph, {source})" + label)
                 with c.block():
                     c.check(bool(ak.all(a["particle_truth_node_idx"][events] >= 0)),
@@ -518,7 +545,7 @@ def run_checks(d: Data) -> Checker:
         if "particle" in length:
             with c.block():
                 fs, tn = a["node_final_state_idx"], a["particle_truth_node_idx"]
-                fs_ok = valid_index(fs, n_particle)
+                fs_ok = valid_index(fs, rows("particle"))
                 c.check(fs_ok, "node_final_state_idx -> particle_*")
                 if fs_ok and valid_index(tn, length["node"]):
                     # Only linked nodes: an event can have nodes but an empty particle_* table
@@ -553,7 +580,7 @@ def run_checks(d: Data) -> Checker:
         if vtx not in length:
             continue
         for column, target, n_target, lower in (
-                ("in_particle_idx", "particle_*", n_particle, -1), ("in_ancestor_idx", "particle_*", n_particle, -1),
+                ("in_particle_idx", "particle_*", rows("particle"), -1), ("in_ancestor_idx", "particle_*", rows("particle"), -1),
                 ("material_idx", "Materials", n_materials, 0), ("volume_idx", "Volumes", n_volumes, 0)):
             with c.block():
                 c.check(valid_index(a[f"{vtx}_{column}"], n_target, lower), f"{vtx}_{column} -> {target}")
@@ -563,7 +590,7 @@ def run_checks(d: Data) -> Checker:
         with c.block():
             primary = a[f"{vtx}_in_particle_idx"]
             is_primary = primary >= 0
-            if valid_index(primary, n_particle):
+            if valid_index(primary, rows("particle")):
                 with c.block():
                     c.check(bool(ak.all(a["particle_pdgid"][primary[is_primary]] == a[f"{vtx}_in_pdgid"][is_primary])),
                             f"{vtx}_in_pdgid equals the PDG ID of the linked primary")
@@ -587,14 +614,16 @@ def run_checks(d: Data) -> Checker:
 
     if "cell" in length:
         with c.block():
-            c.check(valid_index(a["cell_parent_idx"], n_particle), "cell_parent_idx -> particle_*")
-        if "conv_el" in length or "conv_el" in d.companion_rows:
+            c.check(valid_index(a["cell_parent_idx"], rows("particle")), "cell_parent_idx -> particle_*")
+        if "conv_el" in present:
             with c.block():
                 c.check(valid_index(a["cell_conv_el_idx"], rows("conv_el")), "cell_conv_el_idx -> conv_el_*")
         with c.block():
-            c.check(valid_index(a["cell_parent_list"], n_particle, 0), "cell_parent_list -> particle_*")
+            c.check(valid_index(a["cell_parent_list"], rows("particle"), 0), "cell_parent_list -> particle_*")
         # Bounded by the configured layers (sublayers in High_Tree), #189.
         n_layers = layer_count(configs[0], d.tree)
+        if configs[0] is not None:
+            c.check(n_layers is not None, "RunInfo.config_json has the calorimeter layers (needed to check cell_layer and the track layers)")
         if n_layers is None:
             print("  note: calorimeter layer count undetermined; cell_layer only checked against 64")
         with c.block():
@@ -603,36 +632,37 @@ def run_checks(d: Data) -> Checker:
         if "topo" in length and d.tree != "High_Tree":
             # cell_topo_idx is the 1-based topo-cluster label (topo row + 1).
             with c.block():
-                c.check(valid_index(a["cell_topo_idx"], n_topo + 1, 1), "topo_* has one row per cell_topo_idx label")
+                c.check(valid_index(a["cell_topo_idx"], rows("topo") + 1, 1), "topo_* has one row per cell_topo_idx label")
         if "pflow" in length:
             with c.block():
                 c.check(valid_index(a["cell_pflow_object_idx"], length["pflow"]), "cell_pflow_object_idx -> pflow_*")
-        for start, end, first, second in (("cell_to_cell_edge_start", "cell_to_cell_edge_end", n_cell, n_cell),
-                                          ("track_to_cell_edge_start", "track_to_cell_edge_end", n_graph_tracks, n_cell)):
+        for start, end, first in (("cell_to_cell_edge_start", "cell_to_cell_edge_end", lambda: rows("cell")),
+                                  ("track_to_cell_edge_start", "track_to_cell_edge_end", graph_tracks)):
             if start in keys and end in keys:
-                c.check(valid_index(a[start], first, 0) and valid_index(a[end], second, 0), f"{start}/{end} in range")
-        if "low_cell_to_high_cell_edge" in keys:
-            c.check(valid_index(a["low_cell_to_high_cell_edge"], n_cell, 0), "low_cell_to_high_cell_edge -> cell_* of Low_Tree")
-            if d.n_high_cells is not None:
                 with c.block():
-                    c.check(valid_index(a["high_cell_to_low_cell_edge"], d.n_high_cells, 0), "high_cell_to_low_cell_edge -> cell_* of High_Tree")
+                    c.check(valid_index(a[start], first(), 0) and valid_index(a[end], rows("cell"), 0), f"{start}/{end} in range")
+        for column, tree in (("low_cell_to_high_cell_edge", "Low_Tree"), ("high_cell_to_low_cell_edge", "High_Tree")):
+            if column in keys:
+                with c.block():
+                    n = rows("cell") if tree == d.tree else other_rows(tree, "cell")
+                    c.check(valid_index(a[column], n, 0), f"{column} -> cell_* of {tree}")
     if "track" in length:
         with c.block():
             n_legs = rows("conv_el")
-            # Conversion-leg tracks (superclustering) have track_parent_idx = n_particle + conv_el row.
-            parent_ok = valid_index(a["track_parent_idx"], n_particle + n_legs, 0)
+            # Conversion-leg tracks (superclustering) have track_parent_idx = <particle rows> + conv_el row.
+            parent_ok = valid_index(a["track_parent_idx"], rows("particle") + n_legs, 0)
             c.check(parent_ok, "track_parent_idx -> particle_* (+ conv_el_* legs)")
         if "particle" in length:
             with c.block():
                 to_track, parent = a["particle_track_idx"], a["track_parent_idx"]
-                if valid_index(to_track, n_track) and valid_index(parent, n_particle + rows("conv_el"), 0):
+                if valid_index(to_track, rows("track")) and valid_index(parent, rows("particle") + rows("conv_el"), 0):
                     # The writer derives particle_track_idx from track ownership, so a
                     # particle may only point at its own track, and the track of a
                     # particle (not of a conversion leg) must be the one it points at
                     # (issue #185: bounds alone let any particle claim any track).
                     claimed = to_track >= 0
                     own = parent[to_track[claimed]] == ak.local_index(to_track)[claimed]
-                    of_particle = parent < n_particle
+                    of_particle = parent < rows("particle")
                     mutual = to_track[parent[of_particle]] == ak.local_index(parent)[of_particle]
                     c.check(bool(ak.all(own)) and bool(ak.all(mutual)),
                             "particle_track_idx and track_parent_idx are inverse (both directions)")
@@ -641,7 +671,9 @@ def run_checks(d: Data) -> Checker:
                 c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
     if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "cell" in length:
         # Graph nodes are the cells followed by the tracks.
-        c.check(valid_index(a["particle_to_node_idx"], n_cell + n_graph_tracks, 0), "particle_to_node_idx -> graph nodes (cells, then tracks)")
+        with c.block():
+            c.check(valid_index(a["particle_to_node_idx"], rows("cell") + graph_tracks(), 0),
+                    "particle_to_node_idx -> graph nodes (cells, then tracks)")
         weights = a["particle_to_node_weight"]
         c.check(bool(ak.all(weights >= 0)) and bool(ak.all(weights <= 1 + 1e-6)), "particle_to_node_weight in [0, 1]")
     for jet, constituents in JETS.items():
@@ -651,12 +683,12 @@ def run_checks(d: Data) -> Checker:
     if "supercluster" in length:
         if "topo" in length:
             with c.block():
-                c.check(valid_index(a["supercluster_topos"], n_topo, 0), "supercluster_topos -> topo_* rows")
+                c.check(valid_index(a["supercluster_topos"], rows("topo"), 0), "supercluster_topos -> topo_* rows")
         if "track" in length:
             with c.block():
-                c.check(valid_index(a["supercluster_track"], n_track), "supercluster_track -> track_*")
+                c.check(valid_index(a["supercluster_track"], rows("track")), "supercluster_track -> track_*")
             with c.block():
-                c.check(valid_index(a["supercluster_conv_track"], n_track), "supercluster_conv_track -> track_*")
+                c.check(valid_index(a["supercluster_conv_track"], rows("track")), "supercluster_conv_track -> track_*")
 
     # ---- Physics consistency ---------------------------------------------------
     if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):
@@ -700,7 +732,7 @@ def run_checks(d: Data) -> Checker:
             positive = track_id > 0
             c.check(bool(ak.all(positive)), f"{vtx}_in_g4_track_id > 0" + first_failure(positive))
             primary = a[f"{vtx}_in_particle_idx"]
-            if valid_index(primary, n_particle):
+            if valid_index(primary, rows("particle")):
                 linked = primary >= 0
                 own = a["particle_g4_track_id"][primary[linked]] == track_id[linked]
                 c.check(bool(ak.all(own)), f"{vtx}_in_g4_track_id equals particle_g4_track_id of the linked primary"
@@ -785,7 +817,7 @@ def run_checks(d: Data) -> Checker:
     with c.block():
         p = a["conv_vtx_in_particle_idx"]
         prim = p >= 0
-        if valid_index(p, n_particle):
+        if valid_index(p, rows("particle")):
             for axis in "xyz":
                 with c.block():
                     diff = ak.flatten(abs(a[f"particle_end_{axis}"][p[prim]] - a[f"conv_vtx_{axis}"][prim]))

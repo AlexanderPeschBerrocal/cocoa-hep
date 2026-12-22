@@ -748,9 +748,13 @@ Mapping of the former photon branches:
     a primary's equals its `particle_g4_track_id`; no truth-graph edge ends
     at a beam (`node_isfinal` 4);
     both columns of every edge pair (and `particle_to_node_idx`/`_weight`)
-    are present or both absent; `node_idx` is the row number; `cell_layer` is
+    are present or both absent; `track_{x,y,z}_layer_<i>` exists for every
+    calorimeter layer of the tree; `node_idx` is the row number; `cell_layer` is
     below the configured number of layers (sublayers in `High_Tree`, read from
     `RunInfo.config_json`);
+  - a missing table or column that a check needs is a failure that names it;
+    only the checks that need it are skipped. `particle_calo_*`, `gen_*` and
+    `run_key` may be absent (older files), but not in part;
   - the run-level trees, and `run_seed` of every event against `RunInfo`; in
     a file with several `RunInfo` rows (merged), one geometry fingerprint for
     all rows, every event's `run_key` in a row, `event_id` 0..n-1 within each
@@ -759,9 +763,11 @@ Mapping of the former photon branches:
   - whether a truth graph is expected follows from the run (`config_json`,
     and the last `/generator/select` in `macro_applied`): without
     `Save_truth_particle_graph` all `node_*` are empty and every
-    `particle_truth_node_idx` is -1; with it and HepMC or Pythia input every
-    particle has a node, also in an event whose graph is missing; particle-gun
-    runs are exempt;
+    `particle_truth_node_idx` is -1, whatever the generator; with it and HepMC
+    or Pythia input `node_*` exists and every particle has a node, also in an
+    event whose graph is missing; particle-gun runs are exempt. `config_json` is
+    read as COCOA reads it (comments and trailing commas allowed); if it is
+    missing or cannot be read, that is a failure;
   - physics consistency of the truth record, e.g. leg energies sum to the
     photon energy, the legs of a conversion are e⁺e⁻ or (triplet) e⁺e⁻e⁻, the
     conversion point of a primary photon equals its `particle_end_*`, an
@@ -773,8 +779,10 @@ Mapping of the former photon branches:
   Checks that fail because of a defect with an open issue (`KNOWN_DEFECTS`) are
   reported as `KNOWN (#issue)` and do not change the exit status unless
   `--strict` is given. The default tree is `Out_Tree`, or `Low_Tree` for high
-  granularity; `--tree High_Tree` checks the high-granularity tree against the
-  tables of `Low_Tree`.
+  granularity; `--tree High_Tree` checks the high-granularity tree, which has
+  only `cell_*`, `track_*` and graph branches of its own, against the tables of
+  `Low_Tree`. If the row counts of the other tree are missing or for another
+  number of events, that is a failure and only the links to it are skipped.
 - `util/compare_outputs.py REFERENCE.root CANDIDATE.root [--ignore NAME ...]`
   compares two files made with the same configuration and seed (`--ignore`
   names event-tree branches or `RunInfo` fields that are not compared):

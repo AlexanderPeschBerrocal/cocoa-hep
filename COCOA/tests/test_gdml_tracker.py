@@ -27,8 +27,22 @@ segmentation, config_default.json without COCOA's tracker keys):
 - the geometry fingerprint does not depend on the memory addresses in the
   GDML names (also addresses inside a name, as in DD4hep-based CMS dumps): a
   copy of the file with other addresses gives the same fingerprint;
+- references in the file see the file's own definitions (issue #341): the
+  material of the shell, named like a NIST material (conflicting and identical
+  G4_Fe), a COCOA material (Liquid_Argon) or a NIST material COCOA does not
+  use (G4_W), has the properties given in the file, in the Materials tree and
+  in the X0 a geantino sees; a file whose world, solids and element have
+  names of COCOA's or NIST's objects gives the same X0 as the original; a
+  reference to a NIST material the file does not define uses that material,
+  shared with COCOA; a material defined twice is accepted with identical
+  properties and rejected with others;
+- unresolved material, element, solid, volume and world references and a
+  truncated file stop the run with status 1, naming the file and the reference
+  (issue #233), also if COCOA has an object of that name;
 - the internal overlap check (Check_Geometry_overlap) finds two overlapping
-  boxes inside an imported volume;
+  boxes inside an imported volume, and RunInfo records the numbers of checked
+  and overlapping placements (issue #341): 2 and 2 there, 0 overlapping for
+  Holder, -1 without the check;
 - failures with status 1 and a message: missing file, empty volume list,
   unknown, ambiguous or world volume, invalid prefix, a volume sticking out of
   the tracker volume, and the keys of COCOA's tracker (Use_inner_detector,
@@ -42,6 +56,7 @@ agree with a TGeo ray trace of the exported GDML.
 """
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -306,6 +321,141 @@ def main():
     found = re.search(r"overlap check inside the imported volumes: (\d+) of (\d+) placements overlap", text)
     assert found and int(found.group(1)) >= 1 and found.group(2) == "2", found and found.group(0)
     print(f"PASS internal_overlap: {found.group(0)}", flush=True)
+
+    # RunInfo has the result of the check (issue #341).
+    def overlap_counts(case):
+        name, volumes, check = case
+        def change(geometry):
+            geometry["Tracker_gdml"]["volumes"] = volumes
+            geometry["Check_Geometry_overlap"] = check
+        folder, _ = run(name, variant(change), "/generator/select particleGun\n/run/beamOn 1\n")
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
+            info = f["RunInfo"].arrays(library="np")
+        return name, int(info["tracker_gdml_placements_checked"][0]), int(info["tracker_gdml_placements_overlapping"][0])
+
+    with ThreadPoolExecutor(3) as pool:
+        counts = {name: found for name, *found in pool.map(overlap_counts, (
+            ("overlaps_found", ["Crowd"], True), ("overlaps_none", ["Holder"], True),
+            ("overlaps_unchecked", ["Crowd"], False)))}
+    # The validator checks and reports them.
+    sys.path.insert(0, str(cocoa / "util"))
+    import validate_output
+    reports = {name: subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(output / name / "events.root")],
+                                    capture_output=True, text=True).stdout for name in counts}
+    assert all(" checks passed, 0 failed" in report for report in reports.values()), reports
+    noted = [name for name, report in reports.items() if "note: 2 of 2 placements inside the imported tracker overlap" in report]
+    assert noted == ["overlaps_found"], noted
+    good = {"tracker_gdml_placements_checked": np.array([2, -1]), "tracker_gdml_placements_overlapping": np.array([1, -1]),
+            "tracker_gdml_file": np.array(["a.gdml", ""], dtype=object)}
+    assert validate_output.overlap_problems(good) == []
+    for field, value in (("overlapping", [3, -1]), ("overlapping", [-1, -1]), ("checked", [-1, -1]), ("overlapping", [1, 0]),
+                         ("checked", [2, 4]), ("overlapping", [1., -1.]), ("overlapping", None), ("checked", None)):
+        bad = {k: v for k, v in good.items() if k != f"tracker_gdml_placements_{field}"}
+        if value is not None:
+            bad[f"tracker_gdml_placements_{field}"] = np.array(value)
+        assert validate_output.overlap_problems(bad), (field, value)
+    without_import = {**good, "tracker_gdml_file": np.array(["", ""], dtype=object)}
+    assert validate_output.overlap_problems(without_import), "checked placements without an import"
+    assert counts == {"overlaps_found": [2, 2], "overlaps_none": [1, 0], "overlaps_unchecked": [-1, -1]}, counts
+    print(f"PASS internal_overlap: RunInfo has [checked, overlapping] = {counts}", flush=True)
+
+    # --- References see the file's own definitions (issue #341) ----------------
+    def edited(name, *changes):
+        text = SYNTHETIC_GDML
+        for old, new in changes:
+            assert old in text, (name, old)
+            text = text.replace(old, new)
+        path = output / f"{name}.gdml"
+        path.write_text(text)
+        return path
+
+    def shell(case):
+        """Material of the shell and X0 of one geantino through it."""
+        name, path = case
+        config = variant(lambda g: g.update(Tracker_gdml={"file": str(path), "volumes": ["Shell"], "name_prefix": PREFIX}))
+        config.update(Type_of_running="Detector_Geantino", Save_truth_particle_graph=False)
+        folder, _ = run(name, config, "/generator/select particleGun\n/generator/geantino/eta 0.1 0.1\n"
+                                      "/generator/geantino/phi 0 0\n/run/beamOn 1\n")
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
+            layers = ak.to_list(f["Out_Tree"]["geantino_radiation_length_layers"].array()[0])
+            materials, volumes = (f[tree].arrays(library="np") for tree in ("Materials", "Volumes"))
+        index = int(volumes["material_idx"][list(volumes["name"]).index(PREFIX + "Shell")])
+        return name, {"x0": layers[0], "all_names": list(materials["name"]), "index": index,
+                      "volumes_with_it": set(volumes["name"][volumes["material_idx"] == index]),
+                      **{key: materials[key][index] for key in ("name", "density_g_cm3", "x0_mm", "z_eff")}}
+
+    lead = '<material name="Lead0x21" state="solid"><D value="11.35"/><fraction n="1" ref="Pb0x11"/></material>'
+    iron = '<material name="{}" Z="26" state="solid"><D value="{}"/><atom value="55.845"/></material>'
+    use = ('<volume name="Shell0x41"><materialref ref="Lead0x21"/>', '<volume name="Shell0x41"><materialref ref="{}"/>')
+    def with_iron(name, material, density):
+        return name, edited(name, (lead, lead + iron.format(material, density)), (use[0], use[1].format(material)))
+    def referring(name, material):
+        return name, edited(name, (use[0], use[1].format(material)))
+    collisions = edited("collisions", ("Lead0x21", "Galactic"), ("Vacuum0x22", "G4_Si"), ("Pb0x11", "Fe"), ("H0x12", "Si"),
+                        ("World0x40", "EXP_HALL_LV"), ("HolderTube0x33", "Inner_det"),
+                        ("ShellTube_shape_0x7f8a03a97a800x32", "EXP_HALL"), ("Holder0x42", "Inner_LV"))
+    cases = [("shell_reference", gdml), ("collisions", collisions),
+             ("lead_repeated", edited("lead_repeated", (lead, lead + lead.replace("Lead0x21", "Lead0x99")))),
+             with_iron("iron_unique_name", "FixtureIron", 1.0), with_iron("iron_nist_conflict", "G4_Fe", 1.0),
+             with_iron("iron_nist_identical", "G4_Fe", 7.874), with_iron("iron_nist_unused", "G4_W", 1.0),
+             with_iron("iron_cocoa_name", "Liquid_Argon", 1.0),
+             referring("external_shared", "G4_Fe"), referring("external_new", "G4_W")]
+    with ThreadPoolExecutor(5) as pool:
+        shells = dict(pool.map(shell, cases))
+    path_length = 10 * math.cosh(0.1)
+    for name, found in shells.items():
+        assert abs(found["x0"] / (path_length / found["x0_mm"]) - 1) < 1e-3, (name, found)
+        prefixed = found["name"].startswith(PREFIX)
+        assert prefixed != name.startswith("external"), (name, found["name"])
+        assert found["all_names"].count(found["name"]) == 1 + (name == "lead_repeated"), (name, found["name"], found["all_names"])
+    for name, material, density in (("iron_unique_name", "FixtureIron", 1.0), ("iron_nist_conflict", "G4_Fe", 1.0),
+                                    ("iron_nist_identical", "G4_Fe", 7.874), ("iron_nist_unused", "G4_W", 1.0),
+                                    ("iron_cocoa_name", "Liquid_Argon", 1.0)):
+        found = shells[name]
+        assert found["name"] == PREFIX + material and abs(found["density_g_cm3"] / density - 1) < 1e-5 \
+            and abs(found["z_eff"] - 26) < 1e-3, (name, found)
+        assert abs(found["x0"] / (shells["iron_unique_name"]["x0"] * density) - 1) < 1e-4, (name, found)
+    assert shells["collisions"]["name"] == PREFIX + "Galactic"
+    assert abs(shells["collisions"]["x0"] / shells["shell_reference"]["x0"] - 1) < 1e-6 \
+        and abs(shells["collisions"]["z_eff"] - 82) < 1e-3, (shells["collisions"], shells["shell_reference"])
+    assert shells["lead_repeated"]["x0"] == shells["shell_reference"]["x0"]
+    # The iron of COCOA's calorimeter gap and of the shell are one material.
+    assert shells["external_shared"]["name"] == "G4_Fe" and "LV_ironGap_barrel_forward" in shells["external_shared"]["volumes_with_it"], \
+        shells["external_shared"]
+    assert shells["external_new"]["name"] == "G4_W" and abs(shells["external_new"]["density_g_cm3"] - 19.3) < 1e-3
+    print("PASS definitions: the file's materials, element, solids and volumes are used whatever COCOA or NIST objects "
+          "have their names; X0 of the shell: " + ", ".join(f"{name} {found['x0']:.4f}" for name, found in shells.items()),
+          flush=True)
+
+    # --- Errors in the file (issue #233) ------------------------------------------
+    # Galactic, EXP_HALL and EXP_HALL_LV exist in COCOA, but not in the file.
+    shell_solid = '<solidref ref="ShellTube_shape_0x7f8a03a97a800x32"/>'
+    broken = (("unresolved_material", "Referenced material 'NoSuchMaterial' was not found", (use[0], use[1].format("NoSuchMaterial"))),
+              ("unresolved_material_cocoa", "Referenced material 'Galactic' was not found", (use[0], use[1].format("Galactic"))),
+              ("unresolved_element", "Referenced material/element 'NoSuchElement' was not found",
+               ('<fraction n="1" ref="Pb0x11"/>', '<fraction n="1" ref="NoSuchElement"/>')),
+              ("unresolved_solid", "Referenced solid 'NoSuchSolid' was not found",
+               (shell_solid, '<solidref ref="NoSuchSolid"/>')),
+              ("unresolved_solid_cocoa", "Referenced solid 'EXP_HALL' was not found", (shell_solid, '<solidref ref="EXP_HALL"/>')),
+              ("unresolved_volume", "Referenced volume 'NoSuchVolume' was not found",
+               ('<volumeref ref="Shell0x41"/>', '<volumeref ref="NoSuchVolume"/>')),
+              ("unresolved_volume_cocoa", "Referenced volume 'EXP_HALL_LV' was not found",
+               ('<volumeref ref="Shell0x41"/>', '<volumeref ref="EXP_HALL_LV"/>')),
+              ("unresolved_world", "Referenced volume 'NoSuchWorld' was not found",
+               ('<world ref="World0x40"/>', '<world ref="NoSuchWorld"/>')),
+              # Geant4 drops the address, so that two dumped materials of one name collide.
+              ("repeated_material", "defines the material 'Lead' more than once", (lead, lead + iron.format("Lead0x99", 1.0))),
+              ("truncated", "has no world volume", (SYNTHETIC_GDML[SYNTHETIC_GDML.index('<physvol name="Arm0x57">'):], "")))
+
+    def rejected(case):
+        name, message, change = case
+        path = edited(name, change)
+        folder, text = run(name, variant(lambda g: g["Tracker_gdml"].update(file=str(path), volumes=["Shell"])),
+                           expected=1, message=message)
+        lines = [line for line in text.splitlines() if message in line and str(path) in line]
+        assert lines, f"{name}: no line with the message and the file; see {folder}"
+    with ThreadPoolExecutor(5) as pool:
+        list(pool.map(rejected, broken))
 
     # --- Transport does not depend on names (issue #161) -----------------------
     # Imported names that look like COCOA's calorimeter cells (ECAL...) or iron

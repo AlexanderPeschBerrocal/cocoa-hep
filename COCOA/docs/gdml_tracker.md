@@ -59,19 +59,35 @@ with `util/cmssw/dump_cms_tracker.sh`, see
   suffix of Geant4's GDML writer and addresses inside names, as in DD4hep-based
   CMS dumps (`CMS_Tracker`, `CMS_Silicon`). Without them, the geometry
   fingerprint is the same for every dump of the same geometry. NIST materials
-  (`G4_*`) keep their names. Elements and isotopes only lose the addresses. Names do
+  (`G4_*`) that the file only refers to keep their names. Elements and isotopes only lose the addresses. Names do
   not affect transport: COCOA recognises its calorimeter cells, iron gap and
   outermost tracker layer by identity (registered when it builds them), so an
   imported volume never counts as one of them, whatever its name (issue #161).
   The prefix keeps imported names apart from COCOA's in the output; it may not
   start with `ECAL`, `HCAL` or `Inner`. The `Volumes` and `Materials` trees also list what the
   file defines but COCOA does not place (the mothers of the listed volumes).
+- **References.** A `ref` in the file finds what the file itself defines,
+  whatever COCOA's or Geant4's objects are called. (Geant4 ignores the `0x...`
+  suffix in references to materials, elements and isotopes.) A material the file defines
+  as `G4_Fe` or `Liquid_Argon` has the density and composition given in the file
+  and becomes `<name_prefix>G4_Fe`; COCOA's calorimeter keeps its own. Before
+  issue #341, COCOA's object of the same name was used without an error, also for
+  elements, isotopes, solids and volumes. For the CMS dumps below the fix changes
+  only the last digits of some molar masses (relative 1e-14, no change of X0),
+  but therefore also the geometry fingerprint. What the file does not define is looked
+  up among the NIST materials and elements, e.g. `G4_Si`, which it then shares
+  with COCOA. Any other unresolved reference, a material defined twice with
+  different properties and every other error Geant4 finds in the file stop the run with status 1 and a
+  message with the file and the name (issue #233).
 - **Checks.** The placements in `Inner_LV` are always checked for overlaps:
   a volume that sticks out of `Inner_LV` or overlaps another imported volume
   stops the run. With `Check_Geometry_overlap`, every placement inside the
   imported volumes is checked as well, once per distinct mother volume; overlaps
   there are reported as warnings with a count
-  (`Tracker_gdml: overlap check inside the imported volumes: N of M placements overlap`).
+  (`Tracker_gdml: overlap check inside the imported volumes: N of M placements overlap`),
+  and `RunInfo` records both numbers (`tracker_gdml_placements_checked`,
+  `tracker_gdml_placements_overlapping`; −1 without the check). They do not stop
+  the run, because official CMS geometries contain some (see the table below).
 - **Metadata.** `RunInfo` records `tracker_gdml_file`, `tracker_gdml_md5`,
   `tracker_gdml_volumes` and `tracker_gdml_name_prefix`; the geometry
   fingerprint covers the imported content. `use_inner_detector`,

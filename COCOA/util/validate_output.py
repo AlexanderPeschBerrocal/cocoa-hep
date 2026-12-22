@@ -302,6 +302,30 @@ def root_seed_problems(run_info: dict) -> list[str]:
     return problems
 
 
+OVERLAP_FIELDS = ("tracker_gdml_placements_checked", "tracker_gdml_placements_overlapping")
+
+
+def overlap_problems(run_info: dict) -> list[str]:
+    """What is wrong with the result of the overlap check inside an imported tracker (#341) in each
+    complete RunInfo row: both numbers are -1 without a check, else 0 <= overlapping <= checked."""
+    missing = [name for name in OVERLAP_FIELDS if name not in run_info]
+    if missing:
+        return [f"{name} missing" for name in missing]
+    problems = [f"{name} is {run_info[name].dtype}, not an integer" for name in OVERLAP_FIELDS
+                if run_info[name].dtype.kind not in "iu"]
+    if problems:
+        return problems
+    files = run_info.get("tracker_gdml_file", [""] * len(run_info[OVERLAP_FIELDS[0]]))
+    for row, (checked, overlapping, file) in enumerate(zip(*(run_info[name] for name in OVERLAP_FIELDS), files)):
+        if (checked, overlapping) == (-1, -1):
+            continue
+        if not 0 <= overlapping <= checked:
+            problems.append(f"{overlapping} of {checked} placements overlap in row {row}")
+        elif not str(file):
+            problems.append(f"{checked} placements checked without an imported tracker in row {row}")
+    return problems
+
+
 def missing_rows(run_info: dict) -> list[str]:
     """RunInfo fields with fewer entries than the tree has rows."""
     n_rows = max(map(len, run_info.values()))
@@ -470,6 +494,15 @@ def run_checks(d: Data) -> Checker:
     if any(k in run_info for k in ("root_random_seed", "root_random_seed_version", "run_key")):
         problems = root_seed_problems(d.run_info)
         c.check(not problems, f"RunInfo.root_random_seed belongs to run_seed ({'; '.join(problems)})")
+
+    # Files from before issue #341 have neither field.
+    if any(k in run_info for k in OVERLAP_FIELDS):
+        problems = overlap_problems(run_info)
+        c.check(not problems, f"RunInfo.tracker_gdml_placements_* valid ({'; '.join(problems)})")
+        if not problems:
+            for row, (checked, overlapping) in enumerate(zip(*(run_info[k] for k in OVERLAP_FIELDS))):
+                if overlapping > 0:
+                    print(f"  note: {overlapping} of {checked} placements inside the imported tracker overlap (RunInfo row {row})")
 
     configs = [run_configuration(run_info, i) for i in range(n_runs)]
     # Written since the first schema-2 file, and valid because COCOA read it.

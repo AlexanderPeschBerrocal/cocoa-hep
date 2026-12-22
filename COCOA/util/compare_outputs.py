@@ -53,7 +53,7 @@ import numpy as np
 import uproot
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_output import (fingerprint_problems, first_event, first_failure, link_type_problem, parse_config,
+from validate_output import (fingerprint_problems, first_event, first_failure, link_type_problem, nesting_problem, parse_config,
                              table_branches)
 
 # Tables whose columns are combined below; primary_photon only in schema 1.
@@ -211,8 +211,10 @@ class Side:
             return self.report(f"missing: {column}", f"missing in the {self.name}: {column}")
         values = self.arrays[column]
         table = next((t for t in TABLES if column in table_branches(self.arrays.fields, t)), None)
+        if (nesting := nesting_problem(values)):   # every column used here has one value per row
+            return self.report(f"shape: {column} ({self.name})", f"{column} ({self.name}) has {nesting}")
         if table:
-            same = (ak.num(values, axis=1) == self.rows(table)) if values.ndim > 1 else np.zeros(len(values), dtype=bool)
+            same = ak.num(values, axis=1) == self.rows(table)
             if not ak.all(same):
                 return self.report(f"row count: {column} ({self.name})",
                                    f"{column} ({self.name}) has another number of rows than {table}_*{first_event(same)}")
@@ -227,6 +229,37 @@ class Side:
                 return self.report(f"invalid link: {column} ({self.name})",
                                    f"{column} ({self.name}) has links outside [{lower}, rows){first_failure(inside)}")
         return True
+
+
+    def unusable_edge_columns(self, endpoints: tuple, ignore: set) -> set[str]:
+        """Reports and returns the node_edge_* columns that cannot be used."""
+        bad = set()
+        for k in endpoints:
+            values = self.arrays[k]
+            if (nesting := nesting_problem(values)):
+                self.report(f"shape: {k} ({self.name})", f"{k} ({self.name}) has {nesting}")
+            elif (stored := link_type_problem(values)):
+                self.report(f"invalid link: {k} ({self.name})", f"{k} ({self.name}) is stored as {stored}, not as integers")
+            else:
+                continue
+            bad.add(k)
+        # Unequal start and end counts are reported with the edges, so either gives the number of edges.
+        counted = next((k for k in endpoints if self.arrays[k].ndim > 1), None)
+        for k in self.arrays.fields:
+            if not k.startswith("node_edge_") or k in endpoints or k in ignore:
+                continue
+            values = self.arrays[k]
+            if values.ndim == 1:
+                self.report(f"shape: {k} ({self.name})", f"{k} ({self.name}) has one value per event")
+            elif counted is None:
+                pass   # not checkable, the endpoints are reported
+            else:
+                same = ak.num(values, axis=1) == ak.num(self.arrays[counted], axis=1)
+                if ak.all(same):
+                    continue
+                self.report(f"row count: {k} ({self.name})", f"{k} ({self.name}) does not have one value per edge{first_event(same)}")
+            bad.add(k)
+        return bad
 
 
 def normalized_config(text: str) -> dict | None:
@@ -384,6 +417,14 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
     if added:
         print(f"{len(added)} branches new in the candidate: {', '.join(added[:12])}" + (" ..." if len(added) > 12 else ""))
 
+    # The edge columns of each file on their own, also those that only one file
+    # has: endpoints are used as indices, an attribute has one value per edge
+    # (issue #275).
+    unusable: set[str] = set()
+    for side in (reference, candidate):
+        if any(k in ignore or k not in side.arrays.fields for k in endpoints):
+            continue
+        unusable |= side.unusable_edge_columns(endpoints, ignore)
     if edges:
         # Same types first: the multisets compare numerically equal integer and
         # floating values as equal keys (issue #159).
@@ -391,28 +432,13 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
         for k in edge_retyped:
             print(f"  type changed: {k} ({leaf_dtype(r[k])} -> {leaf_dtype(n[k])})")
         failures += edge_retyped
-        # Endpoints are used as indices, and an attribute has one value per edge (issue #275).
-        usable_edges, attributes = True, [k for k in edges if k not in endpoints]
-        for side in (reference, candidate):
-            for k in endpoints:
-                stored = link_type_problem(side.arrays[k])
-                if stored:
-                    usable_edges = side.report(f"invalid link: {k} ({side.name})", f"{k} ({side.name}) is stored as {stored}, not as integers")
-            n_edges = ak.num(side.arrays["node_edge_start"], axis=1)
-            for k in list(attributes):
-                values = side.arrays[k]
-                same = (ak.num(values, axis=1) == n_edges) if values.ndim > 1 else np.zeros(len(values), dtype=bool)
-                if not ak.all(same):
-                    side.report(f"row count: {k} ({side.name})", f"{k} ({side.name}) does not have one value per edge{first_event(same)}")
-                    attributes.remove(k)
+        attributes = [k for k in edges if k not in endpoints and k not in unusable]
         if attributes:
             print(f"edge attributes compared with their edges: {', '.join(attributes)}")
         # Against a schema-1 reference, bring the candidate's node-row endpoints
         # into the schema-1 numbering first (node_idx is compared raw above).
-        normalize = legacy and "node_idx" in n.fields
-        if normalize and not candidate.sound("node_idx"):
-            usable_edges = False
-        if usable_edges:
+        normalize = legacy and "node_idx" in n.fields and "node_idx" not in ignore
+        if not unusable & set(endpoints) and (not normalize or candidate.sound("node_idx")):
             def multisets(side, node_idx=None):
                 rows = side.rows("node")
                 return edge_multisets(side.arrays, None if rows is None else ak.to_list(rows), node_idx, tuple(attributes))
@@ -422,12 +448,16 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
                 # Schema 1 stored duplicate edges (docs/output_schema.md); compare as sets.
                 ref_edges = [set(e) for e in ref_edges]
                 new_edges = [set(e) for e in new_edges]
-            same_edges = ref_edges == new_edges and ref_invalid == 0 and new_invalid == 0
-            n_ref = int(ak.sum(ak.num(r["node_edge_start"])))
-            n_new = int(ak.sum(ak.num(n["node_edge_start"])))
-            numbering = ", candidate mapped through node_idx" if normalize else ""
-            print(f"truth-graph edges identical ({'as sets' if legacy else 'as multisets'}): {same_edges} ({n_ref} vs {n_new} stored edges{numbering}; "
-                  f"invalid endpoints {ref_invalid} vs {new_invalid})")
+            stored = f"{int(ak.sum(ak.num(r['node_edge_start'])))} vs {int(ak.sum(ak.num(n['node_edge_start'])))} stored edges"
+            invalid = f"invalid endpoints {ref_invalid} vs {new_invalid}"
+            same_edges = ref_invalid == 0 and new_invalid == 0
+            if legacy and "node_idx" in ignore:
+                # The two schemas number the endpoints differently (issue #312).
+                print(f"truth-graph edges not compared: skipped, needs the ignored node_idx ({stored}; {invalid})")
+            else:
+                same_edges = same_edges and ref_edges == new_edges
+                numbering = ", candidate mapped through node_idx" if normalize else ""
+                print(f"truth-graph edges identical ({'as sets' if legacy else 'as multisets'}): {same_edges} ({stored}{numbering}; {invalid})")
             if not same_edges:
                 failures.append("node_edge_*")
 
@@ -564,7 +594,7 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
             if not ok:
                 failures.append("node_final_state_idx (legacy)")
 
-        if "particle_isIso" in common:
+        if "particle_isIso" in common and usable(["particle_isIso"], ["particle_isIso"]):
             # Intended change (atan2 fix); reported, not a failure.
             ok = bool(ak.all(ak.num(r["particle_isIso"]) == ak.num(n["particle_isIso"])))
             n_changed = int(ak.sum(r["particle_isIso"] != n["particle_isIso"])) if ok else -1

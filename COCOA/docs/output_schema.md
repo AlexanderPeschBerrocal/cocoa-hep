@@ -759,7 +759,8 @@ Mapping of the former photon branches:
   - a missing table or column that a check needs is a failure that names it;
     only the checks that need it are skipped, also for a column whose number of
     rows differs from the rest of its table, and for a link (a column of row
-    numbers) that is not stored as integers. `supercluster_*` must exist if the
+    numbers) that is not stored as integers, also without any entry, or a column
+    with another nesting (e.g. one value per event). `supercluster_*` must exist if the
     run has `Do_superclustering`. `particle_calo_*`, `gen_*` and
     `run_key` may be absent (older files), but not in part;
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
@@ -801,8 +802,8 @@ Mapping of the former photon branches:
     reference missing in the candidate is a difference, a new branch is
     reported;
   - truth-graph edges per event as multisets, after checking the endpoints and
-    that every further `node_edge_*` column has one value per edge (NaN equals
-    NaN);
+    that every further `node_edge_*` column, also one that only one file has,
+    has one value per edge (NaN equals NaN);
   - `Materials` and `Volumes` completely, and `RunInfo` except for provenance
     (host, times, paths, git commit, command line) and the output paths in the
     configuration. The configuration is read as COCOA reads it (comments are
@@ -817,10 +818,12 @@ Mapping of the former photon branches:
   `conv_el_vtx_idx`, `conv_vtx_in_particle_idx`, `cell_conv_el_idx`) are
   checked per event first; an out-of-range or negative link (other than the
   allowed −1), or one not stored as integers, is reported as `invalid link: …`,
-  a column with another number of rows than its table as `row count: …`, and
-  the checks that need it are skipped. Every `primary_photon_particle_idx` must
-  point to a photon (`particle_pdgid` 22). It compares edges as sets (schema 1 stored
-  duplicates) and skips events in which schema 1 linked a node outside the
-  particle table. The branches schema 2 changed or removed on purpose are
-  handled by this mapping; `--ignore` also skips the mapping checks that
+  a column with another number of rows than its table as `row count: …`, one
+  without one value per row as `shape: …`, and the checks that need it are
+  skipped. Every `primary_photon_particle_idx` must point to a photon (`particle_pdgid` 22). It compares edges as sets,
+  because schema 1 stored duplicates. This needs `node_idx`: with
+  `--ignore node_idx` only the endpoints are checked, and the comparison is
+  reported as skipped. Events in which schema 1 linked a node outside the
+  particle table are skipped in the check of `node_final_state_idx`.
+  The branches schema 2 changed or removed on purpose are handled by this mapping; `--ignore` also skips the mapping checks that
   need an ignored branch, and a link that only such checks use.

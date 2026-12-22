@@ -105,8 +105,8 @@ Two tracks of one conversion leg, a track given to a neutral particle and a
 wrong `track_pdgid` must fail, a leg without a track is valid (issue #272). The
 tracker flag of an end state must be checked with unknown material, and messages
 must give the row in the table, also behind rows without a link (issue #293).
-Every column in turn gets too few or too many rows, and every link column is
-stored as floats: the validator must report it, must not raise, and must still
+Every column in turn gets too few or too many rows or another nesting, and
+every link column is stored as floats, also without any entry: the validator must report it, must not raise, and must still
 find an unrelated corruption (issue #275). A run with superclustering must have
 the `supercluster_*` table; a run without it and `High_Tree` need not (issue #314).
 Each missing geometry-fingerprint field must be named by the validator and, in

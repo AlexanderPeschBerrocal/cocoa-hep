@@ -19,7 +19,8 @@
 # --reuse-dump extracts from an existing OUTDIR/cms_<SCENARIO>_full.gdml
 # instead of running CMSSW again (e.g. for --with-timing after a default run).
 # The dump must match the checksum, scenario and tkLayout XML of its generation
-# record; without a record its origin is recorded as unknown.
+# record, and an unreadable or incomplete record is an error; without a record
+# its origin is recorded as unknown.
 #
 # --tracker-xml DIR (issue #139, docs/tklayout.md; Phase-2 scenarios): use the
 # tracker exported by tkLayout (tklayout --xml; DIR = <standard
@@ -45,7 +46,9 @@
 #   record of the dump it was made from).
 # Everything is made in a staging directory in OUTDIR and moved into place only
 # after generation, extraction and checksums succeeded. A failed run leaves the
-# earlier files as they were and its log as cms_<SCENARIO>.failed-<time>.log.
+# earlier files as they were and its log as cms_<SCENARIO>.failed-<time>.log. If
+# earlier files cannot be put back, the staging directory with them is kept and
+# its path printed.
 set -euo pipefail
 
 usage="usage: dump_cms_tracker.sh SCENARIO OUTDIR [--with-timing] [--reuse-dump] [--tracker-xml DIR [--tag NAME]]"
@@ -119,22 +122,39 @@ outdir="$(cd -- "$outdir" && pwd)"
 stage="$(mktemp -d "$outdir/.$base.XXXXXX")"
 mkdir "$stage/new" "$stage/old"
 publishing=()
+published=""
 finish() {
-    local status=$? file failed
+    local status=$? file failed keep_stage="" earlier="earlier files unchanged"
     trap - EXIT
     trap '' INT TERM HUP
     set +e
-    # Interrupted publication: put the earlier files back.
+    # Interrupted publication: put the earlier files back. A file still in
+    # new/ was not moved, so the one in OUTDIR is the earlier one: leave it.
     for file in ${publishing[@]+"${publishing[@]}"}; do
-        [[ -e "$outdir/$file" ]] && mv -f -- "$outdir/$file" "$stage/new/$file"
-        [[ -e "$stage/old/$file" ]] && mv -f -- "$stage/old/$file" "$outdir/$file"
+        [[ -e "$stage/new/$file" ]] && continue
+        if [[ -e "$stage/old/$file" ]]; then
+            mv -f -- "$stage/old/$file" "$outdir/$file" && continue
+            echo "dump_cms_tracker.sh: cannot restore $outdir/$file; the earlier file is $stage/old/$file" >&2
+        else
+            mv -f -- "$outdir/$file" "$stage/new/$file" && continue
+            echo "dump_cms_tracker.sh: cannot remove $outdir/$file, a file of the failed run" >&2
+        fi
+        keep_stage=1
+        earlier="earlier files NOT completely restored"
     done
-    if ((status)) && [[ -s "$stage/new/$full.log" || -s "$stage/new/$tracker.log" ]]; then
-        failed="$outdir/$base.failed-$(date +%Y%m%d-%H%M%S)-$$.log"
-        cat "$stage/new/$full.log" "$stage/new/$tracker.log" > "$failed" 2>/dev/null
-        echo "dump_cms_tracker.sh: failed, earlier files unchanged; log: $failed" >&2
+    if ((status)) && [[ -z "$published" ]]; then
+        [[ -s "$stage/log" ]] || cat "$stage/new/$full.log" "$stage/new/$tracker.log" > "$stage/log" 2>/dev/null
+        if [[ -s "$stage/log" ]]; then
+            failed="$outdir/$base.failed-$(date +%Y%m%d-%H%M%S)-$$.log"
+            mv -- "$stage/log" "$failed" || { failed="$stage/log"; keep_stage=1; }
+            echo "dump_cms_tracker.sh: failed, $earlier; log: $failed" >&2
+        fi
     fi
-    rm -rf -- "${stage:?}"
+    if [[ -n "$keep_stage" ]]; then
+        echo "dump_cms_tracker.sh: kept $stage for recovery; delete it when it is no longer needed" >&2
+    else
+        rm -rf -- "${stage:?}"
+    fi
     exit "$status"
 }
 trap finish EXIT
@@ -146,24 +166,37 @@ publish() {
     local file
     for file in "$@"; do [[ -s "$stage/new/$file" ]] || fail "$file was not written"; done
     for file in "$@"; do
-        if [[ -e "$outdir/$file" ]]; then
+        if [[ -e "$outdir/$file" || -L "$outdir/$file" ]]; then
             [[ -f "$outdir/$file" ]] || fail "$outdir/$file is not a file"
             cp -pl -- "$outdir/$file" "$stage/old/$file" 2>/dev/null || cp -p -- "$outdir/$file" "$stage/old/$file" ||
                 fail "cannot back up $outdir/$file"
         fi
     done
+    # For a failure below, when the logs may already be in OUTDIR.
+    cat "$stage/new/$full.log" "$stage/new/$tracker.log" > "$stage/log" 2>/dev/null || [[ -n "$reuse" ]] ||
+        fail "cannot write $stage/log"
     for file in "$@"; do
         publishing+=("$file")
         mv -f -- "$stage/new/$file" "$outdir/$file" || fail "cannot write $outdir/$file"
     done
-    publishing=()
+    publishing=() published=1
 }
 
-digest() { sha256sum < "$1" | cut -d' ' -f1; }
+# Callers must check the status: a failure inside echo "$(digest ...)" is lost
+# (issue #231).
+digest() {
+    local sum
+    sum="$(sha256sum < "$1")" && sum="${sum%% *}" && [[ "$sum" =~ ^[0-9a-f]{64}$ ]] && echo "$sum" && return
+    echo "dump_cms_tracker.sh: cannot compute the sha256 checksum of $1" >&2
+    return 1
+}
 # "<sha256> <name>" of every XML file of a directory, or listed in a record.
 xml_digests() {
-    local file
-    for file in "$1"/*.xml; do echo "$(digest "$file") $(basename -- "$file")"; done | LC_ALL=C sort -k2
+    local file sum
+    for file in "$1"/*.xml; do
+        sum="$(digest "$file")" || return 1
+        echo "$sum $(basename -- "$file")"
+    done | LC_ALL=C sort -k2
 }
 recorded_xml_digests() { awk '$1 ~ /^[0-9a-f]+$/ && length($1) == 64 && $2 ~ /\.xml$/ {print $1, $2}' "$1" | LC_ALL=C sort -k2; }
 
@@ -174,6 +207,9 @@ recorded_xml_digests() { awk '$1 ~ /^[0-9a-f]+$/ && length($1) == 64 && $2 ~ /\.
 generate() (
     die() { echo "dump_cms_tracker.sh: $1"; echo "dump_cms_tracker.sh: $1" >&3; exit 1; }
     set +eu
+    # The runtime of a full release does not set CMSSW_FULL_RELEASE_BASE: an
+    # inherited value would survive and vouch for a cmsRun of another release.
+    unset CMSSW_VERSION CMSSW_BASE CMSSW_RELEASE_BASE CMSSW_FULL_RELEASE_BASE
     source "$cmsset" || die "CMSSW setup failed: cannot source $cmsset"
     export SCRAM_ARCH="$scram_arch"
     mkdir -p -- "$area" && cd -- "$area" && area="$(pwd -P)" || die "CMSSW setup failed: cannot use the area $area"
@@ -189,6 +225,11 @@ generate() (
     [[ "$SCRAM_ARCH" == "$scram_arch" ]] || die "CMSSW setup failed: architecture '$SCRAM_ARCH' is active, not $scram_arch"
     [[ -n "$CMSSW_BASE" && "$(realpath -- "$CMSSW_BASE")" == "$(realpath -- "$area/$release")" ]] ||
         die "CMSSW setup failed: project area '$CMSSW_BASE' is active, not $area/$release"
+    # The release itself, and for a patch release (X_patchN) the full release X.
+    [[ -z "$CMSSW_RELEASE_BASE" || "$(basename -- "$CMSSW_RELEASE_BASE")" == "$release" ]] ||
+        die "CMSSW setup failed: release base '$CMSSW_RELEASE_BASE' is not $release"
+    [[ -z "$CMSSW_FULL_RELEASE_BASE" || "$(basename -- "$CMSSW_FULL_RELEASE_BASE")" == "${release%_patch*}" ]] ||
+        die "CMSSW setup failed: full release base '$CMSSW_FULL_RELEASE_BASE' is not ${release%_patch*}"
     cmsrun="$(type -P cmsRun)" || die "CMSSW setup failed: no cmsRun"
     owner=""
     for directory in "$CMSSW_BASE" "$CMSSW_RELEASE_BASE" "$CMSSW_FULL_RELEASE_BASE"; do
@@ -205,11 +246,12 @@ generate() (
         xml_copy_path="$PWD/$xml_copy"
         trap 'rm -rf -- "${xml_copy_path:?}"' EXIT
         cp -- "$tracker_xml"/*.xml "$xml_copy/" || die "cannot copy the tracker XML of $tracker_xml"
-        xml_digests "$xml_copy" > "$stage/xml" && cmp "$stage/xml" <(xml_digests "$tracker_xml") ||
-            die "the copied tracker XML differs from $tracker_xml"
+        xml_digests "$xml_copy" > "$stage/xml" && xml_digests "$tracker_xml" > "$stage/xml_input" ||
+            die "cannot compute the checksums of the tracker XML"
+        cmp "$stage/xml" "$stage/xml_input" || die "the copied tracker XML differs from $tracker_xml"
     fi
     cd -- "$stage" || die "cannot use $stage"
-    cmsRun "$cocoa_util/cmssw/dump_gdml_cfg.py" scenario="$scenario" output="$stage/new/$full.gdml" dd4hep="$dd4hep" \
+    "$cmsrun" "$cocoa_util/cmssw/dump_gdml_cfg.py" scenario="$scenario" output="$stage/new/$full.gdml" dd4hep="$dd4hep" \
         ${era:+era="$era"} ${xml_copy:+trackerxml="$xml_copy"} || die "cmsRun failed"
     [[ -s "$stage/new/$full.gdml" ]] || die "cmsRun wrote no geometry"
 )
@@ -217,13 +259,14 @@ generate() (
 if [[ -z "$reuse" ]]; then
     area="${CMSSW_AREA:-$outdir/cmssw}"
     generate 3>&2 > "$stage/new/$full.log" 2>&1 || exit 1
+    full_sum="$(digest "$stage/new/$full.gdml")" || exit 1
     generation="$stage/new/$full.provenance.txt"
     {
         echo "scenario:  $scenario (Configuration.Geometry.Geometry$([[ $dd4hep == 1 ]] && echo DD4hep)Extended${scenario}Reco_cff)"
         echo "era:       ${era:-none}"
         echo "release:   $release ($scram_arch)"
         echo "dump:      cmsRun COCOA/util/cmssw/dump_gdml_cfg.py scenario=$scenario dd4hep=$dd4hep${era:+ era=$era}${tracker_xml:+ trackerxml=<copy of the tkLayout export>}"
-        echo "$(digest "$stage/new/$full.gdml")  $full.gdml"
+        echo "$full_sum  $full.gdml"
         if [[ -n "$tracker_xml" ]]; then
             echo "tracker from tkLayout export $tracker_xml:"
             grep -h -m1 "tkLayout revision" "$tracker_xml/tracker.xml" | sed 's/^ */  /' || true
@@ -234,25 +277,35 @@ if [[ -z "$reuse" ]]; then
     generation_file="$full.provenance.txt"
 else
     ln -s -- "$outdir/$full.gdml" "$stage/new/$full.gdml"
-    sum="$(digest "$outdir/$full.gdml")"
+    full_sum="$(digest "$outdir/$full.gdml")" || exit 1
     # cms_<SCENARIO>.provenance.txt: written by earlier versions of this script,
     # which replaced it on every --reuse-dump with the then current release and
     # XML files (issue #231). Such a record says nothing about the dump.
     generation=""
-    for generation_file in "$full.provenance.txt" "$base.provenance.txt"; do
-        candidate="$outdir/$generation_file"
-        if [[ -f "$candidate" ]] && awk -v name="$full.gdml" '$2 == name {found = 1} END {exit !found}' "$candidate" &&
-           ! grep -q "(existing dump reused)" "$candidate"; then generation="$candidate"; break; fi
-    done
+    generation_file="$full.provenance.txt"
+    if [[ -e "$outdir/$generation_file" || -L "$outdir/$generation_file" ]]; then
+        generation="$outdir/$generation_file"
+    else
+        generation_file="$base.provenance.txt"
+        if [[ -e "$outdir/$generation_file" || -L "$outdir/$generation_file" ]] &&
+           ! grep -q "(existing dump reused)" "$outdir/$generation_file"; then generation="$outdir/$generation_file"; fi
+    fi
     if [[ -n "$generation" ]]; then
-        recorded="$(awk -v name="$full.gdml" '$2 == name {print $1; exit}' "$generation")"
-        [[ "$recorded" == "$sum" ]] ||
-            fail "--reuse-dump: $full.gdml (sha256 $sum) is not the dump described by $generation_file ($recorded)"
+        # A record that does not identify the dump is an error, not "no record".
+        recorded="$(awk -v name="$full.gdml" '$NF == name {print (NF == 2 ? $1 : "")}' "$generation")" || recorded=""
+        [[ "$recorded" =~ ^[0-9a-f]{64}$ ]] && grep -q "^scenario: *[^ ]" "$generation" && grep -q "^release: *[^ ]" "$generation" ||
+            fail "--reuse-dump: the generation record $outdir/$generation_file is damaged (it needs scenario, release and one checksum of $full.gdml)"
+        [[ "$recorded" == "$full_sum" ]] ||
+            fail "--reuse-dump: $full.gdml (sha256 $full_sum) is not the dump described by $generation_file ($recorded)"
         recorded="$(awk '$1 == "scenario:" {print $2; exit}' "$generation")"
         [[ "$recorded" == "$scenario" ]] || fail "--reuse-dump: $full.gdml is scenario '$recorded' according to $generation_file, not $scenario"
-        if [[ -n "$tracker_xml" ]] && ! diff <(recorded_xml_digests "$generation") <(xml_digests "$tracker_xml") > "$stage/xml_diff"; then
-            sed 's/^/  /' "$stage/xml_diff" >&2
-            fail "--reuse-dump: the XML files in $tracker_xml are not the ones $full.gdml was made from ($generation_file; < recorded, > supplied)"
+        if [[ -n "$tracker_xml" ]]; then
+            xml_digests "$tracker_xml" > "$stage/xml_input" || exit 1
+            recorded_xml_digests "$generation" > "$stage/xml"
+            diff "$stage/xml" "$stage/xml_input" > "$stage/xml_diff" || {
+                sed 's/^/  /' "$stage/xml_diff" >&2
+                fail "--reuse-dump: the XML files in $tracker_xml are not the ones $full.gdml was made from ($generation_file; < recorded, > supplied)"
+            }
         fi
     fi
 fi
@@ -266,12 +319,13 @@ fi
 (cd -- "$stage/new" && python3 "$cocoa_util/gdml_extract.py" "$full.gdml" "$tracker.gdml" "${args[@]}") 2>&1 |
     tee "$stage/new/$tracker.log" || fail "extraction of the tracker failed"
 
+tracker_sum="$(digest "$stage/new/$tracker.gdml")" || exit 1
 {
     echo "scenario:  $scenario"
     echo "extract:   gdml_extract.py ${args[*]}"
     echo "Tracker_gdml volumes: ${keep// /, }"
-    echo "$(digest "$stage/new/$full.gdml")  $full.gdml"
-    echo "$(digest "$stage/new/$tracker.gdml")  $tracker.gdml"
+    echo "$full_sum  $full.gdml"
+    echo "$tracker_sum  $tracker.gdml"
     if [[ -n "$generation" ]]; then
         echo "generation of $full.gdml ($generation_file):"
         # Earlier versions kept the extraction in the same file.

@@ -10,10 +10,12 @@ Checks:
   earlier versions staged to, lies below it or is a symbolic link to it; a
   failed cmsRun, a cmsRun without output, a failed extraction, an interrupted
   run and a failed publication leave the last dump, tracker, logs and records
-  byte for byte, and keep the log of the failed attempt;
+  byte for byte, and keep the log of the failed attempt; if they cannot be put
+  back, the staging directory with them is kept and named;
 - #231: --reuse-dump changes neither the dump nor its generation log and
   record, whatever release is set; a dump or tkLayout XML that does not match
-  the record is refused; without a usable record the origin is "unknown"; tags
+  the record is refused, as is a damaged record; without a record the origin
+  is "unknown"; a failed checksum stops the run before anything is published; tags
   A with --with-timing and A_with_timing keep separate logs and records;
 - #235: any failed step of the CMSSW setup, or an environment of another
   release or architecture, stops the run with a message and without calling a
@@ -26,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -57,8 +60,12 @@ scram() {
     [[ "$STUB" == other_release ]] && version=CMSSW_15_0_0
     [[ "$STUB" == other_area ]] && base="$OUTSIDE"
     [[ "$STUB" == other_arch ]] && arch=el8_amd64_gcc12
-    [[ "$STUB" == no_cmsrun_in_release ]] && bin=/nonexistent
-    echo "export CMSSW_VERSION='$version' CMSSW_BASE='$base' CMSSW_RELEASE_BASE='$base' SCRAM_ARCH='$arch' PATH='$bin:$PATH'"
+    [[ "$STUB" == no_cmsrun_in_release || "$STUB" == wrong_* ]] && bin=/nonexistent
+    # Like the real runtime of a full release, this does not set CMSSW_FULL_RELEASE_BASE.
+    [[ "$STUB" == wrong_full_release_base ]] && echo "export CMSSW_FULL_RELEASE_BASE='$OUTSIDE'"
+    local release_base="$base"
+    [[ "$STUB" == wrong_release_base ]] && release_base="$OUTSIDE"
+    echo "export CMSSW_VERSION='$version' CMSSW_BASE='$base' CMSSW_RELEASE_BASE='$release_base' SCRAM_ARCH='$arch' PATH='$bin:$PATH'"
 }
 '''
 CMSRUN = r'''#!/usr/bin/env bash
@@ -121,10 +128,10 @@ class Case:
         self.env = {**os.environ, "CMSSET_DEFAULT": str(self.folder / "cmsset.sh"), "CMSSW_AREA": str(self.area),
                     "STUB_CMSRUN": str(self.folder / "cmsRun.release"), "OUTSIDE": str(self.folder / "outside"),
                     "CALLS": str(self.calls), "DUMP": str(self.dump), "PATH": f"{outside}:{os.environ['PATH']}"}
-        self.env.pop("SCRAM_ARCH", None)
-        self.env.pop("CMSSW_RELEASE", None)
+        for name in ("SCRAM_ARCH", "CMSSW_RELEASE", "CMSSW_RELEASE_BASE", "CMSSW_FULL_RELEASE_BASE"):
+            self.env.pop(name, None)
 
-    def run(self, *arguments, stub="", expected=0, env=None, interrupt=False):
+    def run(self, *arguments, stub="", expected=0, env=None, interrupt=False, stage_kept=False):
         self.attempt += 1
         command = ["bash", str(SCRIPT), arguments[0], str(self.out), *map(str, arguments[1:])]
         process = subprocess.Popen(command, cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -136,8 +143,16 @@ class Case:
             process.send_signal(signal.SIGTERM)
         text = process.communicate(timeout=120)[0]
         assert process.returncode == expected, f"{command}: exit {process.returncode}, expected {expected}\n{text}"
-        assert not list(self.out.glob(".*")), f"staging directory left: {list(self.out.glob('.*'))}"
+        assert len(list(self.out.glob(".*"))) == stage_kept, f"staging directories: {list(self.out.glob('.*'))}\n{text}"
         return text
+
+    def tool(self, name, body):
+        """Environment in which a shell script runs before the command NAME, which it can stop with exit."""
+        tools = self.folder / f"tools_{self.attempt}"
+        tools.mkdir()
+        (tools / name).write_text(f'#!/usr/bin/env bash\n{body}\nexec {shutil.which(name)} "$@"\n')
+        (tools / name).chmod(0o755)
+        return {"PATH": f"{tools}:{self.env['PATH']}"}
 
     def xml(self, path, revision="1"):
         path.mkdir(parents=True)
@@ -239,13 +254,7 @@ def failures(root):
             arguments = dict(stub="cmsrun_slow", expected=143, interrupt=True)
         elif name == "publication_fails":
             # The last move into OUTDIR fails; the restoring moves work.
-            tools = case.folder / "tools"
-            tools.mkdir()
-            (tools / "mv").write_text('#!/usr/bin/env bash\nfrom="${@: -2:1}" to="${@: -1}"\n'
-                                      '[[ "$from" == */new/*_tracker.provenance.txt ]] && { echo "mv: no space" >&2; exit 1; }\n'
-                                      'exec /usr/bin/mv "$@"\n')
-            (tools / "mv").chmod(0o755)
-            arguments["env"] = {"PATH": f"{tools}:{case.env['PATH']}"}
+            arguments["env"] = case.tool("mv", '[[ "${@: -2:1}" == */new/*_tracker.provenance.txt ]] && exit 1')
         text = case.run("2018", **arguments)
         after = contents(case.out)
         failed = [n for n in after if ".failed-" in n]
@@ -262,7 +271,90 @@ def failures(root):
     return f"earlier files unchanged and failure log kept: {', '.join(results)}"
 
 
+def rollback(root):
+    # Every move to one destination fails, also those of the cleanup.
+    names = [f"cms_2018_{part}.{suffix}" for part in ("full", "tracker") for suffix in ("gdml", "log", "provenance.txt")]
+    for name in names:
+        case = Case(root, f"rollback_{name}")
+        case.run("2018")
+        before = contents(case.out)
+        case.dump.write_text(gdml(timing=None))
+        text = case.run("2018", expected=1, env=case.tool("mv", f'[[ "${{@: -1}}" == */out/{name} ]] && exit 1'))
+        after = {n: b for n, b in contents(case.out).items() if ".failed-" not in n}
+        assert after == before and "earlier files unchanged" in text, (name, sorted(after), text)
+
+    # The new full dump is in place and the earlier one cannot be moved back.
+    case = Case(root, "rollback_incomplete")
+    case.run("2018")
+    before = contents(case.out)
+    case.dump.write_text(gdml(timing=None))
+    body = '[[ "${@: -1}" == */out/cms_2018_tracker.gdml || "${@: -2:1}" == */old/cms_2018_full.gdml ]] && exit 1'
+    text = case.run("2018", expected=1, env=case.tool("mv", body), stage_kept=True)
+    stage, = case.out.glob(".*")
+    saved = stage / "old/cms_2018_full.gdml"
+    assert saved.read_bytes() == before["cms_2018_full.gdml"] and str(saved) in text and f"kept {stage}" in text, text
+    assert "NOT completely restored" in text and "earlier files unchanged" not in text, text
+    for name in names[1:]:
+        assert (case.out / name).read_bytes() == before[name], name
+
+    # First run: there is nothing to restore, and no file of the failed run stays.
+    case = Case(root, "rollback_first_run")
+    case.run("2018", expected=1, env=case.tool("mv", '[[ "${@: -1}" == */out/cms_2018_tracker.gdml ]] && exit 1'))
+    assert all(".failed-" in n for n in contents(case.out)), sorted(contents(case.out))
+    return f"a destination that stays unwritable ({len(names)} files) loses nothing; incomplete rollback keeps the earlier file"
+
+
 # --- #231 -------------------------------------------------------------------------
+def checksums(root):
+    """sha256sum fails, or prints nothing, at its n-th call: nothing is published."""
+    for what, arguments in (("generation", ()), ("reuse", ("--reuse-dump",))):
+        case = Case(root, f"checksums_{what}")
+        export = case.xml(case.folder / "A")
+        command = ("Run4D121", "--tracker-xml", export, *arguments)
+        case.run("Run4D121", "--tracker-xml", export)
+        before = contents(case.out)
+        count = case.folder / "count"
+        case.run(*command, env=case.tool("sha256sum", f'echo >> "{count}"'))
+        calls = len(count.read_text())
+        assert calls == {"generation": 6, "reuse": 4}[what], calls   # 2 x 2 XML files or 2, full dump, tracker
+        after = contents(case.out)
+        assert set(after) == set(before)
+        for status in (1, 0):
+            for n in range(1, calls + 1):
+                count.write_text("")
+                text = case.run(*command, expected=1, env=case.tool(
+                    "sha256sum", f'echo >> "{count}"; (($(wc -l < "{count}") == {n})) && exit {status}'))
+                assert "cannot compute the" in text and "checksum" in text, (what, status, n, text)
+                assert {k: v for k, v in contents(case.out).items() if ".failed-" not in k} == after, (what, status, n)
+    return "a failed checksum of the XML, dump or tracker stops the run before publication"
+
+
+def damaged_records(root):
+    case = Case(root, "damaged_records")
+    case.run("2018")
+    record = case.out / "cms_2018_full.provenance.txt"
+    good, full = record.read_text(), case.out / "cms_2018_full.gdml"
+    line = f"{sha(full)}  {full.name}\n"
+    assert line in good
+    damaged = {"blank checksum": good.replace(sha(full), ""), "short checksum": good.replace(sha(full), sha(full)[:-1]),
+               "no checksum line": good.replace(line, ""), "two checksums": good + line, "empty": "",
+               "no scenario": good.replace("scenario:", "x:"), "no release": good.replace("release:", "x:")}
+    for changed in (False, True):
+        if changed:
+            full.write_text(full.read_text() + "\n")
+        for name in (record, case.out / "cms_2018.provenance.txt"):    # current and earlier file name
+            record.unlink(missing_ok=True)
+            for what, text in damaged.items():
+                name.write_text(text)
+                before = contents(case.out)
+                assert "is damaged" in case.run("2018", "--reuse-dump", expected=1), (name, what)
+                assert contents(case.out) == before, (name, what)
+            name.unlink()
+    case.run("2018", "--reuse-dump")
+    assert "unknown (no generation record)" in case.record("cms_2018_tracker")
+    return f"{len(damaged)} kinds of damaged record refused, also under the earlier file name; no record still works"
+
+
 def reuse(root):
     case = Case(root, "reuse")
     export = case.xml(case.folder / "A")
@@ -351,7 +443,13 @@ def setup(root):
     messages = {"source_fails": "cannot source", "project_fails": "scram project", "runtime_fails": "scram runtime -sh",
                 "runtime_empty": "gave no environment", "other_release": "release 'CMSSW_15_0_0' is active",
                 "other_area": "project area", "other_arch": "architecture 'el8_amd64_gcc12' is active",
-                "no_cmsrun_in_release": "is not from CMSSW_16_1_4"}
+                "no_cmsrun_in_release": "is not from CMSSW_16_1_4", "wrong_release_base": "release base",
+                "wrong_full_release_base": "full release base"}
+    # Release bases inherited from another CMSSW environment do not vouch for its cmsRun.
+    for name in ("CMSSW_RELEASE_BASE", "CMSSW_FULL_RELEASE_BASE"):
+        case = Case(root, f"setup_inherited_{name}")
+        text = case.run("2018", stub="no_cmsrun_in_release", expected=1, env={name: str(case.folder / "outside")})
+        assert "is not from CMSSW_16_1_4" in text and not case.calls.exists(), (name, text)
     for stub, message in messages.items():
         case = Case(root, f"setup_{stub}")
         text = case.run("2018", stub=stub, expected=1)
@@ -359,15 +457,15 @@ def setup(root):
         assert not case.calls.exists(), f"{stub}: cmsRun was called"
         assert not list(case.out.glob("*.gdml")), stub
     case = Case(root, "setup_works")
-    text = case.run("2018")
+    text = case.run("2018", env={"CMSSW_FULL_RELEASE_BASE": str(case.folder / "outside")})
     assert f"release:   {RELEASE} ({ARCH})" in text and case.calls.read_text() == "called\n", text
-    return f"{len(messages)} setup failures stop the run without calling the inherited cmsRun"
+    return f"{len(messages)} setup failures and inherited release bases stop the run without calling the inherited cmsRun"
 
 
 def main():
     root = Path(tempfile.mkdtemp(prefix="cocoa-cms-dump-"))
     print(f"Artifacts: {root}", flush=True)
-    groups = (scenarios, timing, xml_input, failures, reuse, old_records, tags, setup)
+    groups = (scenarios, timing, xml_input, failures, rollback, checksums, damaged_records, reuse, old_records, tags, setup)
     failed = 0
     with ThreadPoolExecutor(len(groups)) as pool:
         for group, future in [(group, pool.submit(group, root)) for group in groups]:

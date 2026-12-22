@@ -245,9 +245,12 @@ The CMS-dump suite (10 seconds, bash and the standard library, no CMSSW) runs
 `util/cmssw/dump_cms_tracker.sh` with a stand-in for the CMS setup script and
 `cmsRun`. The `--tracker-xml` directory must survive in every position relative
 to the staging area, and failed, interrupted or incompletely published runs must
-leave the earlier files byte for byte (issue #249). `--reuse-dump` must keep the
-generation log and record and refuse a dump or XML that does not match them
-(issue #231), a failed CMSSW setup must not reach `cmsRun` (issue #235), and only
+leave the earlier files byte for byte, or keep the staging directory with them if
+they cannot be put back (issue #249). `--reuse-dump` must keep the
+generation log and record and refuse a damaged record and a dump or XML that does
+not match it, a failed checksum must stop the run before publication (issue
+#231), a failed CMSSW setup or an inherited release path must not reach `cmsRun`
+(issue #235), and only
 documented scenarios and valid `--with-timing` requests are accepted (issue #236).
 
 The tkLayout-material suite (a few seconds, needs PyROOT and numpy) checks

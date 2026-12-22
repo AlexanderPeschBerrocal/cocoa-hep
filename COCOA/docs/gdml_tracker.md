@@ -120,14 +120,16 @@ created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
 Everything is made in a staging directory in `<outdir>` and moved into place
 when generation, extraction and checksums have succeeded. A failed or
 interrupted run leaves the earlier files as they were and keeps its log as
-`cms_<scenario>.failed-<time>.log` (issue #249). CMSSW is started only if every
+`cms_<scenario>.failed-<time>.log` (issue #249). If earlier files cannot be put
+back, e.g. on a file-system error, the hidden staging directory that holds them
+is kept and its path printed. CMSSW is started only if every
 step of its setup succeeded and the requested release and architecture are
 active (issue #235).
 
 `cms_<scenario>_full.provenance.txt` is the generation record of the full dump:
 release, scenario, era, command and SHA-256. `--reuse-dump` never changes it or
 `cms_<scenario>_full.log`; it stops if the dump, the scenario or the tkLayout
-XML does not match the record (issue #231). The record of each extracted
+XML does not match the record, or if the record is damaged (issue #231). The record of each extracted
 tracker, `cms_<scenario>_tracker.provenance.txt`, has the extraction command,
 the SHA-256 of both files and a copy of the generation record, or "unknown" if
 there is none. Earlier versions wrote one `cms_<scenario>.provenance.txt` and

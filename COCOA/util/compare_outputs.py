@@ -190,15 +190,26 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         return
     # A file from before fingerprint version 2 (issue #171) is compared through
     # geometry_fingerprint_v1, which the newer file also records.
-    versioned = ("geometry_fingerprint_version" in r, "geometry_fingerprint_version" in n)
-    if versioned[0] != versioned[1]:
+    # Both files must be complete before the older digest is used in its place:
+    # it hid that the newer file had no geometry_fingerprint (issue #295).
+    version_fields = ("geometry_fingerprint_version", "geometry_fingerprint_v1")
+    complete = True
+    for side, info in (("reference", r), ("candidate", n)):
+        lost = [k for k in version_fields if k not in info]
+        lost = ["geometry_fingerprint"] * ("geometry_fingerprint" not in info) + lost * (len(lost) == 1)
+        for k in lost:
+            if k not in ignore:
+                print(f"  RunInfo.{k} missing in the {side}: incomplete geometry fingerprint")
+                failures.append(f"RunInfo.{k} missing in the {side}")
+        complete = complete and not lost
+    versioned = tuple(version_fields[0] in info for info in (r, n))
+    if complete and versioned[0] != versioned[1]:
         r, n = dict(r), dict(n)
         newer = n if versioned[1] else r
-        if "geometry_fingerprint_v1" in newer:
-            newer["geometry_fingerprint"] = newer["geometry_fingerprint_v1"]
-            print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
-        for k in ("geometry_fingerprint_version", "geometry_fingerprint_v1"):
-            newer.pop(k, None)
+        newer["geometry_fingerprint"] = newer["geometry_fingerprint_v1"]
+        print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
+        for k in version_fields:
+            newer.pop(k)
     # Every row is compared; only element 0 was compared before (issue #159).
     rows = {side: {len(v) for v in info.values()} for side, info in (("reference", r), ("candidate", n))}
     if any(len(counts) != 1 for counts in rows.values()) or rows["reference"] != rows["candidate"]:

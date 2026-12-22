@@ -174,9 +174,21 @@ def main():
 
     reject(output / "hadd_b.root", "Materials.material_idx")
 
+    # A file with a run_key has the complete geometry fingerprint (#295).
+    import ROOT
+    for column in ("geometry_fingerprint", "geometry_fingerprint_version", "geometry_fingerprint_v1"):
+        source = ROOT.TFile.Open(str(files["a"]))
+        path = output / f"no_{column}.root"
+        target = ROOT.TFile.Open(str(path), "RECREATE")
+        source.Get("RunInfo").SetBranchStatus(column, 0)
+        for name in ("RunInfo", "Materials", "Volumes", "Out_Tree"):
+            source.Get(name).CloneTree(-1).Write()
+        target.Close()
+        source.Close()
+        reject(path, f"RunInfo has no {column}:")
+
     # Only the entry counts matter here. Use the same event branches for
     # both trees and drop the second entry of High_Tree.
-    import ROOT
     short = output / "short_high.root"
     source = ROOT.TFile.Open(str(files["a"]))
     target = ROOT.TFile.Open(str(short), "RECREATE")

@@ -233,7 +233,8 @@ HepMC event. Neutrinos can be nodes without a `particle_*` row.
 
 `cell_*` (calorimeter cells; `cell_parent_idx` → `particle_*`, `cell_conv_el_idx` →
 `conv_el_*`), `track_*` and `track_{x,y,z}_layer_<i>` (emulated tracks;
-`track_parent_idx` → `particle_*`), `topo_*`, `true_jet_*`, `topo_jet_*`,
+`track_parent_idx` → `particle_*`; `track_pdgid` is the PDG ID of that
+particle, or 22 for the track of a conversion leg, see below), `topo_*`, `true_jet_*`, `topo_jet_*`,
 graph-edge branches, and, if enabled, `pflow_*`, `pflow_jet_*` and `supercluster_*`.
 
 Topo-clusters follow a 4-2-0 scheme on |E|/σ (σ: `Noise_in_ECAL`/`Noise_in_HCAL`
@@ -738,9 +739,11 @@ Mapping of the former photon branches:
     `particle_*`/`conv_el_*`/`pflow_*`, `cell_topo_idx` (1-based topo label),
     `track_parent_idx` (→ `particle_*`, plus conversion legs; a particle may
     only point at its own track, and the track of a particle must be the one
-    it points at), graph edges,
+    it points at; at most one track per particle or leg, a charged particle,
+    and its PDG ID in `track_pdgid`), graph edges,
     `particle_to_node_idx` (graph nodes: cells, then tracks), jet constituents,
-    supercluster members, and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
+    supercluster members (`supercluster_N` of them, a seed track, and as partner
+    only the other leg of the same conversion), and `*_material_idx`/`*_volume_idx` → `Materials`/`Volumes`;
     the material of a vertex or end state is its volume's material
     (`Volumes.material_idx`), truth vertices lie in tracker volumes and
     `particle_end_in_tracker` agrees with `Volumes.in_tracker`; nuclear
@@ -755,7 +758,9 @@ Mapping of the former photon branches:
   - a missing table or column that a check needs is a failure that names it;
     only the checks that need it are skipped. `particle_calo_*`, `gen_*` and
     `run_key` may be absent (older files), but not in part;
-  - the run-level trees, and `run_seed` of every event against `RunInfo`; in
+  - the run-level trees, and `run_seed` of every event against `RunInfo`;
+    `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
+    both or neither (files from before #171); in
     a file with several `RunInfo` rows (merged), one geometry fingerprint for
     all rows, every event's `run_key` in a row, `event_id` 0..n-1 within each
     run and unique `(run_key, event_id)`; a file merged with `hadd` fails

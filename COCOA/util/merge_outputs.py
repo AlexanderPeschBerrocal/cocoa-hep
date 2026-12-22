@@ -40,6 +40,7 @@ from pathlib import Path
 import numpy as np
 import uproot
 
+FINGERPRINT_FIELDS = ("geometry_fingerprint", "geometry_fingerprint_version", "geometry_fingerprint_v1")
 RUN_TABLES = ("Materials", "Volumes")
 # RunInfo fields that differ between the jobs of one sample by nature (macro_applied
 # holds the seed and first_event of the job).
@@ -97,6 +98,10 @@ def check(inputs: list[Path]) -> list[str]:
             if "run_key" not in run_info:
                 raise MergeError(f"{path}: RunInfo has no run_key (file written before issue #124); "
                                  "its events have no key that is unique across files")
+            # Files with a run_key have all three (issue #295).
+            lost = [k for k in FINGERPRINT_FIELDS if k not in run_info]
+            if lost:
+                raise MergeError(f"{path}: RunInfo has no {', '.join(lost)}: the geometry cannot be compared")
             tables = {name: f[name].arrays(library="np") for name in RUN_TABLES}
             # Even the first input may itself be a plain hadd of several shards.
             for table, column in (("Materials", "material_idx"), ("Volumes", "volume_idx")):
@@ -120,8 +125,8 @@ def check(inputs: list[Path]) -> list[str]:
             if trees != reference["trees"] or current["signatures"] != reference["signatures"]:
                 raise MergeError(f"{path}: event trees differ from {reference['path']} "
                                  "(branch names or types; another Type_of_running or output option?)")
-            for field in ("schema_version", "geometry_fingerprint_version", "geometry_fingerprint"):
-                if field in run_info and str(run_info[field][0]) != str(reference["run_info"][field][0]):
+            for field in ("schema_version", *FINGERPRINT_FIELDS):
+                if str(run_info[field][0]) != str(reference["run_info"][field][0]):
                     raise MergeError(f"{path}: RunInfo.{field} {run_info[field][0]} differs from "
                                      f"{reference['run_info'][field][0]} in {reference['path']}: "
                                      "files with different geometries cannot share Materials and Volumes")

@@ -67,7 +67,7 @@ KNOWN_DEFECTS = {
 # column the checks read.
 REQUIRED_COLUMNS = {
     ("particle",): (
-        "pdgid", "e", "pt", "eta", "phi", "g4_track_id", "truth_node_idx", "track_idx", "end_x", "end_y", "end_z",
+        "pdgid", "q", "e", "pt", "eta", "phi", "g4_track_id", "truth_node_idx", "track_idx", "end_x", "end_y", "end_z",
         "end_e", "end_in_tracker", "end_material_idx", "end_volume_idx", "end_process_type", "end_process_subtype",
         "x0_tracker", "lambda_tracker", "n_scatters_tracker"),
     ("node",): ("idx", "pdg_id", "pt", "eta", "phi", "m", "isfinal", "edge_start", "edge_end"),
@@ -83,9 +83,9 @@ REQUIRED_COLUMNS = {
     ("cell", "conv_el"): ("conv_el_idx",),
     ("cell", "topo"): ("topo_idx",),
     ("cell", "pflow"): ("pflow_object_idx",),
-    ("track",): ("d0", "parent_idx"),
+    ("track",): ("d0", "parent_idx", "pdgid"),
     ("track", "pflow"): ("pflow_object_idx",),
-    ("supercluster", "topo"): ("topos",),
+    ("supercluster",): ("topos", "N"),
     ("supercluster", "track"): ("track", "conv_track"),
     **{(f"{jet}_jet", table): ("constituents_jetIndex",) for jet, table in JETS.items()},
 }
@@ -217,8 +217,15 @@ def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
     return bool(flat_ok) and integral
 
 
+def at_linked(column: ak.Array, index: ak.Array, otherwise) -> ak.Array:
+    """column[index] with one entry per row of index: `otherwise` where the index is negative (no link).
+    Keeps the rows, so that first_failure reports the right one (#293)."""
+    return ak.fill_none(column[ak.mask(index, index >= 0)], otherwise, axis=1)
+
+
 def first_failure(ok: ak.Array) -> str:
-    """' (first at event E, row R)' for the first False of a per-event boolean array, else ''."""
+    """' (first at event E, row R)' for the first False of a per-event boolean array, else ''.
+    The array must have one entry per table row: a filtered one gives wrong row numbers."""
     for event, row in enumerate(ak.to_list(ok)):
         for index, value in enumerate(row):
             if not value:
@@ -304,22 +311,33 @@ def run_checks(d: Data) -> Checker:
     c.check(bool(np.all(run_info["schema_version"] == 2)), "RunInfo.schema_version == 2")
     c.check(int(np.sum(run_info["n_events_processed"])) == n_events,
             "RunInfo.n_events_processed (summed over the RunInfo rows) equals the number of entries")
+    has_fingerprint = "geometry_fingerprint" in run_info
+    c.check(has_fingerprint, "RunInfo.geometry_fingerprint present")
     if merged:
-        # One Materials/Volumes index space for all runs needs one geometry (#124).
-        c.check(len(set(map(str, run_info["geometry_fingerprint"]))) == 1,
-                "all RunInfo rows have the same geometry_fingerprint (files with different geometries "
-                "cannot share Materials and Volumes)")
+        if has_fingerprint:
+            # One Materials/Volumes index space for all runs needs one geometry (#124).
+            c.check(len(set(map(str, run_info["geometry_fingerprint"]))) == 1,
+                    "all RunInfo rows have the same geometry_fingerprint (files with different geometries "
+                    "cannot share Materials and Volumes)")
         c.check("run_key" in run_info, "RunInfo.run_key present (needed to assign the events of a merged file to its runs)")
     # Only the format: 32 lower-case hexadecimal digits, as TMD5 writes them
     # (issue #160: the length alone passed 32 copies of "Z"). A well-formed
     # fingerprint does not authenticate the geometry; compare it with the
     # fingerprint of a reference file for that (util/compare_outputs.py).
-    c.check(bool(MD5_HEX.fullmatch(str(run_info["geometry_fingerprint"][0]))),
-            "RunInfo.geometry_fingerprint has the format of an MD5 digest (32 hex digits)")
-    if "geometry_fingerprint_version" in run_info:   # files from before issue #171 do not have it
-        c.check(int(run_info["geometry_fingerprint_version"][0]) == 2
-                and bool(MD5_HEX.fullmatch(str(run_info["geometry_fingerprint_v1"][0]))),
-                "RunInfo.geometry_fingerprint_version is 2 and geometry_fingerprint_v1 has the format of an MD5 digest")
+    def digests(field):
+        return all(MD5_HEX.fullmatch(str(value)) for value in run_info[field])
+    if has_fingerprint:
+        c.check(digests("geometry_fingerprint"), "RunInfo.geometry_fingerprint has the format of an MD5 digest (32 hex digits)")
+    # Files from before issue #171 have neither field, files with a run_key
+    # (#124) are newer (#295).
+    version_fields = ("geometry_fingerprint_version", "geometry_fingerprint_v1")
+    if any(k in run_info for k in (*version_fields, "run_key")):
+        lost = [k for k in version_fields if k not in run_info]
+        c.check(not lost, f"RunInfo has geometry_fingerprint_version and geometry_fingerprint_v1 (missing: {', '.join(lost)})")
+        if "geometry_fingerprint_version" in run_info:
+            c.check(bool(np.all(run_info["geometry_fingerprint_version"] == 2)), "RunInfo.geometry_fingerprint_version is 2")
+        if "geometry_fingerprint_v1" in run_info:
+            c.check(digests("geometry_fingerprint_v1"), "RunInfo.geometry_fingerprint_v1 has the format of an MD5 digest")
     if str(run_info["cocoa_git_commit"][0]) == "unknown":
         print("  note: RunInfo.cocoa_git_commit is 'unknown' (built outside a git checkout)")
     variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
@@ -472,6 +490,10 @@ def run_checks(d: Data) -> Checker:
     if "supercluster" in length and "supercluster_topos" in keys:
         c.check(np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"])),
                 "supercluster_topos has one row per supercluster")
+        if "supercluster_N" in keys and np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)),
+                                                       ak.to_numpy(ak.num(a["supercluster_N"], axis=1))):
+            same = ak.num(a["supercluster_topos"], axis=2) == a["supercluster_N"]
+            c.check(bool(ak.all(same)), "supercluster_N is the number of supercluster_topos entries" + first_failure(same))
     if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "particle" in length:
         c.check(np.array_equal(ak.to_numpy(ak.num(a["particle_to_node_idx"], axis=1)), ak.to_numpy(length["particle"])),
                 "particle_to_node_idx has one row per particle")
@@ -652,6 +674,9 @@ def run_checks(d: Data) -> Checker:
             # Conversion-leg tracks (superclustering) have track_parent_idx = <particle rows> + conv_el row.
             parent_ok = valid_index(a["track_parent_idx"], rows("particle") + n_legs, 0)
             c.check(parent_ok, "track_parent_idx -> particle_* (+ conv_el_* legs)")
+            # The tracking makes at most one track per particle or leg (#272).
+            single = ak.Array([[p not in row[:i] for i, p in enumerate(row)] for row in ak.to_list(a["track_parent_idx"])])
+            c.check(bool(ak.all(single)), "every particle or conversion leg has at most one track" + first_failure(single))
         if "particle" in length:
             with c.block():
                 to_track, parent = a["particle_track_idx"], a["track_parent_idx"]
@@ -666,6 +691,21 @@ def run_checks(d: Data) -> Checker:
                     mutual = to_track[parent[of_particle]] == ak.local_index(parent)[of_particle]
                     c.check(bool(ak.all(own)) and bool(ak.all(mutual)),
                             "particle_track_idx and track_parent_idx are inverse (both directions)")
+            with c.block():
+                parent, n = a["track_parent_idx"], rows("particle")
+                if valid_index(parent, n + rows("conv_el"), 0):
+                    # A track copies the PDG ID of its charged particle; that of a
+                    # conversion leg has the photon's, 22 (#272).
+                    to_particle = ak.where(parent < n, parent, -1)
+                    with c.block():
+                        charged = at_linked(a["particle_q"], to_particle, 1) != 0
+                        c.check(bool(ak.all(charged)), "the particle of a track is charged" + first_failure(charged))
+                    with c.block():
+                        same = (to_particle < 0) | (at_linked(a["particle_pdgid"], to_particle, 0) == a["track_pdgid"])
+                        c.check(bool(ak.all(same)), "track_pdgid is the PDG ID of the track's particle" + first_failure(same))
+                    with c.block():
+                        same = (parent < n) | (a["track_pdgid"] == 22)
+                        c.check(bool(ak.all(same)), "track_pdgid is 22 for the track of a conversion leg" + first_failure(same))
         if "pflow" in length:
             with c.block():
                 c.check(valid_index(a["track_pflow_object_idx"], length["pflow"]), "track_pflow_object_idx -> pflow_*")
@@ -686,9 +726,22 @@ def run_checks(d: Data) -> Checker:
                 c.check(valid_index(a["supercluster_topos"], rows("topo"), 0), "supercluster_topos -> topo_* rows")
         if "track" in length:
             with c.block():
-                c.check(valid_index(a["supercluster_track"], rows("track")), "supercluster_track -> track_*")
+                # A supercluster is seeded by a track; only the partner is optional (#314).
+                c.check(valid_index(a["supercluster_track"], rows("track"), 0), "supercluster_track -> track_* (always set)")
             with c.block():
                 c.check(valid_index(a["supercluster_conv_track"], rows("track")), "supercluster_conv_track -> track_*")
+            if "particle" in length and "conv_el" in length:
+                with c.block():
+                    seed, partner, parent = a["supercluster_track"], a["supercluster_conv_track"], a["track_parent_idx"]
+                    leg_vertex, n = a["conv_el_vtx_idx"], rows("particle")
+                    if (valid_index(seed, rows("track"), 0) and valid_index(partner, rows("track"))
+                            and valid_index(parent, n + rows("conv_el"), 0)):
+                        # Conversion vertex of every track, -1 for the track of a particle.
+                        vertex = at_linked(leg_vertex, ak.where(parent < n, -1, parent - n), -1)
+                        ok = (partner < 0) | ((at_linked(parent, partner, -1) != parent[seed]) & (vertex[seed] >= 0)
+                                              & (at_linked(vertex, partner, -1) == vertex[seed]))
+                        c.check(bool(ak.all(ok)), "supercluster_track and supercluster_conv_track are different legs of one conversion"
+                                + first_failure(ok))
 
     # ---- Physics consistency ---------------------------------------------------
     if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):
@@ -699,27 +752,33 @@ def run_checks(d: Data) -> Checker:
     # the volume's. Truth vertices are recorded in the tracker only.
     volume_material = np.asarray(volumes["material_idx"])
     volume_in_tracker = np.asarray(volumes["in_tracker"]) if "in_tracker" in volumes else None
+
+    def of_volume(column, volume):
+        """Volumes column at every volume index; arbitrary where the index is -1."""
+        return ak.unflatten(column[ak.to_numpy(ak.flatten(volume)).astype(np.int64)], ak.num(volume))
+
     for prefix in ("conv_vtx", "nucl_vtx", "particle_end"):
         with c.block():
             material, volume = a[f"{prefix}_material_idx"], a[f"{prefix}_volume_idx"]
-            if not (valid_index(material, n_materials) and valid_index(volume, n_volumes)):
-                continue   # reported by the link checks
-            known = (material >= 0) & (volume >= 0)
-            counts = ak.num(volume[known])
-            flat = ak.to_numpy(ak.flatten(volume[known])).astype(np.int64)
-            same = ak.unflatten(ak.to_numpy(ak.flatten(material[known])) == volume_material[flat], counts)
-            c.check(bool(ak.all(same)), f"{prefix}_material_idx is the material of {prefix}_volume_idx (Volumes.material_idx)"
-                    + first_failure(same))
-            if volume_in_tracker is None:
+            if valid_index(material, n_materials) and valid_index(volume, n_volumes):   # else reported by the link checks
+                same = (material < 0) | (volume < 0) | (material == of_volume(volume_material, volume))
+                c.check(bool(ak.all(same)), f"{prefix}_material_idx is the material of {prefix}_volume_idx (Volumes.material_idx)"
+                        + first_failure(same))
+        if volume_in_tracker is None:
+            continue
+        with c.block():
+            # The volume is enough, also if the material is unknown (#293).
+            volume = a[f"{prefix}_volume_idx"]
+            if not valid_index(volume, n_volumes):
                 continue
+            in_tracker = of_volume(volume_in_tracker, volume)
             if prefix == "particle_end":
-                end_in_tracker = ak.to_numpy(ak.flatten(a["particle_end_in_tracker"][known]))
-                consistent = ak.unflatten(volume_in_tracker[flat] == end_in_tracker, counts)
+                consistent = (volume < 0) | (in_tracker == a["particle_end_in_tracker"])
                 c.check(bool(ak.all(consistent)), "particle_end_in_tracker matches Volumes.in_tracker of the end volume"
                         + first_failure(consistent))
             else:
-                in_tracker = ak.unflatten(volume_in_tracker[flat] == 1, counts)
-                c.check(bool(ak.all(in_tracker)), f"{prefix}_volume_idx is a tracker volume" + first_failure(in_tracker))
+                inside = (volume < 0) | (in_tracker == 1)
+                c.check(bool(ak.all(inside)), f"{prefix}_volume_idx is a tracker volume" + first_failure(inside))
     with c.block():
         # Recorded nuclear processes (#172): hadronic inelastic, capture, fission.
         subtype_ok = (a["nucl_vtx_process_subtype"] == 121) | (a["nucl_vtx_process_subtype"] == 131) | \
@@ -733,8 +792,7 @@ def run_checks(d: Data) -> Checker:
             c.check(bool(ak.all(positive)), f"{vtx}_in_g4_track_id > 0" + first_failure(positive))
             primary = a[f"{vtx}_in_particle_idx"]
             if valid_index(primary, rows("particle")):
-                linked = primary >= 0
-                own = a["particle_g4_track_id"][primary[linked]] == track_id[linked]
+                own = (primary < 0) | (at_linked(a["particle_g4_track_id"], primary, 0) == track_id)
                 c.check(bool(ak.all(own)), f"{vtx}_in_g4_track_id equals particle_g4_track_id of the linked primary"
                         + first_failure(own))
     gen = OPTIONAL_GROUPS[1]

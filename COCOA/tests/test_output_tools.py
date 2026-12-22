@@ -25,6 +25,11 @@ Then:
 - a second, high-granularity sample: Low_Tree and High_Tree pass, with all
   link checks done; missing High_Tree columns and invalid references into
   Low_Tree are failures (#311);
+- two tracks of one conversion leg and a track whose PDG ID or charge
+  contradicts its particle are failures (#272); particle_end_in_tracker is
+  checked with unknown material, and messages give the row of the table (#293);
+- an incomplete geometry fingerprint is a named failure of the validator and
+  of the comparator, in both directions; legacy files still match (#295);
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
@@ -265,6 +270,120 @@ def check_graph(validate, data, new_failures):
     with contextlib.redirect_stdout(io.StringIO()):
         assert "Volumes.in_tracker present" in validate.run_checks(changed).failures
     print("PASS validator: comments in config_json do not change the checks; missing, unreadable or without layers is a failure (#282)", flush=True)
+
+
+def check_tracks(validate, data, new_failures):
+    """Track ownership and identity (#272)."""
+    a = data.a
+    n_part, parents = ak.to_list(ak.num(a["particle_e"], axis=1)), ak.to_list(a["track_parent_idx"])
+    event, legs = next((e, legs) for e, row in enumerate(parents)
+                       if len(legs := [i for i, p in enumerate(row) if p >= n_part[e]]) >= 2)
+    first, second = legs[:2]
+    assert parents[event][first] != parents[event][second]   # two legs, two tracks: valid in the unmodified sample
+    failures = new_failures(set_value(a, "track_parent_idx", parents[event][first], event, second))
+    assert f"every particle or conversion leg has at most one track (first at event {event}, row {second})" in failures, failures
+    # A leg without a track: drop the track_* row (and what points to tracks).
+    columns = [k for k in a.fields if k.startswith("track_") and "_edge_" not in k]
+    fewer = a[[k for k in a.fields if not k.startswith(("track_to_cell_", "particle_to_node_", "supercluster_"))]]
+    for k in columns:
+        fewer = ak.with_field(fewer, ak.Array([[x for i, x in enumerate(row) if (e, i) != (event, second)]
+                                               for e, row in enumerate(ak.to_list(a[k]))]), k)
+    links = ak.to_list(a["particle_track_idx"])
+    links[event] = [t - (t > second) for t in links[event]]
+    fewer = ak.with_field(fewer, ak.Array(links), "particle_track_idx")
+    assert not new_failures(fewer), new_failures(fewer)
+
+    # The pion's track given to a photon, with both links changed.
+    pdg, track = ak.to_list(a["particle_pdgid"])[0], ak.to_list(a["particle_track_idx"])[0]
+    pion, photon = pdg.index(211), pdg.index(22)
+    k = track[pion]
+    stolen = set_value(set_value(set_value(a, "particle_track_idx", k, 0, photon), "particle_track_idx", -1, 0, pion),
+                       "track_parent_idx", photon, 0, k)
+    assert {f"the particle of a track is charged (first at event 0, row {k})",
+            f"track_pdgid is the PDG ID of the track's particle (first at event 0, row {k})"} <= new_failures(stolen)
+    wrong = set_value(a, "track_pdgid", 11, event, first)
+    assert new_failures(wrong) == {f"track_pdgid is 22 for the track of a conversion leg (first at event {event}, row {first})"}
+    print("PASS validator: one track per particle or leg, with its PDG ID; a leg without track is valid (#272)", flush=True)
+
+
+def check_rows(validate, data, new_failures):
+    """End state with unknown material or volume, and row numbers in the messages (#293)."""
+    a = data.a
+    pdg = ak.to_list(a["particle_pdgid"])[0]
+    tracker = "particle_end_in_tracker matches Volumes.in_tracker of the end volume"
+    for row in (pdg.index(11), pdg.index(211)):
+        unknown = set_value(a, "particle_end_material_idx", -1, 0, row)
+        assert not new_failures(unknown), new_failures(unknown)
+        flag = 1 - ak.to_list(a["particle_end_in_tracker"])[0][row]
+        assert new_failures(set_value(unknown, "particle_end_in_tracker", flag, 0, row)) == {f"{tracker} (first at event 0, row {row})"}
+        # Without a volume there is nothing to compare the flag with.
+        nowhere = set_value(set_value(unknown, "particle_end_volume_idx", -1, 0, row), "particle_end_in_tracker", flag, 0, row)
+        assert not new_failures(nowhere), new_failures(nowhere)
+        # An invalid material index does not hide the flag either.
+        invalid = set_value(set_value(a, "particle_end_material_idx", 99999, 0, row), "particle_end_in_tracker", flag, 0, row)
+        assert f"{tracker} (first at event 0, row {row})" in new_failures(invalid)
+    material = ak.to_list(a["particle_end_material_idx"])[0][1]
+    shifted = set_value(set_value(a, "particle_end_material_idx", -1, 0, 0), "particle_end_material_idx",
+                        (material + 1) % len(data.materials["material_idx"]), 0, 1)
+    assert any("particle_end_material_idx is the material" in f and "(first at event 0, row 1)" in f for f in new_failures(shifted))
+    # A secondary vertex in front of the primary whose incoming ID is wrong.
+    event = next(e for e, row in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if row)
+    double = a
+    for k in [k for k in a.fields if k.startswith("conv_vtx_")]:
+        rows = ak.to_list(a[k])
+        rows[event] = rows[event][:1] + rows[event]
+        double = ak.with_field(double, ak.Array(rows), k)
+    double = set_value(double, "conv_vtx_in_particle_idx", -1, event, 0)
+    track_id = ak.to_list(double["conv_vtx_in_g4_track_id"])[event][1]
+    double = set_value(double, "conv_vtx_in_g4_track_id", track_id + 1, event, 1)
+    message = "conv_vtx_in_g4_track_id equals particle_g4_track_id of the linked primary"
+    assert f"{message} (first at event {event}, row 1)" in new_failures(double), new_failures(double)
+    print("PASS validator: tracker flag checked with unknown material, messages give the row of the table (#293)", flush=True)
+
+
+def check_fingerprint(validate, compare, data, sample):
+    """Incomplete geometry fingerprints in the validator and the comparator (#295)."""
+    fields = ("geometry_fingerprint", "geometry_fingerprint_version", "geometry_fingerprint_v1")
+    def validator(run_info):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return validate.run_checks(dataclasses.replace(data, run_info=run_info)).failures
+    def without(info, *names):
+        return {k: v for k, v in info.items() if k not in names}
+    for field in fields:
+        failures = validator(without(data.run_info, field))
+        assert len(failures) == 1 and field in failures[0], (field, failures)
+    assert validator({**data.run_info, "geometry_fingerprint_version": np.array([1])}) == ["RunInfo.geometry_fingerprint_version is 2"]
+    legacy = without(data.run_info, *fields, "run_key")
+    legacy["geometry_fingerprint"] = data.run_info["geometry_fingerprint_v1"]
+    old = dataclasses.replace(data, run_info=legacy, a=ak.without_field(data.a, "run_key"), keys=[k for k in data.keys if k != "run_key"])
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert not validate.run_checks(old).failures
+    # A file with a run_key is newer than version 2.
+    assert any("geometry_fingerprint_v1" in f for f in validator(without(data.run_info, *fields[1:])))
+
+    current = compare.load(str(sample), "Out_Tree")
+    def output(info):
+        return compare.Output("", current.arrays, {**current.run_level, "RunInfo": info})
+    def comparator(ref, new, ignore=frozenset()):
+        failures = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            compare.compare_run_level(output(ref), output(new), failures, ignore)
+        return failures
+    info = current.run_level["RunInfo"]
+    legacy = {**without(info, *fields), "geometry_fingerprint": info["geometry_fingerprint_v1"]}
+    assert comparator(legacy, info) == comparator(info, legacy) == comparator(legacy, legacy) == []
+    other = {**legacy, "geometry_fingerprint": np.array(["0" * 32], dtype=object)}
+    assert comparator(other, info) == comparator(info, other) == ["RunInfo.geometry_fingerprint"]
+    for field in fields:
+        broken = without(info, field)
+        for good in (info, legacy):
+            assert f"RunInfo.{field} missing in the candidate" in comparator(good, broken), field
+            assert f"RunInfo.{field} missing in the reference" in comparator(broken, good), field
+    broken = without(legacy, "geometry_fingerprint")
+    assert "RunInfo.geometry_fingerprint missing in the candidate" in comparator(info, broken)
+    assert "RunInfo.geometry_fingerprint missing in the reference" in comparator(broken, info)
+    assert comparator(without(info, fields[0]), info, {fields[0]}) == []
+    print("PASS validator and comparator name each missing geometry-fingerprint field, legacy files still match (#295)", flush=True)
 
 
 def check_high_granularity(validate, sample):
@@ -649,6 +768,9 @@ def main():
     check_json(validate)
     check_columns(validate, data, new_failures)
     check_graph(validate, data, new_failures)
+    check_tracks(validate, data, new_failures)
+    check_rows(validate, data, new_failures)
+    check_fingerprint(validate, compare, data, sample)
     check_high_granularity(validate, high_sample)
 
     # --- Comparator ------------------------------------------------------------

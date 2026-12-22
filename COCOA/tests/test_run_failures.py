@@ -31,6 +31,9 @@ import time
 
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 
 def main():
     executable = Path(sys.argv[1]).resolve()
@@ -174,7 +177,7 @@ def main():
     folder = workdir("valid")
     result, _ = run(folder, folder / "out.root")
     assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-1500:]
-    assert uproot.open(folder / "out.root")["Out_Tree"].num_entries == 1
+    assert uproot.open(folder / "out.root", handler=LOCAL)["Out_Tree"].num_entries == 1
     print("PASS valid run: exit 0, Out_Tree written", flush=True)
 
     # A relative output name and a table with CRLF line ends and a blank line.
@@ -183,7 +186,7 @@ def main():
     (folder / "tracking_configuration" / efficiency).write_text("pt_min,reco eff\r\n0,1.0\r\n\r\n700,1.0\r\n")
     result, _ = run(folder, "./out.root")
     assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-1500:]
-    with uproot.open(folder / "out.root") as f:
+    with uproot.open(folder / "out.root", handler=LOCAL) as f:
         assert f["Out_Tree"].num_entries == 1 and f["RunInfo"]["output_path"].array(library="np")[0] == "./out.root"
     print("PASS valid run with relative output name and CRLF table: exit 0", flush=True)
 

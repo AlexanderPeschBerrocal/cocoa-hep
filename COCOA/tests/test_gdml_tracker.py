@@ -56,6 +56,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 PREFIX = "T_"
 N_GEANTINOS = 2000
 
@@ -172,7 +175,7 @@ def main():
     config["Type_of_running"] = "Detector_Geantino"
     config["Save_truth_particle_graph"] = False
     folder, _ = run("placement", config, scan_macro)
-    with uproot.open(folder / "events.root") as f:
+    with uproot.open(folder / "events.root", handler=LOCAL) as f:
         events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi", "geantino_radiation_length_layers"],
                                       library="np")
         materials = f["Materials"].arrays(library="np")
@@ -248,7 +251,7 @@ def main():
     config.update(Save_geometry_gdml=True, Save_geometry_json=True, Type_of_running="Detector_Geantino",
                   Save_truth_particle_graph=False)
     folder, _ = run("reflected_inside", config, scan_macro)
-    with uproot.open(folder / "events.root") as f:
+    with uproot.open(folder / "events.root", handler=LOCAL) as f:
         events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi", "geantino_radiation_length_layers"],
                                       library="np")
         names = set(f["Volumes"]["name"].array(library="np"))
@@ -289,7 +292,7 @@ def main():
         config = copy.deepcopy(base)
         config["Geometry_definition"]["Tracker_gdml"]["file"] = str(path)
         folder, _ = run(name, config, "/generator/select particleGun\n/run/beamOn 1\n")
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["RunInfo"]["geometry_fingerprint"].array(library="np")[0]
     assert fingerprint("fingerprint_a", gdml) == fingerprint("fingerprint_b", other)
     print("PASS fingerprint: independent of the addresses in the GDML names", flush=True)
@@ -309,14 +312,17 @@ def main():
     # gap (...ironGap at offset 3) must not change anything: COCOA recognises
     # its own volumes by identity.
     def out_tree(folder):
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["Out_Tree"].arrays(library="ak")
 
     def same_physics(a, b):
-        """Every Out_Tree field identical, NaN equal to NaN, jagged structure included."""
+        """Every Out_Tree field identical, NaN equal to NaN, jagged structure included.
+        run_key (#124) identifies the run's inputs, so it differs with the configuration."""
         if a.fields != b.fields:
             return False
         for field in a.fields:
+            if field == "run_key":
+                continue
             if ak.to_list(ak.num(a[field], axis=-1)) != ak.to_list(ak.num(b[field], axis=-1)) \
                     if a[field].ndim > 1 else len(a[field]) != len(b[field]):
                 return False
@@ -405,7 +411,7 @@ def main():
         cms_config["Save_geometry_json"] = False
         folder, _ = run("cms", cms_config, "/generator/select particleGun\n/generator/geantino/eta -2.6 2.6\n"
                                            "/generator/geantino/phi -3.14159 3.14159\n/run/beamOn 8000\n")
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi",
                                            "geantino_radiation_length_layers"], library="np")
             materials = f["Materials"].arrays(library="np")

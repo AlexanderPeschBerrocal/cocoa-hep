@@ -36,6 +36,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 MASS = {2212: 938.272088, 111: 134.9768, 22: 0.0, 11: 0.51099895, -11: 0.51099895}
 VERTEX = (0.0, 0.0, 0.0)
 DISPLACEMENT = 1e-4  # pi0 flight (mm), above the graph's 1 nm threshold
@@ -125,7 +128,7 @@ def main():
         subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(output / "events.root")],
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
     print("PASS run: output validated", flush=True)
-    with uproot.open(output / "events.root") as f:
+    with uproot.open(output / "events.root", handler=LOCAL) as f:
         a = f["Out_Tree"].arrays(library="ak")
 
     def lepton_pt(decay, pdg):

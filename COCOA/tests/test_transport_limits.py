@@ -36,6 +36,9 @@ import time
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 ELECTRON_MASS = 0.51099895  # MeV
 PION_MASS = 139.57039  # MeV
 
@@ -105,7 +108,7 @@ def main():
         with (folder / "validation.log").open("w") as log:
             subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(folder / "events.root")],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             info = f["RunInfo"].arrays(library="np")
             particles = f["Out_Tree"].arrays(["particle_pdgid", "particle_track_length"], library="np")
         info = {key: value[0] for key, value in info.items()}

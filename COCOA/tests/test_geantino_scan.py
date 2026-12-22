@@ -40,6 +40,9 @@ import tempfile
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 # Keys in which a scan config may differ from its physics config.
 RUN_SETTINGS = {"Type_of_running", "Macro_file_path", "Output_file_path", "Save_truth_particle_graph",
                 "Save_geometry_json", "Save_geometry_gdml", "Geometry_json_path", "Geometry_gdml_path",
@@ -82,7 +85,7 @@ def trace_closure(root_file, gdml, layers, iron_gap_index):
     """Largest relative difference per event between the scan and a TGeo ray trace."""
     import ROOT
     ROOT.gErrorIgnoreLevel = ROOT.kWarning
-    with uproot.open(root_file) as f:
+    with uproot.open(root_file, handler=LOCAL) as f:
         materials = f["Materials"].arrays(library="np")
         events = f["Out_Tree"].arrays(library="np")
     x0 = dict(zip(materials["name"], materials["x0_mm"]))
@@ -165,7 +168,7 @@ def main():
         stem = scan_name.removesuffix(".json")
         scan = run(stem, scan_config, scan_macro)
         physics = run(stem + "_physics", physics_config, physics_macro)
-        with uproot.open(scan / "events.root") as f, uproot.open(physics / "events.root") as g:
+        with uproot.open(scan / "events.root", handler=LOCAL) as f, uproot.open(physics / "events.root", handler=LOCAL) as g:
             assert f["RunInfo"]["geometry_fingerprint"].array(library="np")[0] == \
                 g["RunInfo"]["geometry_fingerprint"].array(library="np")[0], f"{scan_name}: geometry differs"
             events = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi"], library="np")
@@ -195,7 +198,7 @@ def main():
     def fixed(name, config, eta_range, phi, n):
         folder = run(name, config, f"/generator/select particleGun\n/generator/geantino/eta {eta_range}\n"
                                    f"/generator/geantino/phi {phi} {phi}\n/run/beamOn {n}\n")
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             a = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_init_phi", "geantino_radiation_length_layers",
                                       "geantino_interaction_length_layers"], library="np")
             info = f["RunInfo"].arrays(library="np")

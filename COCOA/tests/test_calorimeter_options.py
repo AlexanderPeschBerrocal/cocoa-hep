@@ -33,6 +33,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 PION_MASS = 139.57039  # MeV
 PRIMARY_COLUMNS = ["particle_x0_tracker", "particle_lambda_tracker", "particle_n_scatters_tracker",
                    "particle_calo_reached", "particle_calo_e",
@@ -91,7 +94,7 @@ def main():
     lengths = {}
     for name, cells in (("geantino_rings", False), ("geantino_cells", True)):
         path = run(name, "config_geantino_scan_minbias_geometry.json", {"Calorimeter_cell_volumes": cells}, scan)
-        with uproot.open(path) as f:
+        with uproot.open(path, handler=LOCAL) as f:
             tree = f["Out_Tree"].arrays(["geantino_init_eta", "geantino_radiation_length_layers",
                                          "geantino_interaction_length_layers"])
             assert f["RunInfo"]["calorimeter_cell_volumes"].array(library="np")[0] == int(cells)
@@ -114,7 +117,7 @@ def main():
                            ("cuts", {"Calorimeter_neutron_ekin_cut_mev": 1, "Calorimeter_time_cut_ns": 500}),
                            ("tracker_only", {"Kill_particles_entering_calorimeter": True})):
         path = run(name, "config_minbias.json", {"Calorimeter_cell_volumes": False, **geometry}, pion)
-        with uproot.open(path) as f:
+        with uproot.open(path, handler=LOCAL) as f:
             info = {key: value[0] for key, value in f["RunInfo"].arrays(library="np").items()}
             event = f["Out_Tree"].arrays(PRIMARY_COLUMNS + ["cell_che", "cell_nue", "cell_e", "topo_e",
                                                             "particle_end_in_tracker", "particle_eta_extrap_calo"])

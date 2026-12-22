@@ -31,9 +31,11 @@
 #include "G4UImanager.hh"
 #include "G4UIcommandStatus.hh"
 #include <cmath>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 #include <algorithm>
 #include "G4UIdirectory.hh"
 #include "G4UIparameter.hh"
@@ -63,29 +65,27 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger
   // Geantino material scan (particleGun): uniform eta and phi ranges (issue #49).
   fGeantinoDir = new G4UIdirectory("/generator/geantino/");
   fGeantinoDir->SetGuidance("Direction ranges of the geantino material scan (particleGun)");
-  auto range_command = [this](const char* path, const char* guidance, const char* low, const char* high,
-                              double low_default, double high_default) {
+  auto range_command = [this](const char* path, const char* guidance, const char* bounds,
+                              const char* default_bounds) {
     auto* command = new G4UIcommand(path, this);
     command->SetGuidance(guidance);
-    for (auto [name, value] : {std::pair<const char*, double>{low, low_default}, {high, high_default}}) {
-      auto* parameter = new G4UIparameter(name, 'd', false);
-      parameter->SetDefaultValue(value);
-      command->SetParameter(parameter);
-    }
-    // Catches anything after the two bounds (a unit such as "deg", a third
-    // number, text), which Geant4 would otherwise drop silently, so that
-    // SetNewValue can reject it (issue #199).
-    auto* rest = new G4UIparameter("unexpected", 's', true);
-    rest->SetDefaultValue("");
-    command->SetParameter(rest);
+    // One string parameter that receives the whole argument list: SetNewValue
+    // parses the two bounds and rejects anything after them (a unit such as
+    // "deg", a third number, text; issue #199). With two numeric parameters
+    // and an optional trailing one, Geant4 replaced a trailing "!" by that
+    // parameter's default, so "0 1 !" was accepted (issue #287). Geant4
+    // strips an inline comment ("# ...") before the command sees it.
+    auto* parameter = new G4UIparameter(bounds, 's', false);
+    parameter->SetGuidance(default_bounds);
+    command->SetParameter(parameter);
     return command;
   };
   fGeantinoEta = range_command("/generator/geantino/eta",
-                               "Pseudorapidity range; each geantino draws eta uniformly in [min, max].",
-                               "eta_min", "eta_max", -3.0, 3.0);
+                               "Pseudorapidity range '<min> <max>'; each geantino draws eta uniformly in [min, max].",
+                               "eta_range", "two numbers, default -3 3, |eta| <= 10");
   fGeantinoPhi = range_command("/generator/geantino/phi",
-                               "Azimuth range in rad; each geantino draws phi uniformly in [min, max].",
-                               "phi_min", "phi_max", 0.0, 2.0 * M_PI);
+                               "Azimuth range '<min> <max>' in rad; each geantino draws phi uniformly in [min, max].",
+                               "phi_range", "two numbers in rad, default 0 6.283185307179586, |phi| <= 2 pi");
 }
 
 PrimaryGeneratorMessenger::~PrimaryGeneratorMessenger()
@@ -106,18 +106,28 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command,
     G4cout << "current generator type: "
             << fPrimaryAction-> GetGeneratorName() << G4endl;
   } else if ( command == fGeantinoEta || command == fGeantinoPhi ) {
-    std::istringstream values(newValues);
+    // Exactly two whitespace-separated tokens, each a complete number. Reading
+    // the doubles straight from the line split one token into two bounds:
+    // "0.1.3" was taken as 0.1 and .3 (issue #287). An inline comment
+    // ("# ...") after the bounds is allowed.
+    std::istringstream line(newValues);
+    std::vector<std::string> tokens;
+    for (std::string token; line >> token && token[0] != '#';)
+      tokens.push_back(token);
+    auto number = [](const std::string& token, double& value) {
+      std::istringstream in(token);
+      in.imbue(std::locale::classic());
+      return static_cast<bool>(in >> value) && in.peek() == std::istringstream::traits_type::eof();
+    };
     double low = 0, high = 0;
-    const bool parsed = static_cast<bool>(values >> low >> high);
-    std::string extra;
-    // A unit, a third value or text after the bounds; an inline comment
-    // ("# ...") is allowed.
-    const bool trailing = parsed && static_cast<bool>(values >> extra) && extra[0] != '#';
+    const bool parsed = tokens.size() == 2 && number(tokens[0], low) && number(tokens[1], high);
     const bool is_eta = command == fGeantinoEta;
-    // |eta| <= 10 and |phi| <= 2 pi: allows [0, 2 pi] and [-pi, pi], keeps the
-    // span finite and the recorded (float) direction precise.
-    const double limit = is_eta ? 10. : 2. * M_PI + 1e-9;
-    if ( !parsed || trailing || !std::isfinite(low) || !std::isfinite(high) || low > high ||
+    // |eta| <= 10 keeps the span finite and the direction well defined.
+    // |phi| <= 2 pi allows [0, 2 pi] and [-pi, pi]; the bound is exact
+    // (issue #287): 6.283185307179586, the double nearest to 2 pi that
+    // M_PI gives, is accepted, anything larger is not.
+    const double limit = is_eta ? 10. : 2. * M_PI;
+    if ( !parsed || !std::isfinite(low) || !std::isfinite(high) || low > high ||
          std::max(std::abs(low), std::abs(high)) > limit ) {
       G4ExceptionDescription message;
       message << command->GetCommandPath() << " needs exactly two numbers min <= max (in rad for phi, no unit)"

@@ -19,7 +19,14 @@ public:
     void build_jets(std::vector<fastjet::PseudoJet> &input_jets, Jet_Builder_data &jet_data, Jet_parameters jet_par);
     void reset();
     fastjet::ClusterSequence *cs;
-    fastjet::JetAlgorithm algorithm(std::string algo);
-    fastjet::RecombinationScheme recombination_scheme(std::string reco);
+    // The jet algorithms and recombination schemes COCOA can build with one
+    // radius (Jet_parameters.algorithm and .recombination_scheme). The
+    // configuration reader rejects any other name before the run (issue #83);
+    // genkt and ee_genkt (need an exponent), ee_kt (no radius) and
+    // external_scheme (needs a recombiner) are not supported.
+    static const std::map<std::string, fastjet::JetAlgorithm> &algorithms();
+    static const std::map<std::string, fastjet::RecombinationScheme> &recombination_schemes();
+    static fastjet::JetAlgorithm algorithm(const std::string &algo);
+    static fastjet::RecombinationScheme recombination_scheme(const std::string &reco);
 };
 #endif // __JET_BUILDER_FUNC_H__

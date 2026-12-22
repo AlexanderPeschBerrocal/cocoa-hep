@@ -266,9 +266,11 @@ after an existing output had been replaced). Its direction is drawn uniformly in
 
 using the run's random engine (reproducible with `--seed`). `phi 0 0` gives
 the old fixed-azimuth scan. An invalid range (min > max, non-numeric, |eta| > 10, |phi| > 2π,
-or anything after the two bounds such as a unit `deg` or a third value; φ is
-always in rad) stops the run with status 1 (issue #199); an inline comment
-(`# ...`) after the bounds is allowed. The calorimeter transport cuts
+a malformed number such as `0.1.3`, or anything after the two bounds such as a unit `deg`, a third value or a `!`;
+φ is always in rad) stops the run with status 1 (issues #199, #287); an inline
+comment (`# ...`) after the bounds is allowed. The φ bound is exact:
+`6.283185307179586`, the double nearest to 2π, is accepted, any larger value is
+not (issue #287: up to 1e-9 rad more was accepted). The calorimeter transport cuts
 (`Calorimeter_time_cut_ns`, `Kill_particles_entering_calorimeter`, the neutron
 cut) do not apply to geantinos, so a scan always crosses the whole detector
 (issue #200). `Out_Tree` then holds only:
@@ -546,6 +548,42 @@ its default`), since the reader cannot tell it from an omitted key (issue
 number, integer, string or a list of these; `ConfigTypes` in
 `src/Config_reader_func.cc`), e.g. `'Fiducial_cuts.pt_min_gev' must be a number,
 got an object` (issue #179: such a value aborted COCOA). Invalid JSON is reported the same way. The tracker geometry variation is validated by its own reader.
+
+Some values are also checked against each other before the geometry is built,
+with the key and what was expected in the message:
+
+- `Jet_parameters.algorithm` must be `kt_algorithm`, `cambridge_algorithm` or
+  `antikt_algorithm`, and `recombination_scheme` one of `E_scheme`,
+  `pt_scheme`, `pt2_scheme`, `Et_scheme`, `Et2_scheme`, `BIpt_scheme`,
+  `BIpt2_scheme`, `WTA_pt_scheme` or `WTA_modp_scheme` (issue #83: a misspelled
+  name gave kt or the E scheme silently). `genkt_algorithm`,
+  `ee_genkt_algorithm` (they need an exponent), `ee_kt_algorithm` (no radius)
+  and `external_scheme` (needs a recombiner) are not supported; they used to
+  fail at the first event. Without the keys, as in the test configurations
+  without `Jet_parameters`, kt and the E scheme are used as before.
+- `SamplingFraction_ECAL` and `SamplingFraction_HCAL` must be in [1e-9, 1].
+  A deposit is kept with this probability and scaled by its inverse, so a
+  fraction of 2 halved the signal and a fraction of 0 or below removed it
+  (issue #126). The lower bound is just above the smallest random number drawn
+  (2^-32 ≈ 2.3e-10), below which no deposit would ever be kept.
+- `Detector_granularity.Number_of_pixels_*` and `Noise_in_*` need one entry per
+  layer of `Width_of_ECAL_layers_in_X0` / `Width_of_HCAL_layers_in_Lambda_int`
+  (at least one layer per system). With `Use_high_granularity`, the
+  `High_Granularity_detector` lists need one list of sublayers per layer, with
+  as many widths as pixel counts (issue #162: lists of different length read
+  past the end of a vector or stopped with a bare `vector::_M_range_check`).
+- `ECAL_material_mixing_in_volume_proportion` / `HCAL_...` need one proportion
+  ≥ 0 per name in `Material_for_ECAL` / `Material_for_HCAL` and a positive
+  sum (issue #162: `[4.6]` for `["Liquid_Argon", "G4_Pb"]` silently dropped
+  the lead, 1.390 instead of 3.451 g/cm³). Only the ratios matter: `[1, 1]`
+  and `[1e300, 1e300]` give the same mixture. A name may be listed only once
+  per mixture. Every name that is not a Geant4 NIST material needs one
+  `[Z, A in g/mole, density in g/cm³]` entry in
+  `Characteristic_of_custom_material_for_*`, in the order of the names; a
+  custom ECAL material used again for the HCAL needs none there. Z must be in
+  [1, 92] (Geant4 has no bremsstrahlung data above, and transport can hang or
+  abort), A positive and the density at least 1e-25 g/cm³, the minimum Geant4
+  supports.
 
 ## Geometry export
 

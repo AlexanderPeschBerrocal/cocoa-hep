@@ -16,7 +16,11 @@ segmentation):
   shifted by 0.001 in eta (the old off-by-one) fails this comparison;
 - invalid /generator/geantino ranges stop the run with status 1, also with a
   unit, a third value or text after the bounds (issue #199: they were dropped
-  silently, "1 1 deg" scanned 1 rad); an inline comment is allowed;
+  silently, "1 1 deg" scanned 1 rad), a trailing "!" or a single bound
+  (issue #287: "1 1 !" was accepted), or |phi| above 2 pi by any amount
+  (issue #287: a tolerance of 1e-9 rad), or one malformed token in place of
+  two numbers ("0.1.3" was read as 0.1 and .3); an inline comment, phi = +-2 pi and
+  values just inside are accepted;
 - 100 rays within 4e-8 of eta = 1.5 (a barrel/endcap transition) are stored
   with 100 distinct directions in double precision; the calorimeter material
   switches once along the stored eta, and replaying the rays next to the
@@ -192,7 +196,17 @@ def main():
     run("bad_phi_large", base, "/generator/select particleGun\n/generator/geantino/phi -7 1\n/run/beamOn 1\n", expected=1)
     run("bad_phi_text", base, "/generator/select particleGun\n/generator/geantino/phi abc 1\n/run/beamOn 1\n", expected=1)
     for name, command in (("bad_phi_unit", "phi 1 1 deg"), ("bad_phi_third_value", "phi 1 1 3"),
-                          ("bad_eta_trailing_text", "eta 0.3 0.3 garbage")):
+                          ("bad_eta_trailing_text", "eta 0.3 0.3 garbage"),
+                          # #287: a trailing "!" was taken as the default of an optional parameter.
+                          ("bad_phi_trailing_bang", "phi 1 1 !"), ("bad_eta_trailing_bang", "eta 0.3 0.3 !"),
+                          ("bad_phi_bang_only", "phi !"), ("bad_eta_one_bound", "eta 0.3"),
+                          # #287: |phi| <= 2 pi is exact; 6.283185308 passed the old 1e-9 tolerance.
+                          ("bad_phi_above_2pi", "phi 6.283185308 6.283185308"),
+                          ("bad_phi_below_minus_2pi", "phi -6.283185308 -6.283185308"),
+                          ("bad_phi_just_above_2pi", "phi 0 6.2831853071795872"),
+                          # One malformed token must not supply both bounds ("0.1.3" was 0.1 and .3).
+                          *((f"bad_{axis}_token_{k}", f"{axis} {token}") for axis in ("eta", "phi")
+                            for k, token in enumerate(("0+1", "0.1.3", "-1-0.1", "0.1 0.3x")))):
         run(name, base, f"/generator/select particleGun\n/generator/geantino/{command}\n/run/beamOn 1\n", expected=1)
 
     def fixed(name, config, eta_range, phi, n):
@@ -208,6 +222,13 @@ def main():
     a, _ = fixed("comment_after_bounds", base, "0.3 0.3 # fixed direction", 0.7, 1)
     assert a["geantino_init_eta"][0] == 0.3 and a["geantino_init_phi"][0] == 0.7
     print("PASS inline comment after the bounds accepted", flush=True)
+
+    # #287: the phi bound is exactly 2 pi, both signs; values just inside pass.
+    for name, phi in (("phi_plus_2pi", 2 * math.pi), ("phi_minus_2pi", -2 * math.pi),
+                      ("phi_just_inside", 6.2831853071795)):
+        a, _ = fixed(name, base, "0.3 0.3", repr(phi), 1)
+        assert a["geantino_init_phi"][0] == phi, (name, a["geantino_init_phi"][0])
+    print("PASS phi = +-2 pi and just inside accepted, stored exactly", flush=True)
 
     # #198: directions in double precision across a transition.
     a, _ = fixed("narrow_eta", base, "1.49999996 1.50000004", 0.7, 100)

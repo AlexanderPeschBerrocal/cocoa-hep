@@ -1,5 +1,6 @@
 #include "G4NistManager.hh"
 #include "Config_reader_func.hh"
+#include "Jet_Builder_func.hh"
 
 #include "TMD5.h"
 
@@ -12,6 +13,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <map>
 #include <set>
 #include <vector>
@@ -563,8 +565,27 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.particle_flow.factor_sigma_E_div_p_template = configs["Particle_flow"].get( "factor_sigma_E_div_p_template", 1.25 ).asFloat();
     config_var.particle_flow.Moliere_radius = configs["Particle_flow"].get( "Moliere_radius", 0.035 ).asFloat();
     
-    config_var.jet_parameter.algorithm = configs["Jet_parameters"]["algorithm"].asString();
-    config_var.jet_parameter.recombination_scheme = configs["Jet_parameters"]["recombination_scheme"].asString();
+    {
+        // Jet definition (issue #83): an unknown name used to fall back to
+        // kt_algorithm / E_scheme silently, and the generalised, e+e- and
+        // external modes failed at the first event. Without the key the
+        // previous defaults apply (configurations without Jet_parameters).
+        auto jet_name = [&]( const char *key, const char *fallback, const auto &names ) {
+            const Json::Value &value = configs["Jet_parameters"][key];
+            const std::string name = value.isNull() ? fallback : value.asString();
+            if ( names.count( name ) == 0 ) {
+                std::string allowed;
+                for ( const auto &entry : names )
+                    allowed += ( allowed.empty() ? "" : ", " ) + entry.first;
+                ConfigFatal( path, std::string( "Jet_parameters." ) + key + " '" + name +
+                                       "' is not supported; allowed: " + allowed );
+            }
+            return name;
+        };
+        config_var.jet_parameter.algorithm = jet_name( "algorithm", "kt_algorithm", Jet_Builder_func::algorithms() );
+        config_var.jet_parameter.recombination_scheme =
+            jet_name( "recombination_scheme", "E_scheme", Jet_Builder_func::recombination_schemes() );
+    }
     config_var.jet_parameter.ptmin = configs["Jet_parameters"]["ptmin"].asDouble();
     config_var.jet_parameter.radius = configs["Jet_parameters"]["radius"].asDouble();
 
@@ -590,7 +611,10 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     // ==============================================================
     // *Materials
     // ==============================================================
+    Check_calorimeter_lists(path, config_var.Use_high_granularity);
+    Check_calorimeter_material(path, "ECAL");
     config_var.Material_ECAL = Material_build("ECAL");
+    Check_calorimeter_material(path, "HCAL");
     config_var.Material_HCAL = Material_build("HCAL");
 
     //* Fill low resolution
@@ -601,6 +625,14 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     characters = configs["Geometry_definition"]["Detector_granularity"]["Width_of_ECAL_layers_in_X0"];
     Fill_1D_vector(characters, config_var.low_resolution.resolution_width_of_ECAL_layers_in_X0); //Low_resolution_width_of_ECAL_layers_in_X0
     characters = configs["Geometry_definition"]["Detector_granularity"]["Width_of_HCAL_layers_in_Lambda_int"];
+    for ( const char *key : { "SamplingFraction_ECAL", "SamplingFraction_HCAL" } ) {
+        // Each deposit is kept with this probability and scaled by its inverse:
+        // above 1 the signal was scaled down, at or below 0 it vanished
+        // (issue #126). 0 is rejected as well; it would record no signal.
+        const double fraction = configs["Geometry_definition"].get( key, 0.02 ).asDouble();
+        if ( !( fraction > 0 && fraction <= 1 ) )
+            ConfigFatal( path, std::string( "Geometry_definition." ) + key + " must be a number in (0, 1]" );
+    }
     config_var.samplingFraction_ECAL = configs["Geometry_definition"].get("SamplingFraction_ECAL", 0.02 ).asFloat();
     config_var.samplingFraction_HCAL = configs["Geometry_definition"].get("SamplingFraction_HCAL", 0.02 ).asFloat();
     Fill_1D_vector(characters, config_var.low_resolution.resolution_width_of_HCAL_layers_in_Lambda_int); //Low_resolution_width_of_HCAL_layers_in_Lambda_int
@@ -762,6 +794,107 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     if ( n_tests > 1 )
 	G4cerr << "Warning: chose more than one test to perform, but tests are meant to be mutually exclusive." << G4endl;
     
+}
+
+// Per-layer lists of the calorimeter and its material definitions
+// (Check_calorimeter_material; issue #162):
+// lists of different length made the layer loops read past the end of a
+// vector or throw std::out_of_range, and a short mixing-proportion list
+// silently dropped a material.
+void Config_reader_func::Check_calorimeter_lists(const std::string &path, bool high_granularity)
+{
+    const Json::Value &geometry = configs["Geometry_definition"];
+    auto size_error = [&]( const std::string &key, size_t expected, size_t actual, const std::string &reference ) {
+        ConfigFatal( path, key + " has " + std::to_string( actual ) + " entries, expected " +
+                               std::to_string( expected ) + " (" + reference + ")" );
+    };
+    struct System {
+        const char *name, *pixels, *widths;
+    };
+    for ( const System &system : { System{ "ECAL", "Number_of_pixels_ECAL", "Width_of_ECAL_layers_in_X0" },
+                                   System{ "HCAL", "Number_of_pixels_HCAL", "Width_of_HCAL_layers_in_Lambda_int" } } ) {
+        // Low granularity: one entry per layer in each list.
+        const std::string granularity = "Geometry_definition.Detector_granularity.";
+        const std::string widths_key = granularity + system.widths;
+        const Json::Value &widths = geometry["Detector_granularity"][system.widths];
+        const size_t n_layers = widths.size();
+        if ( n_layers == 0 )
+            ConfigFatal( path, widths_key + " must list at least one " + system.name + " layer" );
+        const std::string reference = "one per layer of " + widths_key;
+        const size_t n_pixels = geometry["Detector_granularity"][system.pixels].size();
+        if ( n_pixels != n_layers )
+            size_error( granularity + system.pixels, n_layers, n_pixels, reference );
+        const std::string noise_key = std::string( "Noise_in_" ) + system.name;
+        const size_t n_noise = geometry[noise_key].size();
+        if ( n_noise != n_layers )
+            size_error( "Geometry_definition." + noise_key, n_layers, n_noise, reference );
+
+        // High granularity: one list of sublayers per layer, pixels and widths
+        // of the same shape.
+        if ( !high_granularity )
+            continue;
+        const std::string high = "Geometry_definition.High_Granularity_detector.";
+        const Json::Value &high_pixels = geometry["High_Granularity_detector"][system.pixels];
+        const Json::Value &high_widths = geometry["High_Granularity_detector"][system.widths];
+        if ( high_pixels.size() != n_layers )
+            size_error( high + system.pixels, n_layers, high_pixels.size(), reference );
+        if ( high_widths.size() != n_layers )
+            size_error( high + system.widths, n_layers, high_widths.size(), reference );
+        for ( Json::ArrayIndex layer = 0; layer < n_layers; ++layer ) {
+            const std::string index = "[" + std::to_string( layer ) + "]";
+            if ( high_pixels[layer].size() == 0 )
+                ConfigFatal( path, high + system.pixels + index + " must list at least one sublayer" );
+            if ( high_widths[layer].size() != high_pixels[layer].size() )
+                size_error( high + system.widths + index, high_pixels[layer].size(), high_widths[layer].size(),
+                            "one per sublayer of " + high + system.pixels + index );
+        }
+    }
+}
+
+// Run just before Material_build(name), so that a custom material built for
+// the ECAL counts as known for the HCAL, as in Material_build.
+void Config_reader_func::Check_calorimeter_material(const std::string &path, const std::string &name)
+{
+    const Json::Value &geometry = configs["Geometry_definition"];
+    auto size_error = [&]( const std::string &key, size_t expected, size_t actual, const std::string &reference ) {
+        ConfigFatal( path, key + " has " + std::to_string( actual ) + " entries, expected " +
+                               std::to_string( expected ) + " (" + reference + ")" );
+    };
+    const std::string materials_key = "Geometry_definition.Material_for_" + name;
+    const std::string mixing_key = "Geometry_definition." + name + "_material_mixing_in_volume_proportion";
+    const std::string custom_key = "Geometry_definition.Characteristic_of_custom_material_for_" + name;
+    const Json::Value &materials = geometry["Material_for_" + name];
+    const Json::Value &mixing = geometry[name + "_material_mixing_in_volume_proportion"];
+    const Json::Value &custom = geometry["Characteristic_of_custom_material_for_" + name];
+    if ( materials.size() == 0 )
+        ConfigFatal( path, materials_key + " must list at least one material" );
+    if ( mixing.size() != materials.size() )
+        size_error( mixing_key, materials.size(), mixing.size(), "one per material of " + materials_key );
+    double total = 0;
+    for ( const Json::Value &proportion : mixing ) {
+        if ( !std::isfinite( proportion.asDouble() ) || proportion.asDouble() < 0 )
+            ConfigFatal( path, mixing_key + " must hold numbers >= 0" );
+        total += proportion.asDouble();
+    }
+    if ( !( total > 0 ) )
+        ConfigFatal( path, mixing_key + " must have a positive sum" );
+    // Names that are not Geant4 NIST materials are built from
+    // Characteristic_of_custom_material_for_*, one [Z, A in g/mole,
+    // density in g/cm3] per such name, in order.
+    size_t n_custom = 0;
+    for ( const Json::Value &material : materials )
+        if ( !G4NistManager::Instance()->FindOrBuildMaterial( material.asString() ) )
+            ++n_custom;
+    if ( custom.size() != n_custom )
+        size_error( custom_key, n_custom, custom.size(),
+                    "one [Z, A, density] per material of " + materials_key + " that is not a Geant4 NIST material" );
+    for ( Json::ArrayIndex i = 0; i < custom.size(); ++i ) {
+        const Json::Value &entry = custom[i];
+        if ( entry.size() != 3 || !( entry[0].asDouble() >= 1 ) || !( entry[1].asDouble() > 0 ) ||
+             !( entry[2].asDouble() > 0 ) || !std::isfinite( entry[1].asDouble() ) || !std::isfinite( entry[2].asDouble() ) )
+            ConfigFatal( path, custom_key + "[" + std::to_string( i ) +
+                                   "] must be [Z >= 1, A > 0 (g/mole), density > 0 (g/cm3)]" );
+    }
 }
 
 G4Material *Config_reader_func::Material_build(std::string name)

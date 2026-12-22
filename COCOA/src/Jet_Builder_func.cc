@@ -16,45 +16,35 @@ void Jet_Builder_func::reset()
 {
 	delete cs;
 }
-fastjet::JetAlgorithm Jet_Builder_func::algorithm(std::string algo)
+const std::map<std::string, fastjet::JetAlgorithm> &Jet_Builder_func::algorithms()
 {
-	fastjet::JetAlgorithm Algorithm = fastjet::kt_algorithm;
-	if (algo == "kt_algorithm")
-		Algorithm = fastjet::kt_algorithm;
-	else if (algo == "cambridge_algorithm")
-		Algorithm = fastjet::cambridge_algorithm;
-	else if (algo == "antikt_algorithm")
-		Algorithm = fastjet::antikt_algorithm;
-	else if (algo == "genkt_algorithm")
-		Algorithm = fastjet::genkt_algorithm;
-	else if (algo == "ee_kt_algorithm")
-		Algorithm = fastjet::ee_kt_algorithm;
-	else if (algo == "ee_genkt_algorithm")
-		Algorithm = fastjet::ee_genkt_algorithm;
-	return Algorithm;
+	static const std::map<std::string, fastjet::JetAlgorithm> names = {
+		{"kt_algorithm", fastjet::kt_algorithm},
+		{"cambridge_algorithm", fastjet::cambridge_algorithm},
+		{"antikt_algorithm", fastjet::antikt_algorithm}};
+	return names;
 }
-fastjet::RecombinationScheme Jet_Builder_func::recombination_scheme(std::string reco)
+const std::map<std::string, fastjet::RecombinationScheme> &Jet_Builder_func::recombination_schemes()
 {
-	fastjet::RecombinationScheme Scheme =  fastjet::E_scheme;
-	if (reco == "E_scheme")
-		Scheme = fastjet::E_scheme;
-	else if (reco == "pt_scheme")
-		Scheme = fastjet::pt_scheme;
-	else if (reco == "pt2_scheme")
-		Scheme = fastjet::pt2_scheme;
-	else if (reco == "Et_scheme")
-		Scheme = fastjet::Et_scheme;
-	else if (reco == "Et2_scheme")
-		Scheme = fastjet::Et2_scheme;
-	else if (reco == "BIpt_scheme")
-		Scheme = fastjet::BIpt_scheme;
-	else if (reco == "BIpt2_scheme")
-		Scheme = fastjet::BIpt2_scheme;
-	else if (reco == "WTA_pt_scheme")
-		Scheme = fastjet::WTA_pt_scheme;
-	else if (reco == "WTA_modp_scheme")
-		Scheme = fastjet::WTA_modp_scheme;
-	else if (reco == "external_scheme")
-		Scheme = fastjet::external_scheme;
-	return Scheme;
+	static const std::map<std::string, fastjet::RecombinationScheme> names = {
+		{"E_scheme", fastjet::E_scheme},
+		{"pt_scheme", fastjet::pt_scheme},
+		{"pt2_scheme", fastjet::pt2_scheme},
+		{"Et_scheme", fastjet::Et_scheme},
+		{"Et2_scheme", fastjet::Et2_scheme},
+		{"BIpt_scheme", fastjet::BIpt_scheme},
+		{"BIpt2_scheme", fastjet::BIpt2_scheme},
+		{"WTA_pt_scheme", fastjet::WTA_pt_scheme},
+		{"WTA_modp_scheme", fastjet::WTA_modp_scheme}};
+	return names;
+}
+// The names are validated when the configuration is read; .at() only guards
+// against a caller that bypasses the reader.
+fastjet::JetAlgorithm Jet_Builder_func::algorithm(const std::string &algo)
+{
+	return algorithms().at(algo);
+}
+fastjet::RecombinationScheme Jet_Builder_func::recombination_scheme(const std::string &reco)
+{
+	return recombination_schemes().at(reco);
 }

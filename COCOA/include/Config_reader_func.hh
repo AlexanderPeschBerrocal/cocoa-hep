@@ -26,6 +26,8 @@ class Config_reader_func
         void Fill_2D_vector(const Json::Value& Json_list, std::vector< std::vector<long double> >& vec);
         void Fill_2D_vector(const Json::Value& Json_list, std::vector< std::vector<int> >& vec);
         G4Material *Material_build(std::string name);
+        void Check_calorimeter_lists(const std::string &path, bool high_granularity);
+        void Check_calorimeter_material(const std::string &path, const std::string &name);
 
 };
 

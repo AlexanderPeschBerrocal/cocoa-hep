@@ -12,6 +12,19 @@ Checks:
   fraction for an integer) stops the run the same way, naming the file, the
   key and the expected type (issue #179: JsonCpp aborted with SIGABRT);
 - every shipped config/*.json passes the key and type checks;
+- a jet algorithm or recombination scheme COCOA cannot build (a misspelling,
+  genkt, ee_kt, ee_genkt, external_scheme) is rejected with the allowed names
+  (issue #83: a misspelling fell back to kt / E_scheme, the others failed at
+  the first event); kt, Cambridge/Aachen, anti-kt and the pt scheme give their
+  documented jets for a three-photon event;
+- SamplingFraction_ECAL/HCAL outside (0, 1] is rejected, 1 and 0.001 are
+  accepted (issue #126: 2 halved the signal, <= 0 removed it);
+- per-layer pixel, width and noise lists of different length, empty or
+  mismatched high-granularity lists, mixing proportions that do not match the
+  materials or sum to 0, and missing or incomplete custom-material properties
+  are rejected with the key and the expected count (issue #162: out-of-range
+  reads, a bare vector::_M_range_check message, a silently changed material);
+  the shipped mixture keeps 3.451 g/cm3 and X0 = 23.53 mm;
 - RunInfo.macro_applied records the commands as applied, including the
   --seed, --input and --nEvents overrides, while macro_text stays verbatim;
 - a macro piped through /dev/stdin is recorded in macro_text byte for byte,
@@ -21,6 +34,7 @@ Checks:
 
 import copy
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -91,6 +105,91 @@ def main():
                                      rename(["Truth_record"], "Record_secondary_conversions", "Record_secondary_conversion")(config)),
                      ["2 invalid key(s)", "'Typ_of_running'", "'Truth_record.Record_secondary_conversion'"]),
     }
+
+    # --- Values checked before the geometry is built (#83, #126, #162) ----------
+    def setting(*keys_and_value):
+        *keys, value = keys_and_value
+        def change(config):
+            target = config
+            for key in keys[:-1]:
+                target = target.setdefault(key, {})
+            target[keys[-1]] = value
+        return change
+
+    schemes = "BIpt2_scheme, BIpt_scheme, E_scheme, Et2_scheme, Et_scheme, WTA_modp_scheme, WTA_pt_scheme, " \
+              "pt2_scheme, pt_scheme"
+    for name, value in (("misspelled", "antikt_algorithmm"), ("genkt", "genkt_algorithm"),
+                        ("ee_kt", "ee_kt_algorithm"), ("ee_genkt", "ee_genkt_algorithm")):
+        cases[f"jet_algorithm_{name}"] = (setting("Jet_parameters", "algorithm", value), [
+            f"Jet_parameters.algorithm '{value}' is not supported; allowed: antikt_algorithm, cambridge_algorithm, "
+            "kt_algorithm"])
+    for name, value in (("misspelled", "pt_schemme"), ("external", "external_scheme")):
+        cases[f"jet_recombination_{name}"] = (setting("Jet_parameters", "recombination_scheme", value), [
+            f"Jet_parameters.recombination_scheme '{value}' is not supported; allowed: {schemes}"])
+    for system in ("ECAL", "HCAL"):
+        for value in (0, -0.25, 1.0001, 2):
+            cases[f"sampling_fraction_{system}_{value}"] = (
+                setting("Geometry_definition", f"SamplingFraction_{system}", value),
+                [f"Geometry_definition.SamplingFraction_{system} must be a number in (0, 1]"])
+
+    granularity = "Geometry_definition.Detector_granularity."
+    widths = {"ECAL": "Width_of_ECAL_layers_in_X0", "HCAL": "Width_of_HCAL_layers_in_Lambda_int"}
+    for system in ("ECAL", "HCAL"):
+        reference = f"(one per layer of {granularity}{widths[system]})"
+        for label, entries in (("empty", []), ("short", [8, 8]), ("surplus", [8, 8, 8, 8])):
+            cases[f"pixels_{system}_{label}"] = (
+                setting("Geometry_definition", "Detector_granularity", f"Number_of_pixels_{system}", entries),
+                [f"{granularity}Number_of_pixels_{system} has {len(entries)} entries, expected 3 {reference}"])
+            noise = [13.0] * len(entries)
+            cases[f"noise_{system}_{label}"] = (
+                setting("Geometry_definition", f"Noise_in_{system}", noise),
+                [f"Geometry_definition.Noise_in_{system} has {len(noise)} entries, expected 3 {reference}"])
+        # The widths define the layers; the other lists are then compared with them.
+        cases[f"widths_{system}_short"] = (
+            setting("Geometry_definition", "Detector_granularity", widths[system], [4, 16]),
+            [f"{granularity}Number_of_pixels_{system} has 3 entries, expected 2 "
+             f"(one per layer of {granularity}{widths[system]})"])
+        cases[f"widths_{system}_empty"] = (
+            setting("Geometry_definition", "Detector_granularity", widths[system], []),
+            [f"{granularity}{widths[system]} must list at least one {system} layer"])
+    high = "Geometry_definition.High_Granularity_detector."
+    cases["high_granularity_missing"] = (
+        setting("Use_high_granularity", True),
+        [f"{high}Number_of_pixels_ECAL has 0 entries, expected 3 (one per layer of {granularity}"
+         "Width_of_ECAL_layers_in_X0)"])
+    def high_granularity(widths_hcal):
+        def change(config):
+            config["Use_high_granularity"] = True
+            config["Geometry_definition"]["High_Granularity_detector"] = {
+                "Number_of_pixels_ECAL": [[16], [16, 16], [16]], "Width_of_ECAL_layers_in_X0": [[4], [8, 8], [2]],
+                "Number_of_pixels_HCAL": [[8], [8], [8]], "Width_of_HCAL_layers_in_Lambda_int": widths_hcal}
+        return change
+    cases["high_granularity_sublayers"] = (
+        high_granularity([[1.5], [4.1, 0.1], [1.8]]),
+        [f"{high}Width_of_HCAL_layers_in_Lambda_int[1] has 2 entries, expected 1 "
+         f"(one per sublayer of {high}Number_of_pixels_HCAL[1])"])
+
+    mixing = "Geometry_definition.ECAL_material_mixing_in_volume_proportion"
+    materials = "(one per material of Geometry_definition.Material_for_ECAL)"
+    for label, proportions in (("short", [4.6]), ("long", [4.6, 1.2, 1.0])):
+        cases[f"mixing_{label}"] = (setting("Geometry_definition", "ECAL_material_mixing_in_volume_proportion", proportions),
+                                    [f"{mixing} has {len(proportions)} entries, expected 2 {materials}"])
+    cases["mixing_zero_total"] = (setting("Geometry_definition", "HCAL_material_mixing_in_volume_proportion", [0, 0]),
+                                  ["Geometry_definition.HCAL_material_mixing_in_volume_proportion must have a positive sum"])
+    cases["mixing_negative"] = (setting("Geometry_definition", "ECAL_material_mixing_in_volume_proportion", [4.6, -1.2]),
+                                [f"{mixing} must hold numbers >= 0"])
+    cases["materials_empty"] = (setting("Geometry_definition", "Material_for_HCAL", []),
+                                ["Geometry_definition.Material_for_HCAL must list at least one material"])
+    custom = "Geometry_definition.Characteristic_of_custom_material_for_ECAL"
+    cases["custom_missing"] = (setting("Geometry_definition", "Characteristic_of_custom_material_for_ECAL", []),
+                               [f"{custom} has 0 entries, expected 1 (one [Z, A, density] per material of "
+                                "Geometry_definition.Material_for_ECAL that is not a Geant4 NIST material)"])
+    cases["custom_incomplete"] = (setting("Geometry_definition", "Characteristic_of_custom_material_for_ECAL", [[18, 39.95]]),
+                                  [f"{custom}[0] must be [Z >= 1, A > 0 (g/mole), density > 0 (g/cm3)]"])
+    cases["custom_zero_density"] = (setting("Geometry_definition", "Characteristic_of_custom_material_for_ECAL",
+                                            [[18, 39.95, 0]]),
+                                    [f"{custom}[0] must be [Z >= 1, A > 0 (g/mole), density > 0 (g/cm3)]"])
+
     for name, (change, expected) in cases.items():
         config_path = mutated(name, change)
         result = run(config_path, "/dev/null", timeout=60)
@@ -154,6 +253,72 @@ def main():
                        f"/generator/hepmcAscii/open {hepmc}", "/run/beamOn 1"], applied
     assert "/does/not/exist.hmc" in verbatim and "/run/beamOn 50" in verbatim
     print("PASS macro_applied: overrides recorded, macro_text verbatim", flush=True)
+
+    # #162 valid control: two materials, two proportions give the documented ECAL mixture.
+    materials = uproot.open(output / "unused.root", handler=LOCAL)["Materials"].arrays(library="np")
+    row = list(materials["name"]).index("Material_ECAL")
+    density, x0 = materials["density_g_cm3"][row], materials["x0_mm"][row]
+    assert abs(density - 3.451) < 5e-4 and abs(x0 - 23.53) < 5e-3, (density, x0)
+    print(f"PASS mixing [4.6, 1.2]: Material_ECAL {density:.3f} g/cm3, X0 {x0:.2f} mm", flush=True)
+
+    # --- Valid controls at the limits (#83, #126, #162) --------------------------
+    def accepted(name, change):
+        config_path = mutated(name, change)
+        process = subprocess.Popen([str(executable), "-c", str(config_path), "-m", "/dev/null",
+                                    "-o", str(output / "unused_accept.root")],
+                                   cwd=output, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        seen = []
+        for line in process.stdout:
+            seen.append(line)
+            if CONFIG_READ_MARKER in line:
+                break
+        process.kill()
+        process.wait()
+        assert CONFIG_READ_MARKER in "".join(seen), f"{name} rejected:\n{''.join(seen)[-800:]}"
+        print(f"PASS {name}: accepted", flush=True)
+
+    for value in (1, 0.001):
+        accepted(f"sampling_fraction_{value}", lambda config, value=value: config["Geometry_definition"].update(
+            SamplingFraction_ECAL=value, SamplingFraction_HCAL=value))
+    accepted("high_granularity_valid", high_granularity([[1.5], [4.1], [1.8]]))
+    accepted("custom_material_also_in_hcal", lambda config: config["Geometry_definition"].update(
+        Material_for_HCAL=["Liquid_Argon", "G4_Fe"]))
+
+    # Valid jet definitions keep their meaning (#83): three photons at eta 0.2
+    # with pT 100, 1.5 and 1.5 GeV at phi 0, 0.35 and 0.55. With R = 0.4,
+    # anti-kt merges the hard photon with the one at 0.35, kt and
+    # Cambridge/Aachen the two soft ones; the pt scheme adds the pT (an unknown
+    # name used to give kt / E).
+    three_photons = output / "three_photons.hmc"
+    lines = ["HepMC::Version 2.06.11", "HepMC::IO_GenEvent-START_EVENT_LISTING",
+             "E 0 -1 -1 -1 -1 0 0 1 0 0 0 0", "U MEV MM", "V -1 0 0 0 0 0 0 3 0"]
+    for k, (pt, phi) in enumerate(((100000, 0), (1500, 0.35), (1500, 0.55))):
+        pz = pt * math.sinh(0.2)
+        lines.append(f"P {10001 + k} 22 {pt * math.cos(phi):.16g} {pt * math.sin(phi):.16g} {pz:.16g} "
+                     f"{math.hypot(pt, pz):.16g} 0 1 0 0 0 0")
+    three_photons.write_text("\n".join(lines + ["HepMC::IO_GenEvent-END_EVENT_LISTING", ""]))
+    jet_macro = output / "three_photons.mac"
+    jet_macro.write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {three_photons}\n/run/beamOn 1\n")
+    expected_jets = {("antikt_algorithm", "E_scheme"): (101410.367, 4264.761),
+                     ("kt_algorithm", "E_scheme"): (100000.0, 0.0),
+                     ("cambridge_algorithm", "E_scheme"): (100000.0, 0.0),
+                     ("antikt_algorithm", "pt_scheme"): (101500.0, 0.0)}
+    for (algorithm, scheme), (pt, mass) in expected_jets.items():
+        config = json.loads(small.read_text())
+        config["Jet_parameters"].update(algorithm=algorithm, recombination_scheme=scheme, radius=0.4, ptmin=0)
+        config_path = output / f"jets_{algorithm}_{scheme}.json"
+        config_path.write_text(json.dumps(config))
+        root = output / f"jets_{algorithm}_{scheme}.root"
+        result = subprocess.run([str(executable), "-c", str(config_path), "-m", str(jet_macro), "-s", "7",
+                                 "-o", str(root)], cwd=output, capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout[-800:] + result.stderr[-800:]
+        with uproot.open(root, handler=LOCAL) as f:
+            jets = f["Out_Tree"].arrays(["true_jet_pt", "true_jet_m"], library="np")
+        leading = int(jets["true_jet_pt"][0].argmax())
+        got = (float(jets["true_jet_pt"][0][leading]), float(jets["true_jet_m"][0][leading]))
+        assert abs(got[0] - pt) < 0.05 and abs(got[1] - mass) < 0.05, ((algorithm, scheme), got)
+        print(f"PASS jets {algorithm} + {scheme}: leading true jet pT {got[0]:.3f} MeV, mass {got[1]:.3f} MeV",
+              flush=True)
 
     # A piped macro (#180): macro_text is the bytes read, not a re-read of the path.
     piped = (f"# piped macro\n\n/generator/select hepmcAscii\r\n/generator/hepmcAscii/open {hepmc}\n"

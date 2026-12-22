@@ -28,6 +28,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 N_MUONS = 20
 ENERGY_MEV = 20000.0
 MUON_MASS_MEV = 105.6583755
@@ -68,7 +71,7 @@ def main():
         result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=1800)
     assert result.returncode == 0, f"exit {result.returncode}; see {folder}"
 
-    with uproot.open(folder / "events.root") as f:
+    with uproot.open(folder / "events.root", handler=LOCAL) as f:
         t = f["Out_Tree"].arrays(["particle_pdgid", "particle_dep_energy", "cell_che", "cell_nue"], library="ak")
     assert ak.all(t["particle_pdgid"][:, 0] == 13), "first particle is not the muon"
     deposits = ak.to_numpy(t["particle_dep_energy"][:, 0])

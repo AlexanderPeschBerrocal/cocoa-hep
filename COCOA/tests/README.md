@@ -2,7 +2,10 @@
 
 ## Geometry, output and viewer regressions
 
-With the same dependencies as the executable (plus uproot, awkward and numpy):
+With the same dependencies as the executable (plus uproot, awkward and numpy).
+The suites read ROOT files with uproot's `MultithreadedFileSource`, as
+`util/validate_output.py` does: the default source can stall in LCG_109
+(issue #259).
 
 ```bash
 python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
@@ -158,7 +161,10 @@ tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values
 (including an explicit `null`, issue #204, a thickness below 1 µm, issue #205,
 and a `null` inside an array), and a 6 mm backing that pushes the detailed
 services into the cable bundle, must stop the run with status 1. Each backing
-key alone must change only itself, 1 µm must build, and `RunInfo` must record a
+key alone must change only itself; with the other key removed from the
+configuration it must take its own default, 350 µm or G4_Fe (issue #281:
+`config_minbias.json` sets both keys, so the defaults were untested). 1 µm must
+build, and `RunInfo` must record a
 variation's material override and density scale. Without an inner detector and
 with an imported GDML tracker `RunInfo` must record no backing, also when an
 imported volume is named `Inner_trkPix_LV_iron` (issue #202).
@@ -207,10 +213,13 @@ must also reject the first `hadd` as its only input and a file with fewer
 on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
-photons each. Clustered cells without any deposit hold only noise; they must
-average 0σ with about half negative, and every cluster must have a positive
-seed (issue #28: before, only cells with E/σ > 0 passed the neighbour and
-perimeter thresholds, +0.8σ on average and none negative).
+photons each. Cells without any deposit in clusters around a shower hold only
+noise; they must average 0σ with about half negative, and every cluster must
+have a positive seed (issue #28: before, only cells with E/σ > 0 passed the
+neighbour and perimeter thresholds, +0.8σ on average and none negative).
+Clusters of pure noise are reported but not used, because they survive only
+with a positive net energy; a synthetic event checks that one does not change
+the statistic (issue #279: they were included, about +0.37σ per cell).
 
 The geometry-fingerprint suite (about 1 minute) imports a GDML tracker with
 a box minus a box (G4SubtractionSolid) and a tetrahedral G4TessellatedSolid.
@@ -256,7 +265,8 @@ unknown, ambiguous or world volume, an invalid prefix, a volume sticking out of
 the tracker volume, and the keys of COCOA's tracker or a geometry variation
 must stop the run with status 1. Imported names that look like COCOA's calorimeter cells or iron gap
 (prefix `E` on a volume `CAL1_1_shell`, prefix `ABCironGap_`) must give
-identical events and an identical geantino scan (issue #161). If
+identical events and an identical geantino scan (issue #161); `run_key`, which
+identifies the run's inputs, is left out of the event comparison. If
 `geometry_examples/cmssw_CMSSW_16_1_4/cms_2018_tracker.gdml` exists
 ([docs/gdml_tracker.md](../docs/gdml_tracker.md)), the CMS scan config must
 reproduce the CMS tracker X/X0 at six |η| values within 5 % and agree with

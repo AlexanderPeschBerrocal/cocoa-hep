@@ -28,6 +28,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 K0L_MASS = 497.611  # MeV
 
 
@@ -83,7 +86,7 @@ def main():
             subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(folder / "events.root")],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
         print(f"PASS {name}: output validated", flush=True)
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["Out_Tree"].arrays(["particle_pdgid", "particle_pt", "gen_n_final", "gen_e_final",
                                          "gen_n_dropped", "gen_e_dropped"], library="ak")
 

@@ -27,6 +27,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 N_EVENTS = 3
 
 
@@ -67,7 +70,7 @@ def main():
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=900)
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["Out_Tree"].arrays(library="ak"), int(f["RunInfo"]["root_random_seed"].array(library="np")[0])
 
     events_a, seed_a = run("seed_101", 101)

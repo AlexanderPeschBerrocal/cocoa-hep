@@ -29,6 +29,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 
 def write_hepmc(path, pdg, energy, windows, n_events, n_per_event, seed):
     """HepMC2 events with n_per_event particles from the origin, directions uniform in (phi, eta) windows."""
@@ -88,7 +91,7 @@ def main():
             subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(folder / "events.root")],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
         print(f"PASS {name}: output validated", flush=True)
-        return uproot.open(folder / "events.root")
+        return uproot.open(folder / "events.root", handler=LOCAL)
 
     # --- Conversion legs at the edge of the calorimeter acceptance -------------
     photons = output / "photons.hmc"

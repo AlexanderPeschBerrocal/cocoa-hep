@@ -41,6 +41,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 
 def write_hepmc(path, events):
     """events: lists of (pdg, pT MeV, mass MeV, eta, phi)."""
@@ -79,7 +82,7 @@ def main():
                                      "-o", "events.root"], cwd=folder, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=1800)
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
-        return uproot.open(folder / "events.root")
+        return uproot.open(folder / "events.root", handler=LOCAL)
 
     # ---- #103 -----------------------------------------------------------------
     events = []

@@ -17,6 +17,7 @@ Checks (reduced calorimeter segmentation):
   a thickness below 1 um (issue #205: Geant4 aborted); so does a backing too
   thick for the detailed tracker (moved volumes overlap);
 - each key alone overrides only itself, and the 1 um lower bound builds;
+  with the other key omitted it takes its default, 350 um or G4_Fe (#281);
 - RunInfo reports the backing COCOA built, after a variation's material
   override and density scale; without an inner detector, and with an imported
   GDML tracker, none (empty, 0 mm), even if an imported volume is named like
@@ -35,6 +36,9 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import uproot
+
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
 
 
 def load_config(path):
@@ -96,7 +100,7 @@ def main():
         return folder
 
     def run_info(folder):
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             info = {k: v[0] for k, v in f["RunInfo"].arrays(library="np").items()}
             x0 = dict(zip(*[f["Materials"][k].array(library="np") for k in ("name", "x0_mm")]))
             volumes = list(f["Volumes"]["name"].array(library="np"))
@@ -140,7 +144,7 @@ def main():
     tracker_x0 = {}
     for name, config in (("scan_carbon", scan_config), ("scan_iron", iron_config)):
         folder = run(name, config, scan)
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             a = f["Out_Tree"].arrays(library="np")
         tracker_x0[name] = (np.abs(a["geantino_init_eta"]),
                             np.array([layers[0] for layers in a["geantino_radiation_length_layers"]]))
@@ -175,13 +179,23 @@ def main():
     config["Geometry_definition"]["Noise_in_ECAL"][1] = None
     run("null_in_array", config, photon, expected=1, message="'Geometry_definition.Noise_in_ECAL[1]' is null")
 
-    # Each key alone changes only itself; the lower bound builds.
-    for name, change, material, thickness in (
-            ("only_material", {"Layer_backing_material": "G4_Al"}, "G4_Al", 4.25),
-            ("only_thickness", {"Layer_backing_thickness_mm": 2.0}, "G4_C", 2.0),
-            ("thickness_lower_bound", {"Layer_backing_thickness_mm": 0.001}, "G4_C", 0.001)):
+    # Each key alone changes only itself; the lower bound builds. An omitted
+    # key takes its own default (350 um, G4_Fe) whatever the other key says
+    # (issue #281: config_minbias.json sets both keys, so the override cases
+    # alone did not test the defaults).
+    for name, change, omit, material, thickness in (
+            ("only_material", {"Layer_backing_material": "G4_Al"}, None, "G4_Al", 4.25),
+            ("only_thickness", {"Layer_backing_thickness_mm": 2.0}, None, "G4_C", 2.0),
+            ("thickness_lower_bound", {"Layer_backing_thickness_mm": 0.001}, None, "G4_C", 0.001),
+            ("material_default_thickness", {"Layer_backing_material": "G4_Al"}, "Layer_backing_thickness_mm",
+             "G4_Al", 0.35),
+            ("thickness_default_material", {"Layer_backing_thickness_mm": 2.0}, "Layer_backing_material",
+             "G4_Fe", 2.0)):
         config = copy.deepcopy(paper_config)
         config["Geometry_definition"].update(change)
+        if omit:
+            del config["Geometry_definition"][omit]
+            assert omit not in config["Geometry_definition"]
         info, _, _ = run_info(run(name, config, photon))
         assert info["layer_backing_material"] == material and np.isclose(info["layer_backing_thickness_mm"], thickness), \
             (name, info["layer_backing_material"], info["layer_backing_thickness_mm"])

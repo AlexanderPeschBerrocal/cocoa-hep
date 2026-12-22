@@ -37,6 +37,9 @@ import awkward as ak
 import numpy as np
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 MASS = {2212: 938.272088, 211: 139.57039, -211: 139.57039, 111: 134.9768, 310: 497.611, 22: 0.0}
 VERTEX = (0.012, -0.020, 31.0)  # smeared collision point (mm)
 
@@ -114,7 +117,7 @@ def main():
             subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(folder / "events.root")],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
         print(f"PASS {name}: output validated", flush=True)
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["Out_Tree"].arrays(library="ak")
 
     def graph(a, event):

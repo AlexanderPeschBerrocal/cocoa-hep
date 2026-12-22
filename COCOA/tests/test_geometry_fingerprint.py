@@ -31,6 +31,9 @@ import tempfile
 
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 GDML = """<?xml version="1.0" encoding="UTF-8"?>
 <gdml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="gdml.xsd">
   <define>
@@ -113,7 +116,7 @@ def main():
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600)
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
-        with uproot.open(folder / "events.root") as f:
+        with uproot.open(folder / "events.root", handler=LOCAL) as f:
             run_info = f["RunInfo"].arrays(library="np")
         info[name] = {k: run_info[k][0] for k in ("geometry_fingerprint", "geometry_fingerprint_version",
                                                    "geometry_fingerprint_v1", "tracker_gdml_volumes")}

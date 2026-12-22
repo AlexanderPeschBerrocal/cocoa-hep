@@ -29,6 +29,9 @@ import tempfile
 
 import uproot
 
+# uproot's default file source can stall in LCG_109 (#259); read local files directly.
+LOCAL = uproot.source.file.MultithreadedFileSource
+
 CONFIG_READ_MARKER = "Tracker geometry variation '"
 
 
@@ -144,7 +147,7 @@ def main():
     macro.write_text("/generator/select hepmcAscii\n/generator/hepmcAscii/open /does/not/exist.hmc\n/run/beamOn 50\n")
     result = run(small, macro, ["-i", str(hepmc), "-n", "1", "-s", "7"])
     assert result.returncode == 0, result.stdout[-800:] + result.stderr[-800:]
-    run_info = uproot.open(output / "unused.root")["RunInfo"]
+    run_info = uproot.open(output / "unused.root", handler=LOCAL)["RunInfo"]
     applied = run_info["macro_applied"].array(library="np")[0].splitlines()
     verbatim = run_info["macro_text"].array(library="np")[0]
     assert applied == ["/generator/pythia8/setSeed 7", "/generator/select hepmcAscii",
@@ -159,7 +162,7 @@ def main():
     result = subprocess.run([str(executable), "-c", str(small), "-m", "/dev/stdin", "-s", "7", "-o", str(output_root)],
                             cwd=output, input=piped, capture_output=True, timeout=600)
     assert result.returncode == 0, (result.stdout[-800:] + result.stderr[-800:]).decode(errors="replace")
-    with uproot.open(output_root) as f:
+    with uproot.open(output_root, handler=LOCAL) as f:
         recorded = f["RunInfo"]["macro_text"].array(library="np")[0]
         applied = f["RunInfo"]["macro_applied"].array(library="np")[0].splitlines()
         n_events = len(f["Out_Tree"]["event_id"].array(library="np"))

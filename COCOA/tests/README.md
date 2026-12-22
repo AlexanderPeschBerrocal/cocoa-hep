@@ -105,8 +105,9 @@ Two tracks of one conversion leg, a track given to a neutral particle and a
 wrong `track_pdgid` must fail, a leg without a track is valid (issue #272). The
 tracker flag of an end state must be checked with unknown material, and messages
 must give the row in the table, also behind rows without a link (issue #293).
-Every column is shortened in turn: the validator must report it, must not raise,
-and must still find an unrelated corruption. A run with superclustering must have
+Every column in turn gets too few or too many rows, and every link column is
+stored as floats: the validator must report it, must not raise, and must still
+find an unrelated corruption (issue #275). A run with superclustering must have
 the `supercluster_*` table; a run without it and `High_Tree` need not (issue #314).
 Each missing geometry-fingerprint field must be named by the validator and, in
 both directions, by the comparator; a file from before version 2 must still
@@ -122,7 +123,13 @@ without raising, and accept a valid secondary-photon leg (issue #184).
 It must report an endpoint changed while only the other one is ignored (either
 side), an endpoint stored as float32, a changed edge attribute, a differing
 second `RunInfo` row and unequal `RunInfo` row counts, and accept reordered
-edges (also with an attribute) and both endpoints ignored (issue #159).
+edges (also with an attribute) and both endpoints ignored (issue #159). Edge
+attributes that are NaN in both files must compare equal; an attribute without
+one value per edge, unusable columns of the schema-1 mapping and a primary
+photon linked to a muon must be named differences, without an exception; ignored
+links must not be checked (issues #275, #312). A configuration that differs only
+in comments or output paths must compare equal, `true` and 1 must not, and one
+that is not a JSON object must be named with its row and file (issue #312).
 
 The transport-limit suite (about 3 minutes) follows a 2 MeV electron produced
 at the origin without longitudinal momentum, which circles in the vacuum of the

@@ -236,7 +236,7 @@ A layout designed or changed in tkLayout reaches COCOA through CMSSW:
 COCOA/util/tklayout/run_tklayout.sh LAYOUT.cfg OUT --xml
 # 2. GDML of Run4D121 with that tracker (47 s; CMSSW_16_1_4 from CVMFS, area in OUTDIR/cmssw)
 COCOA/util/cmssw/dump_cms_tracker.sh Run4D121 OUTDIR --tracker-xml OUT/tkgeometry/xml/<layout>
-#    -> OUTDIR/cms_Run4D121_<layout>_tracker.gdml (+ _full.gdml, .log, .provenance.txt)
+#    -> OUTDIR/cms_Run4D121_<layout>_tracker.gdml (+ _full.gdml, each with .log and .provenance.txt)
 # 3. COCOA: "Tracker_gdml": {"file": ".../cms_Run4D121_<layout>_tracker.gdml",
 #                            "volumes": ["Tracker", "BeamTube1", "BeamTube2", "BeamTube4"]}
 #    overlap check: "Check_Geometry_overlap_only": true (3 s with 8 x 8 calorimeter cells)
@@ -319,7 +319,8 @@ tkLayout configuration. Points to watch:
 - Neither tkLayout nor CMSSW checks overlaps; COCOA's check does.
 - The Barrel Timing Layer limits outward changes in CMSSW (see above).
 - Pin the tkLayout revision: `main` changes on the way to T40 (TBPX material,
-  positions; see the overlaps above). The provenance file records the
+  positions; see the overlaps above). The generation record
+  (`cms_Run4D121_<layout>_full.provenance.txt`) has the
   revision, the layout and the checksum of every exported file.
 - The export writes the user's name and host into each XML header as the
   person responsible for the cross-check. Keep exports out of the repository.

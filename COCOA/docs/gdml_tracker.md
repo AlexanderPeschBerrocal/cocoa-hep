@@ -101,20 +101,38 @@ scenario and extracts the tracker and the beam pipe for `Tracker_gdml`:
 
 ```bash
 COCOA/util/cmssw/dump_cms_tracker.sh 2018 <outdir>          # CMSSW_16_1_4 by default
-# -> <outdir>/cms_2018_full.gdml, cms_2018_tracker.gdml, cms_2018.log, cms_2018.provenance.txt
+# -> <outdir>/cms_2018_full.gdml, cms_2018_tracker.gdml, each with its .log and .provenance.txt
 ```
 
-`--with-timing` keeps the Phase-2 Barrel Timing Layer (file
-`cms_<scenario>_tracker_with_timing.gdml`); `--reuse-dump` extracts from an
-existing `cms_<scenario>_full.gdml` instead of running CMSSW again.
+`--with-timing` (Phase-2 scenarios only) keeps the Barrel Timing Layer (file
+`cms_<scenario>_tracker_with_timing.gdml`) and fails if the dump has none inside
+the tracker; `--reuse-dump` extracts from an
+existing `cms_<scenario>_full.gdml` instead of running CMSSW again. Only the
+scenarios in the table below are accepted (issue #236).
 `--tracker-xml DIR [--tag NAME]` (Phase-2 scenarios) replaces the scenario's
 tracker with a tracker exported by tkLayout (`tklayout --xml`); the outputs
 are then named `cms_<scenario>_<NAME>_*`. See
 [tklayout.md](tklayout.md#from-a-tklayout-layout-to-cocoa-issue-139).
 `CMSSW_RELEASE`, `SCRAM_ARCH` and `CMSSW_AREA` (where the CMSSW project area is
 created, default `<outdir>/cmssw`) can be set in the environment. A dump takes
-15–45 s and up to 1.3 GB. The provenance file records the release, scenario,
-era, commands and SHA-256 of both files. The files are not in the repository;
+15–45 s and up to 1.3 GB.
+
+Everything is made in a staging directory in `<outdir>` and moved into place
+when generation, extraction and checksums have succeeded. A failed or
+interrupted run leaves the earlier files as they were and keeps its log as
+`cms_<scenario>.failed-<time>.log` (issue #249). CMSSW is started only if every
+step of its setup succeeded and the requested release and architecture are
+active (issue #235).
+
+`cms_<scenario>_full.provenance.txt` is the generation record of the full dump:
+release, scenario, era, command and SHA-256. `--reuse-dump` never changes it or
+`cms_<scenario>_full.log`; it stops if the dump, the scenario or the tkLayout
+XML does not match the record (issue #231). The record of each extracted
+tracker, `cms_<scenario>_tracker.provenance.txt`, has the extraction command,
+the SHA-256 of both files and a copy of the generation record, or "unknown" if
+there is none. Earlier versions wrote one `cms_<scenario>.provenance.txt` and
+`.log` for both; such a record is still read, unless it was written by
+`--reuse-dump`, which replaced the original release. The files are not in the repository;
 the dumps of all scenarios below are kept locally in
 `geometry_examples/cmssw_CMSSW_16_1_4/` (with a README listing them). The
 validated scenarios (CMSSW_16_1_4, el9_amd64_gcc13, 2026-12-16):

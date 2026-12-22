@@ -32,6 +32,7 @@ python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
+python COCOA/tests/test_cms_dump_script.py
 python COCOA/tests/test_gdml_viewers.py
 python COCOA/tests/test_tklayout_material.py
 python COCOA/tests/test_cmake_package_paths.py
@@ -235,9 +236,19 @@ The GDML-extraction suite (a second, standard library only) checks
 `util/gdml_extract.py` on `fixtures/synthetic_tracker.gdml`: kept volumes keep
 their contents and mothers, everything else (including unused solids and
 materials) is dropped, every reference in the output is defined, `--drop`
-removes a volume and what only it used, the output is deterministic with a
+removes a volume and what only it used, `--require` rejects a volume that is not
+inside a kept one, the output is deterministic with a
 valid provenance comment, and unknown, ambiguous or kept-and-dropped volumes
 are rejected.
+
+The CMS-dump suite (10 seconds, bash and the standard library, no CMSSW) runs
+`util/cmssw/dump_cms_tracker.sh` with a stand-in for the CMS setup script and
+`cmsRun`. The `--tracker-xml` directory must survive in every position relative
+to the staging area, and failed, interrupted or incompletely published runs must
+leave the earlier files byte for byte (issue #249). `--reuse-dump` must keep the
+generation log and record and refuse a dump or XML that does not match them
+(issue #231), a failed CMSSW setup must not reach `cmsRun` (issue #235), and only
+documented scenarios and valid `--with-timing` requests are accepted (issue #236).
 
 The tkLayout-material suite (a few seconds, needs PyROOT and numpy) checks
 `util/tklayout/trace_regions.py` and `compare_material.py`

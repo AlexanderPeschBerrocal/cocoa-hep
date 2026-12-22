@@ -13,9 +13,18 @@ Then:
   control that must not fail), and valid but inconsistent material/volume
   links, process codes and incoming track IDs (#170, #172); the #15
   exemption applies only to high-granularity files; a geometry fingerprint
-  that is not 32 hex digits is a failure, and a file without a column the
-  checks read (particle_e, particle_pt, particle_calo_e, ...) gets a named
-  failure instead of an awkward FieldNotFoundError (#160);
+  that is not 32 hex digits is a failure;
+- a file without any one of the columns the checks read gets a failure that
+  names it, without an exception, and an independent corruption is still
+  found (#160, #296); missing track_{x,y,z}_layer_<i> are named (#296);
+- the sample's configuration has the comments, trailing commas and number
+  forms JsonCpp accepts, and is checked like plain JSON (#282);
+- a missing truth graph, and a graph although recording was disabled (also
+  with an undetermined generator), are failures; particle-gun runs and events
+  without particles may lack it (#283);
+- a second, high-granularity sample: Low_Tree and High_Tree pass, with all
+  link checks done; missing High_Tree columns and invalid references into
+  Low_Tree are failures (#311);
 - the comparator finds the file identical to itself and reports a difference
   for a missing branch, a changed run-level tree (values, columns, types), a
   duplicated, invalid or unpaired truth-graph edge and a changed branch type,
@@ -30,12 +39,18 @@ Then:
   schema-1 mapping, and accepts a valid secondary-photon leg (#184).
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import copy
+import dataclasses
 import importlib.util
+import io
 import json
 import math
+import multiprocessing
 from pathlib import Path
 import random
+import re
 import resource
 import subprocess
 import sys
@@ -112,6 +127,161 @@ def set_value(arrays, branch, value, event=0, index=0):
     return ak.with_field(arrays, ak.Array(values), branch)
 
 
+def commented(config):
+    """The configuration with everything COCOA's JSON reader accepts beyond the JSON standard (#282)."""
+    text = json.dumps(config, indent=1)
+    assert text.startswith("{\n") and text.endswith("\n}") and "32,\n" in text
+    text = "{ /* block comment, \" and\n two lines */\n// whole line\n" + text[2:-2] + ", // trailing comma, it's allowed\n}"
+    return text.replace("32,\n", "32., /* , ] */ // number\n", 1)
+
+
+def check_json(validate):
+    for text, expected in {'{"a": "http://x /* no */ ,]", /* "b": 1, */ "c": [1, 2, ], }': {"a": "http://x /* no */ ,]", "c": [1, 2]},
+                           r'{"a": "\"//", "b": [08, +8, 8., -1.5e3]} // end': {"a": '"//', "b": [8, 8, 8, -1500]}}.items():
+        assert validate.parse_config(text) == expected, validate.parse_config(text)
+    for text in ('{"a": 1', '{"a": 1 /* open }', "[1]", ""):
+        assert validate.run_configuration({"config_json": [text]}) is None, text
+    print("PASS validator reads JSON as COCOA does (#282)", flush=True)
+
+
+def call_failures_without(column):
+    return failures_without(column)
+
+
+def check_columns(validate, data, new_failures):
+    """Remove each column the checks read (#160, #296)."""
+    a = data.a
+    with contextlib.redirect_stdout(io.StringIO()):
+        read = validate.run_checks(data).columns.read
+    layers = {f"track_{axis}_layer_{i}" for axis in "xyz" for i in range(6)}
+    # At least the columns whose absence went unnoticed or raised.
+    assert layers | {"nucl_vtx_in_g4_track_id", "conv_vtx_material_idx", "conv_vtx_volume_idx", "particle_g4_track_id",
+                     "cell_parent_list", "cell_parent_energy", "node_idx", "node_isfinal"} <= read, sorted(read)
+    # An independent corruption that must still be found: the seed is checked
+    # before the columns, so use late checks, one of which never reads the column.
+    late = {"true_jet_constituents_jetIndex": "true_jet_constituents_jetIndex -> true_jet_*", "particle_lambda_tracker": "particle_lambda_tracker >= 0"}
+    corrupted = a
+    for column, value in zip(late, (99999, -5.0)):
+        event = next(i for i, n in enumerate(ak.to_list(ak.num(a[column], axis=1))) if n)
+        corrupted = set_value(corrupted, column, value, event)
+    global failures_without   # inherited by the forked workers with the sample in memory
+    def failures_without(column):
+        try:
+            return new_failures(ak.without_field(corrupted, column))
+        except Exception as error:
+            return {f"raised {type(error).__name__}: {error}"}
+    with multiprocessing.get_context("fork").Pool(8) as pool:
+        results = pool.map(call_failures_without, sorted(read), chunksize=4)
+    for column, failures in zip(sorted(read), results):
+        named = [f for f in failures if "present" in f and column in re.split(r"[ ,():]+", f)]
+        assert named, (column, failures)
+        expected = {message for name, message in late.items() if name != column}
+        assert expected <= failures, (column, expected - failures)
+    print(f"PASS validator names each of its {len(read)} columns when it is missing, and still runs the other checks (#160, #296)", flush=True)
+
+    # Without particle_g4_track_id a wrong incoming ID passed silently.
+    wrong = ak.with_field(a, a["nucl_vtx_in_g4_track_id"] + 1, "nucl_vtx_in_g4_track_id")
+    assert any("equals particle_g4_track_id" in f for f in new_failures(wrong))
+    assert any("particle_g4_track_id" in f for f in new_failures(ak.without_field(wrong, "particle_g4_track_id")))
+    # Track coordinates: all missing, or one with fewer rows.
+    failures = new_failures(a[[k for k in a.fields if k not in layers]])
+    assert any(all(k in f for k in layers) for f in failures), failures
+    assert "track_{x,y,z}_layer_* have one row per track" in new_failures(ak.with_field(a, a["track_x_layer_0"][:, :0], "track_x_layer_0"))
+    for table in ("cell", "track", "topo"):
+        assert f"table {table}_* present" in new_failures(a[[k for k in a.fields if not k.startswith(table + "_")]]), table
+    # Files from before #118 and #47 have none of these columns.
+    for prefix in ("particle_calo_", "gen_"):
+        assert not new_failures(a[[k for k in a.fields if not k.startswith(prefix)]]), prefix
+    print("PASS validator reports missing track coordinates and tables, and accepts files from before #118 and #47 (#296)", flush=True)
+
+
+def check_graph(validate, data, new_failures):
+    """Whether a truth graph is needed follows from the run (#283)."""
+    a = data.a
+    config = validate.run_configuration(data.run_info)
+    off = dict(config_json=[json.dumps({**config, "Save_truth_particle_graph": False})])
+    gun = dict(macro_applied=["/generator/select particleGun\n/run/beamOn 6\n"])
+    nested = dict(macro_applied=["/control/execute nested.mac\n/run/beamOn 6\n"])
+    nodes = [k for k in a.fields if k.startswith("node_")]
+    unlinked = ak.with_field(a, 0 * a["particle_truth_node_idx"] - 1, "particle_truth_node_idx")
+    no_table = unlinked[[k for k in a.fields if k not in nodes]]
+    empty = unlinked
+    for k in nodes:
+        empty = ak.with_field(empty, a[k][:, :0], k)
+    no_particles = a[[k for k in a.fields if k not in nodes]]
+    for k in [k for k in a.fields if a[k].ndim > 1 and k not in nodes]:
+        no_particles = ak.with_field(no_particles, a[k][:, :0], k)
+    present, disabled, link = "table node_* present", "no truth graph without", "particle_truth_node_idx -> node_*"
+    # name -> (arrays, RunInfo changes, expected failure or None)
+    cases = {
+        "node table missing": (a[[k for k in a.fields if k not in nodes]], {}, present),
+        "node table missing, links into it": (a[[k for k in a.fields if k not in nodes]], {}, link),
+        "node table missing, no links": (no_table, {}, present),
+        "node table empty": (empty, {}, "every particle has a truth-graph node"),
+        "graph although disabled": (a, off, disabled),
+        "graph although disabled, generator undetermined": (a, {**off, **nested}, disabled),
+        "links although disabled, generator undetermined": (a[[k for k in a.fields if k not in nodes]], {**off, **nested}, disabled),
+        "disabled, no graph": (empty, off, None),
+        "disabled, no graph, generator undetermined": (empty, {**off, **nested}, None),
+        "enabled, no graph, generator undetermined": (empty, nested, None),
+        "particle gun without graph": (empty, gun, None),
+        "particle gun without node table": (no_table, gun, None),
+        "no simulated particles": (no_particles, {}, None),
+    }
+    for name, (arrays, run_info, expected) in cases.items():
+        failures = new_failures(arrays, **run_info)
+        assert any(expected in f for f in failures) if expected else not failures, (name, failures)
+    # An edge into a beam, with and without the column that identifies beams.
+    event = next(i for i, n in enumerate(ak.to_list(ak.num(a["node_idx"], axis=1))) if n > 2)
+    beam = set_value(a, "node_isfinal", 4, event, ak.to_list(a["node_edge_end"])[event][0])
+    assert any("ends at a beam" in f for f in new_failures(beam))
+    assert any("node_isfinal" in f for f in new_failures(ak.without_field(beam, "node_isfinal")))
+    print(f"PASS validator: {len(cases)} cases of missing, empty, disabled and undetermined truth graphs, and beams without node_isfinal (#283)", flush=True)
+
+    # The same configuration with comments gives the same failures (#282).
+    layer = ak.with_field(a, ak.where(a["cell_layer"] == 0, 6, a["cell_layer"]), "cell_layer")
+    off_config = json.loads(off["config_json"][0])
+    plain, with_comments = (new_failures(layer, config_json=[text]) for text in (json.dumps(off_config), commented(off_config)))
+    assert plain == with_comments and any(disabled in f for f in plain) and any("cell_layer in [0, 6)" in f for f in plain), (plain, with_comments)
+    assert any("config_json is readable" in f for f in new_failures(a, config_json=['{"Type_of_running": ']))
+    print("PASS validator: comments in config_json do not change the checks, an unreadable one is a failure (#282)", flush=True)
+
+
+def check_high_granularity(validate, sample):
+    """High_Tree against the tables of Low_Tree (#311)."""
+    def failures_of(data, arrays=None, **changes):
+        changed = dataclasses.replace(data, **changes)
+        if arrays is not None:
+            changed.a, changed.keys = arrays, list(arrays.fields)
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            checker = validate.run_checks(changed)
+        return set(checker.failures), printed.getvalue(), checker
+    for tree in ("Low_Tree", "High_Tree"):
+        data = validate.load(str(sample), tree)
+        failures, printed, checker = failures_of(data)
+        assert not failures and "skipped" not in printed and "note: calorimeter" not in printed, (tree, failures, printed)
+        print(f"PASS validator: {checker.passed} checks pass on {tree} (#311)", flush=True)
+    a = data.a
+    assert {"cell_parent_idx", "cell_parent_list", "cell_conv_el_idx", "cell_layer", "track_parent_idx", "particle_to_node_idx"} <= checker.columns.read
+    # 3 + 3 layers in Low_Tree, 4 + 3 sublayers in High_Tree.
+    assert "track_x_layer_6" in a.fields and "track_x_layer_7" not in a.fields
+    # High_Tree has no pflow_* table that cell_pflow_object_idx could point to.
+    for column in sorted(checker.columns.read - {"cell_pflow_object_idx"}):
+        assert any(column in f for f in failures_of(data, ak.without_field(a, column))[0]), column
+    # (track_* of High_Tree has no rows, #15; its graph edges use the tracks of Low_Tree.)
+    for column in ("cell_parent_idx", "cell_conv_el_idx", "track_to_cell_edge_start"):
+        event = next(i for i, n in enumerate(ak.to_list(ak.num(a[column], axis=1))) if n)
+        assert any(f.startswith(column) for f in failures_of(data, set_value(a, column, 99999, event))[0]), column
+    assert any("cell_layer in [0, 7)" in f for f in failures_of(data, ak.with_field(a, 0 * a["cell_layer"] + 7, "cell_layer"))[0])
+    for table in ("cell", "track"):
+        kept = a[[k for k in a.fields if not k.startswith(table + "_")]]
+        assert f"table {table}_* present" in failures_of(data, kept)[0], table
+    for table in data.companion_rows:
+        rows = {k: v for k, v in data.companion_rows.items() if k != table}
+        assert any("Low_Tree has the tables" in f for f in failures_of(data, companion_rows=rows)[0]), table
+    print("PASS validator: missing High_Tree columns and invalid references into Low_Tree reported (#311)", flush=True)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -132,14 +302,26 @@ def main():
     config["Output_file_path"] = str(output / "unused.root")
     for asset in ("tracking_configuration", "pflow_configuration"):
         (output / asset).symlink_to(cocoa / asset, target_is_directory=True)
-    (output / "config.json").write_text(json.dumps(config))
+    (output / "config.json").write_text(commented(config))
+    high = copy.deepcopy(config)
+    high["Use_high_granularity"] = True
+    high["Do_superclustering"] = False
+    high["Geometry_definition"]["Detector_granularity"].update(Number_of_pixels_ECAL=[8, 8, 8], Number_of_pixels_HCAL=[8, 8, 8])
+    high["Geometry_definition"]["High_Granularity_detector"] = {
+        "Number_of_pixels_ECAL": [[16, 16], [16], [16]], "Number_of_pixels_HCAL": [[16], [16], [16]],
+        "Width_of_ECAL_layers_in_X0": [[2, 2], [16], [2]], "Width_of_HCAL_layers_in_Lambda_int": [[1.5], [4.1], [1.8]]}
+    (output / "high.json").write_text(json.dumps(high))
     write_hepmc(output / "events.hmc", 6, 7)
     (output / "input.mac").write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n/run/beamOn 6\n")
     sample = output / "events.root"
-    with (output / "run.log").open("w") as log:
-        result = subprocess.run([str(executable), "-c", str(output / "config.json"), "-m", str(output / "input.mac"),
-                                 "-s", "5", "-o", str(sample)], cwd=output, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
-    assert result.returncode == 0, f"simulation failed, see {output / 'run.log'}"
+    def simulate(config_name, root_file, log_name):
+        with (output / log_name).open("w") as log:
+            result = subprocess.run([str(executable), "-c", str(output / config_name), "-m", str(output / "input.mac"),
+                                     "-s", "5", "-o", str(root_file)], cwd=output, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+        assert result.returncode == 0, f"simulation failed, see {output / log_name}"
+    high_sample = output / "high.root"
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(simulate, ("config.json", "high.json"), (sample, high_sample), ("run.log", "high.log")))
 
     data = validate.load(str(sample))
     a = data.a
@@ -401,25 +583,16 @@ def main():
         broken.run_info = dict(data.run_info, **{field: np.array(["Z" * 32], dtype=object)})
         assert set(validate.run_checks(broken).failures) - set(baseline.failures), f"validator accepts {field} 'Z' * 32"
         print(f"PASS validator rejects {field} of 32 'Z' (#160)", flush=True)
-    for column in ("particle_e", "particle_pt", "particle_calo_e", "conv_vtx_in_e", "node_pt", "cell_layer",
-                   "track_parent_idx", "supercluster_conv_track"):
-        broken = copy.copy(data)
-        broken.a = ak.without_field(a, column)
-        broken.keys = [k for k in data.keys if k != column]
-        try:
-            failures = set(validate.run_checks(broken).failures) - set(baseline.failures)
-        except Exception as error:
-            raise AssertionError(f"validator raised without {column}: {type(error).__name__}: {error}") from error
-        assert any("required columns present" in f and column in f for f in failures), (column, failures)
-        print(f"PASS validator names the missing column {column} (#160)", flush=True)
-    # Every column the validator reads without testing for it is in REQUIRED_COLUMNS.
-    import re
-    source = (cocoa / "util/validate_output.py").read_text()
-    unguarded = set(re.findall(r'\ba\["(\w+)"\]', source)) - set(re.findall(r'"(\w+)" (?:not )?in keys', source))
-    # gen_* and high_cell_to_low_cell_edge are tested for as a group or pair.
-    unguarded = {k for k in unguarded if not k.startswith("gen_") and k != "high_cell_to_low_cell_edge"}
-    assert unguarded <= set(validate.REQUIRED_COLUMNS), sorted(unguarded - set(validate.REQUIRED_COLUMNS))
-    print(f"PASS validator REQUIRED_COLUMNS covers its {len(unguarded)} untested column reads (#160)", flush=True)
+
+    # --- Missing columns, configuration text, truth graph, High_Tree ------------
+    def new_failures(arrays, **run_info):
+        changed = dataclasses.replace(data, a=arrays, keys=list(arrays.fields), run_info={**data.run_info, **run_info})
+        with contextlib.redirect_stdout(io.StringIO()):
+            return set(validate.run_checks(changed).failures) - set(baseline.failures)
+    check_json(validate)
+    check_columns(validate, data, new_failures)
+    check_graph(validate, data, new_failures)
+    check_high_granularity(validate, high_sample)
 
     # --- Comparator ------------------------------------------------------------
     reference = compare.load(str(sample), "Out_Tree")

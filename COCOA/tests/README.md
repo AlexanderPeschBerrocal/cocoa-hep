@@ -68,7 +68,7 @@ an empty efficiency table gave an invalid histogram and exit 0). A valid run,
 also with a relative output name and a CRLF table with a blank line, must still
 exit with 0.
 
-The output-tools suite (about 30 seconds) simulates one small sample with
+The output-tools suite (about 1 minute) simulates one small sample with
 every table (tracks, topo-clusters, particle flow, superclusters, jets,
 conversions, nuclear interactions, truth-graph edges). It requires
 `util/validate_output.py` to pass on it (the sample includes conversion-leg
@@ -90,10 +90,16 @@ event and row (issues #170, #172): a material that is not the volume's, a
 conversion in a non-tracker volume, a flipped `particle_end_in_tracker`, a
 nuclear subtype 14, an incoming track ID of -1 and a primary's vertex with
 another track's ID. A geometry fingerprint (or its version-1 value) of 32
-non-hex characters must fail, and a file without a column the checks read
-(`particle_e`, `particle_pt`, `particle_calo_e`, ...) must get a failure naming
-it instead of an awkward `FieldNotFoundError`; `REQUIRED_COLUMNS` must cover
-every column the validator reads without testing for it (issue #160).
+non-hex characters must fail. Each column the checks read is removed in turn:
+the validator must name it, must not raise, and must still find an unrelated
+corruption (issues #160, #296); missing track coordinates are named too. The
+sample's configuration has comments, trailing commas and other forms that
+COCOA's JSON reader accepts, and must be checked like plain JSON (issue #282). A
+missing truth graph, and a graph or links although recording was disabled, must
+fail also if the generator is undetermined; particle-gun runs and events without
+particles may lack the graph (issue #283). A second sample with high granularity
+must pass in `Low_Tree` and `High_Tree`, and missing `High_Tree` columns and
+invalid references into `Low_Tree` must be reported (issue #311).
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a

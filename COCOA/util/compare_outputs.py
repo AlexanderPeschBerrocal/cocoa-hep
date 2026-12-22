@@ -41,10 +41,14 @@ import json
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 
 import awkward as ak
 import numpy as np
 import uproot
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate_output import fingerprint_problems
 
 # Schema 1 photon branch -> schema 2 particle_* column (indexed by primary_photon_particle_idx).
 LEGACY_PHOTON_MAP = {
@@ -190,15 +194,23 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         return
     # A file from before fingerprint version 2 (issue #171) is compared through
     # geometry_fingerprint_v1, which the newer file also records.
-    versioned = ("geometry_fingerprint_version" in r, "geometry_fingerprint_version" in n)
-    if versioned[0] != versioned[1]:
+    # Both files must have valid fingerprint fields before the older digest is
+    # used in its place: it hid a missing geometry_fingerprint or an unknown
+    # version in the newer file (issue #295).
+    valid = True
+    for side, info in (("reference", r), ("candidate", n)):
+        for field, problem in fingerprint_problems(info):
+            valid = False
+            if field not in ignore:
+                print(f"  RunInfo.{field} {problem} in the {side}: invalid geometry fingerprint")
+                failures.append(f"RunInfo.{field} {problem} in the {side}")
+    versioned = tuple("geometry_fingerprint_version" in info for info in (r, n))
+    if valid and versioned[0] != versioned[1]:
         r, n = dict(r), dict(n)
         newer = n if versioned[1] else r
-        if "geometry_fingerprint_v1" in newer:
-            newer["geometry_fingerprint"] = newer["geometry_fingerprint_v1"]
-            print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
-        for k in ("geometry_fingerprint_version", "geometry_fingerprint_v1"):
-            newer.pop(k, None)
+        newer["geometry_fingerprint"] = newer.pop("geometry_fingerprint_v1")
+        newer.pop("geometry_fingerprint_version")
+        print("  geometry_fingerprint compared with the version-1 algorithm (one file predates version 2)")
     # Every row is compared; only element 0 was compared before (issue #159).
     rows = {side: {len(v) for v in info.values()} for side, info in (("reference", r), ("candidate", n))}
     if any(len(counts) != 1 for counts in rows.values()) or rows["reference"] != rows["candidate"]:

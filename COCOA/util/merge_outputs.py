@@ -40,6 +40,9 @@ from pathlib import Path
 import numpy as np
 import uproot
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate_output import FINGERPRINT_FIELDS, fingerprint_problems
+
 RUN_TABLES = ("Materials", "Volumes")
 # RunInfo fields that differ between the jobs of one sample by nature (macro_applied
 # holds the seed and first_event of the job).
@@ -97,6 +100,10 @@ def check(inputs: list[Path]) -> list[str]:
             if "run_key" not in run_info:
                 raise MergeError(f"{path}: RunInfo has no run_key (file written before issue #124); "
                                  "its events have no key that is unique across files")
+            # Every row: an input may itself be a merged file (issue #295).
+            problems = [f"RunInfo.{field} {problem}" for field, problem in fingerprint_problems(run_info)]
+            if problems:
+                raise MergeError(f"{path}: {'; '.join(problems)}: the geometry cannot be compared")
             tables = {name: f[name].arrays(library="np") for name in RUN_TABLES}
             # Even the first input may itself be a plain hadd of several shards.
             for table, column in (("Materials", "material_idx"), ("Volumes", "volume_idx")):
@@ -111,20 +118,22 @@ def check(inputs: list[Path]) -> list[str]:
             current = dict(trees=trees, signatures={t: signature(f[t]) for t in trees}, run_info=run_info, tables=tables)
             tree = "Out_Tree" if "Out_Tree" in trees else "Low_Tree"
             events = f[tree].arrays(["event_id", "run_seed", "run_key"], library="np")
-        fingerprints = set(map(str, run_info["geometry_fingerprint"]))
-        if len(fingerprints) != 1:
-            raise MergeError(f"{path}: RunInfo rows with different geometry fingerprints")
-        if reference is None:
+        first = reference is None
+        if first:
             reference = dict(current, path=path)
         else:
             if trees != reference["trees"] or current["signatures"] != reference["signatures"]:
                 raise MergeError(f"{path}: event trees differ from {reference['path']} "
                                  "(branch names or types; another Type_of_running or output option?)")
-            for field in ("schema_version", "geometry_fingerprint_version", "geometry_fingerprint"):
-                if field in run_info and str(run_info[field][0]) != str(reference["run_info"][field][0]):
-                    raise MergeError(f"{path}: RunInfo.{field} {run_info[field][0]} differs from "
-                                     f"{reference['run_info'][field][0]} in {reference['path']}: "
+        # Every row of every file, also within the first one (issue #295).
+        for field in ("schema_version", *FINGERPRINT_FIELDS):
+            expected = reference["run_info"][field][0]
+            for row, value in enumerate(run_info[field]):
+                if str(value) != str(expected):
+                    raise MergeError(f"{path}: RunInfo.{field} {value} in row {row} differs from "
+                                     f"{expected} in row 0 of {reference['path']}: "
                                      "files with different geometries cannot share Materials and Volumes")
+        if not first:
             for name in RUN_TABLES:
                 if not same_table(tables[name], reference["tables"][name]):
                     raise MergeError(f"{path}: {name} differs from {reference['path']} although the "

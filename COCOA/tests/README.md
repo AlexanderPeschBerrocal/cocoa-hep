@@ -101,6 +101,18 @@ particles may lack the graph (issue #283). A second sample with high granularity
 must pass in `Low_Tree` and `High_Tree`, and missing `High_Tree` columns and
 invalid references between the trees must be reported, also if the other tree's
 row counts are missing or for another number of events (issue #311).
+Two tracks of one conversion leg, a track given to a neutral particle and a
+wrong `track_pdgid` must fail, a leg without a track is valid (issue #272). The
+tracker flag of an end state must be checked with unknown material, and messages
+must give the row in the table, also behind rows without a link (issue #293).
+Every column is shortened in turn: the validator must report it, must not raise,
+and must still find an unrelated corruption. A run with superclustering must have
+the `supercluster_*` table; a run without it and `High_Tree` need not (issue #314).
+Each missing geometry-fingerprint field must be named by the validator and, in
+both directions, by the comparator; a file from before version 2 must still
+match (issue #295). An unknown version, a malformed digest, and a file that has a
+`run_key` but no version fields must fail in the comparison, also against a file
+from before version 2.
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
@@ -218,7 +230,9 @@ validate. Merging the other geometry, the rerun or the same file twice must be
 rejected, and `util/validate_output.py` must reject the `hadd` of the two
 shards (tables repeated) and of a shard with the other geometry. The merger
 must also reject the first `hadd` as its only input and a file with fewer
-`High_Tree` than `Low_Tree` entries. Two shards with truth graph recording
+`High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
+field, and one that is invalid or differs in the second row of an input
+(issue #295). Two shards with truth graph recording
 on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
@@ -425,6 +439,9 @@ give one `supercluster_topos` row per supercluster (also with two clusters),
 `supercluster_conv_track` either -1 or a track row (both occur), the same in a
 second run with the same seed (it was uninitialised), and no validator
 failure without the #8, #25 and #26 exemptions.
+Every conversion partner must be the track of the other leg of the same
+conversion, and the validator must report missing seed tracks, self-linked or
+unrelated partners, a wrong `supercluster_N` and missing columns (issue #314).
 
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit

@@ -19,11 +19,18 @@ particle flow:
   occur, and it is the same in a second run with the same seed (before: an
   uninitialised value; in this sample 17 of 26 were outside the track table,
   e.g. 4607498, and none was -1);
+- a conversion partner is the track of another leg of the same conversion
+  (#314);
+- the validator reports missing seeds, self-links, partners of another
+  conversion, wrong supercluster_N and missing columns (#314);
 - util/validate_output.py reports no failure, now without the #8, #25 and #26
   exemptions.
 """
 
+import contextlib
+import dataclasses
 import importlib.util
+import io
 import json
 import math
 from pathlib import Path
@@ -81,7 +88,10 @@ def main():
         checks = validate.run_checks(data)
         assert not checks.failures, f"{name}: validator failures {checks.failures}"
         print(f"PASS {name}: validator {checks.passed} checks, no failure (known: {checks.known or 'none'})", flush=True)
+        samples[name] = data
         return data.a
+
+    samples = {}
 
     def load(path):
         return json.loads((cocoa / path).read_text())
@@ -126,6 +136,48 @@ def main():
     assert np.any(flat == -1) and np.any(flat >= 0), f"need both -1 and a track row: {sorted(set(flat))}"
     print(f"PASS #26: {n_super.sum()} superclusters, one supercluster_topos row each; supercluster_conv_track "
           f"{int(np.sum(flat == -1))} x -1, {int(np.sum(flat >= 0))} x a track row, same in a second run", flush=True)
+
+    # ---- #314 -----------------------------------------------------------------
+    pairs = 0
+    for event in range(len(a)):
+        n, parent = len(a["particle_e"][event]), ak.to_list(a["track_parent_idx"][event])
+        vertex = ak.to_list(a["conv_el_vtx_idx"][event])
+        for seed, partner in zip(a["supercluster_track"][event], a["supercluster_conv_track"][event]):
+            if partner >= 0:
+                legs = [parent[seed] - n, parent[partner] - n]
+                assert min(legs) >= 0 and legs[0] != legs[1] and vertex[legs[0]] == vertex[legs[1]], (event, legs, vertex)
+                pairs += 1
+    data = samples["superclusters_0"]
+    seed = a["supercluster_track"]
+    # Another conversion with two tracked legs is needed for a wrong partner: move the partner's leg instead.
+    event, row = next((e, i) for e, r in enumerate(ak.to_list(conv)) for i, x in enumerate(r) if x >= 0)
+    leg = int(a["track_parent_idx"][event][conv[event][row]]) - len(a["particle_e"][event])
+    vertices = ak.to_list(a["conv_el_vtx_idx"])
+    vertices[event][leg] += 1
+    first = f"(first at event {event}, row {row})"
+    lengths = "supercluster_N is the number of supercluster_topos entries"
+    partners = "supercluster_track and supercluster_conv_track are different legs of one conversion"
+    seeds = "supercluster_track -> track_* (always set)"
+    electron = next((e, i) for e, r in enumerate(ak.to_list(conv)) for i, x in enumerate(r) if x < 0)
+    rows = ak.to_list(conv)
+    rows[electron[0]][electron[1]] = int(seed[electron[0]][electron[1]])
+    any_row = next(e for e, n in enumerate(n_super) if n)
+    for name, changed, expected in (
+            ("self-linked partners", ak.with_field(a, ak.where(conv >= 0, seed, conv), "supercluster_conv_track"), f"{partners} {first}"),
+            ("electron with a partner", ak.with_field(a, ak.Array(rows), "supercluster_conv_track"),
+             f"{partners} (first at event {electron[0]}, row {electron[1]})"),
+            ("partner of another conversion", ak.with_field(a, ak.Array(vertices), "conv_el_vtx_idx"), f"{partners} {first}"),
+            ("no seed tracks", ak.with_field(a, 0 * seed - 1, "supercluster_track"), seeds),
+            ("supercluster_N + 1", ak.with_field(a, a["supercluster_N"] + 1, "supercluster_N"), f"{lengths} (first at event {any_row}, row 0)"),
+            ("empty supercluster_topos", ak.with_field(a, a["supercluster_topos"][:, :, :0], "supercluster_topos"),
+             f"{lengths} (first at event {any_row}, row 0)"),
+            ("no supercluster_N", ak.without_field(a, "supercluster_N"), "required columns present (missing: supercluster_N)"),
+            ("no supercluster_topos", ak.without_field(a, "supercluster_topos"), "required columns present (missing: supercluster_topos)"),
+            ("no partners", ak.with_field(a, 0 * conv - 1, "supercluster_conv_track"), None)):
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = validate.run_checks(dataclasses.replace(data, a=changed, keys=list(changed.fields))).failures
+        assert expected in failures if expected else not failures, (name, failures)
+    print(f"PASS #314: {pairs} conversion partners are the other leg; the validator reports broken supercluster links and counts", flush=True)
     print("PASS: output buffers", flush=True)
 
 

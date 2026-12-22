@@ -76,8 +76,11 @@ with `util/cmssw/dump_cms_tracker.sh`, see
   only the last digits of some molar masses (relative 1e-14, no change of X0),
   but therefore also the geometry fingerprint. What the file does not define is looked
   up among the NIST materials and elements, e.g. `G4_Si`, which it then shares
-  with COCOA. Any other unresolved reference, a material defined twice with
-  different properties and every other error Geant4 finds in the file stop the run with status 1 and a
+  with COCOA. Isotopes, elements and materials must be defined before they are used,
+  and entries whose names differ only in the `0x...` suffix must have the same
+  properties, because Geant4 would otherwise pick one by their order in the file;
+  module files (`<file name="..."/>`) are only checked for repeated materials.
+  A violation, any other unresolved reference and every other error Geant4 finds in the file stop the run with status 1 and a
   message with the file and the name (issue #233).
 - **Checks.** The placements in `Inner_LV` are always checked for overlaps:
   a volume that sticks out of `Inner_LV` or overlaps another imported volume

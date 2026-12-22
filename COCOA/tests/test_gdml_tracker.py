@@ -36,6 +36,12 @@ segmentation, config_default.json without COCOA's tracker keys):
   reference to a NIST material the file does not define uses that material,
   shared with COCOA; a material defined twice is accepted with identical
   properties and rejected with others;
+- the order of the entries does not matter: a reference to a material, element
+  or isotope defined further down, and two entries that differ in properties
+  but only in the 0x... suffix of their names, are rejected in every order, as
+  are a mixture of a material that Geant4 would take for an element, and an
+  undefined element that Geant4 would find by the formula of another; a name
+  that COCOA might use to hide its own objects is an ordinary name;
 - unresolved material, element, solid, volume and world references and a
   truncated file stop the run with status 1, naming the file and the reference
   (issue #233), also if COCOA has an object of that name;
@@ -57,7 +63,9 @@ agree with a TGeo ray trace of the exported GDML.
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -347,15 +355,31 @@ def main():
     assert noted == ["overlaps_found"], noted
     good = {"tracker_gdml_placements_checked": np.array([2, -1]), "tracker_gdml_placements_overlapping": np.array([1, -1]),
             "tracker_gdml_file": np.array(["a.gdml", ""], dtype=object)}
-    assert validate_output.overlap_problems(good) == []
+    on, off = ({"Geometry_definition": {"Check_Geometry_overlap": check}} for check in (True, False))
+    problems = lambda info, *configs: validate_output.overlap_problems(info, list(configs))
+    for configs in ((on, off), (on, on), (None, None), ({"Geometry_definition": {"Check_Geometry_overlap_only": True}}, off)):
+        assert problems(good, *configs) == [], configs   # row 1 has no imported tracker: never checked
+    imported = {**good, "tracker_gdml_file": np.array(["a.gdml", "b.gdml"], dtype=object)}
+    assert problems(imported, on, off) == []
+    for configs, rows in (((off, off), [0]), ((on, on), [1]), ((off, on), [0, 1]), ((None, on), [1])):
+        found = problems(imported, *configs)
+        assert len(found) == len(rows) and all(f"in row {row}, but its" in text for row, text in zip(rows, found)), (configs, found)
+    # The same through the validator, on the files of this test with changed counts.
+    for name, value in (("overlaps_found", -1), ("overlaps_unchecked", 2)):
+        data = validate_output.load(output / name / "events.root")
+        for field in validate_output.OVERLAP_FIELDS:
+            data.run_info[field] = np.full_like(data.run_info[field], value)
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = validate_output.run_checks(data).failures
+        assert len(failures) == 1 and "but its Check_Geometry_overlap is" in failures[0], (name, failures)
     for field, value in (("overlapping", [3, -1]), ("overlapping", [-1, -1]), ("checked", [-1, -1]), ("overlapping", [1, 0]),
                          ("checked", [2, 4]), ("overlapping", [1., -1.]), ("overlapping", None), ("checked", None)):
         bad = {k: v for k, v in good.items() if k != f"tracker_gdml_placements_{field}"}
         if value is not None:
             bad[f"tracker_gdml_placements_{field}"] = np.array(value)
-        assert validate_output.overlap_problems(bad), (field, value)
+        assert problems(bad, None, None), (field, value)
     without_import = {**good, "tracker_gdml_file": np.array(["", ""], dtype=object)}
-    assert validate_output.overlap_problems(without_import), "checked placements without an import"
+    assert problems(without_import, on, on), "checked placements without an import"
     assert counts == {"overlaps_found": [2, 2], "overlaps_none": [1, 0], "overlaps_unchecked": [-1, -1]}, counts
     print(f"PASS internal_overlap: RunInfo has [checked, overlapping] = {counts}", flush=True)
 
@@ -400,6 +424,28 @@ def main():
              with_iron("iron_nist_identical", "G4_Fe", 7.874), with_iron("iron_nist_unused", "G4_W", 1.0),
              with_iron("iron_cocoa_name", "Liquid_Argon", 1.0),
              referring("external_shared", "G4_Fe"), referring("external_new", "G4_W")]
+    # A mixture as shell material: entries before it, its component, entries after it.
+    mixture = '<material name="Mix0x23" state="solid"><D value="8"/><fraction n="1" ref="{}"/></material>'
+    def mixed(name, before, component, after=""):
+        return name, edited(name, (lead, lead + before + mixture.format(component) + after),
+                            (use[0], use[1].format("Mix0x23")))
+    oxygen = '<material name="{}" Z="8" state="solid"><D value="8"/><atom value="16"/></material>'
+    element = '<element name="{}" formula="{}" Z="{}"><atom value="{}"/></element>'
+    sensor_lead, sensor_iron = element.format("Sensor0x11", "Pb", 82, 207.2), element.format("Sensor0x99", "Fe", 26, 55.845)
+    nuclide = '<isotope name="{}" Z="{}" N="{}"><atom value="{}"/></isotope>'
+    isotope_lead, isotope_iron = nuclide.format("Iso0x11", 82, 208, 207.98), nuclide.format("Iso0x99", 26, 56, 55.93)
+    of_isotope = '<element name="Ref0x12" formula="Ref"><fraction n="1" ref="Iso0x99"/></element>'
+    tungsten = '<material name="Other0x24" state="solid"><D value="8"/><fraction n="1" ref="G4_W"/></material>'
+    accepted = [(mixed("local_before_use", oxygen.format("G4_Fe"), "G4_Fe"), 8),
+                (mixed("elements_apart", sensor_iron.replace("Sensor", "Iron") + sensor_lead, "Iron0x99"), 26),
+                (mixed("element_repeated", sensor_iron + sensor_iron.replace("0x99", "0x11"), "Sensor0x11"), 26),
+                (mixed("isotope_alone", isotope_iron + of_isotope, "Ref0x12"), 26),
+                # G4_W builds a NIST element W, which must not hide the file's.
+                (mixed("nist_element_before", tungsten + element.format("W0x99", "Fe", 26, 55.845), "W0x99"), 26),
+                # A material of one element is as good as the element of its name.
+                (mixed("material_like_element", iron.format("Fe", 7.874), "Fe"), 26),
+                (("reserved_name", edited("reserved_name", ("Lead0x21", "(COCOA) Liquid_Argon"))), 82)]
+    cases += [case for case, _ in accepted]
     with ThreadPoolExecutor(5) as pool:
         shells = dict(pool.map(shell, cases))
     path_length = 10 * math.cosh(0.1)
@@ -418,6 +464,9 @@ def main():
     assert shells["collisions"]["name"] == PREFIX + "Galactic"
     assert abs(shells["collisions"]["x0"] / shells["shell_reference"]["x0"] - 1) < 1e-6 \
         and abs(shells["collisions"]["z_eff"] - 82) < 1e-3, (shells["collisions"], shells["shell_reference"])
+    for (name, _), z in accepted:
+        assert abs(shells[name]["z_eff"] - z) < 1e-3, (name, z, shells[name])
+    assert shells["reserved_name"]["x0"] == shells["shell_reference"]["x0"]
     assert shells["lead_repeated"]["x0"] == shells["shell_reference"]["x0"]
     # The iron of COCOA's calorimeter gap and of the shell are one material.
     assert shells["external_shared"]["name"] == "G4_Fe" and "LV_ironGap_barrel_forward" in shells["external_shared"]["volumes_with_it"], \
@@ -444,12 +493,30 @@ def main():
               ("unresolved_world", "Referenced volume 'NoSuchWorld' was not found",
                ('<world ref="World0x40"/>', '<world ref="NoSuchWorld"/>')),
               # Geant4 drops the address, so that two dumped materials of one name collide.
-              ("repeated_material", "defines the material 'Lead' more than once", (lead, lead + iron.format("Lead0x99", 1.0))),
+              ("repeated_material", "with different properties; Geant4 looks both up as 'Lead'", (lead, lead + iron.format("Lead0x99", 1.0))),
               ("truncated", "has no world volume", (SYNTHETIC_GDML[SYNTHETIC_GDML.index('<physvol name="Arm0x57">'):], "")))
+
+    def broken_mixture(name, message, *entries):
+        return name, message, mixed(name, *entries)[1]
+    forward = "uses '{}' before defining it"
+    conflict = "with different properties; Geant4 looks both up as '{}'"
+    broken += (
+        *(broken_mixture(f"forward_{material}", forward.format(material), "", material, oxygen.format(material))
+          for material in ("G4_Fe", "G4_Si", "G4_W")),   # COCOA has built the first two, not the third
+        broken_mixture("forward_element", forward.format("Fe"), "", "Fe", element.format("Fe", "O", 8, 16)),
+        broken_mixture("forward_same_lookup", forward.format("Sensor0x99"), sensor_lead, "Sensor0x99", sensor_iron),
+        broken_mixture("elements_lead_first", conflict.format("Sensor"), sensor_lead + sensor_iron, "Sensor0x99"),
+        broken_mixture("elements_iron_first", conflict.format("Sensor"), sensor_iron + sensor_lead, "Sensor0x99"),
+        broken_mixture("isotopes_lead_first", conflict.format("Iso"), isotope_lead + isotope_iron + of_isotope, "Ref0x12"),
+        broken_mixture("isotopes_iron_first", conflict.format("Iso"), isotope_iron + isotope_lead + of_isotope, "Ref0x12"),
+        broken_mixture("forward_isotope", forward.format("Iso0x99"), isotope_lead + of_isotope + isotope_iron, "Ref0x12"),
+        broken_mixture("material_as_element", "but Geant4 takes the element 'Fe' instead", oxygen.format("Fe"), "Fe"),
+        broken_mixture("undefined_by_formula", "uses the undefined element 'W'", element.format("Heavy0x99", "W", 74, 200), "W"),
+        ("reserved_undefined", "Referenced material '(COCOA) Galactic' was not found", (use[0], use[1].format("(COCOA) Galactic"))))
 
     def rejected(case):
         name, message, change = case
-        path = edited(name, change)
+        path = change if isinstance(change, Path) else edited(name, change)
         folder, text = run(name, variant(lambda g: g["Tracker_gdml"].update(file=str(path), volumes=["Shell"])),
                            expected=1, message=message)
         lines = [line for line in text.splitlines() if message in line and str(path) in line]

@@ -3,6 +3,7 @@
 #include "G4Element.hh"
 #include "G4ExceptionSeverity.hh"
 #include "G4GDMLParser.hh"
+#include "G4GDMLReadStructure.hh"
 #include "G4IonisParamMat.hh"
 #include "G4Isotope.hh"
 #include "G4LogicalVolume.hh"
@@ -51,12 +52,12 @@ class HiddenNames
 public:
     HiddenNames()
     {
-        Hide(*G4LogicalVolumeStore::GetInstance());
-        Hide(*G4PhysicalVolumeStore::GetInstance());
-        Hide(*G4SolidStore::GetInstance());
-        Hide(*G4Material::GetMaterialTable());
-        Hide(*G4Element::GetElementTable());
-        Hide(*G4Isotope::GetIsotopeTable());
+        HideAll(*G4LogicalVolumeStore::GetInstance());
+        HideAll(*G4PhysicalVolumeStore::GetInstance());
+        HideAll(*G4SolidStore::GetInstance());
+        HideAll(*G4Material::GetMaterialTable());
+        HideAll(*G4Element::GetElementTable());
+        HideAll(*G4Isotope::GetIsotopeTable());
         UpdateMaps();
     }
     ~HiddenNames()
@@ -68,18 +69,23 @@ public:
     HiddenNames(const HiddenNames &) = delete;
     HiddenNames &operator=(const HiddenNames &) = delete;
 
+    // The hidden name starts with a null character, which no name or reference
+    // read from an XML file can contain.
+    template <class Object>
+    void Hide(Object *object)
+    {
+        const G4String name = object->GetName();
+        m_restore.push_back([object, name] { object->SetName(name); });
+        object->SetName(std::string(1, '\0') + name);
+    }
+
 private:
     template <class Store>
-    void Hide(const Store &store)
+    void HideAll(const Store &store)
     {
         for (auto *object : store)
-        {
-            if (!object)
-                continue;
-            const G4String name = object->GetName();
-            m_restore.push_back([object, name] { object->SetName(name); });
-            object->SetName("(COCOA) " + name);
-        }
+            if (object)
+                Hide(object);
     }
 
     // The stores look names up in a map. SetName marks it as outdated, but the
@@ -247,23 +253,204 @@ int CheckInternalOverlaps(G4LogicalVolume *volume, std::set<G4LogicalVolume *> &
     return overlapping;
 }
 
-// Everything that enters the physics tables is equal, to the precision of a
-// value printed with six digits (Geant4's GDML writer).
-bool SameProperties(const G4Material *a, const G4Material *b)
+// Equal to the precision of a value printed with six digits (Geant4's GDML writer).
+bool Same(double x, double y)
 {
-    const auto same = [](double x, double y) { return std::abs(x - y) <= 1e-5 * std::max(std::abs(x), std::abs(y)); };
-    if (a->GetState() != b->GetState() || a->GetNumberOfElements() != b->GetNumberOfElements() ||
-        !same(a->GetDensity(), b->GetDensity()) || !same(a->GetTemperature(), b->GetTemperature()) ||
-        !same(a->GetPressure(), b->GetPressure()) ||
-        !same(a->GetIonisation()->GetMeanExcitationEnergy(), b->GetIonisation()->GetMeanExcitationEnergy()))
+    return std::abs(x - y) <= 1e-5 * std::max(std::abs(x), std::abs(y));
+}
+
+bool SameProperties(const G4Isotope *a, const G4Isotope *b)
+{
+    return a->GetZ() == b->GetZ() && a->GetN() == b->GetN() && Same(a->GetA(), b->GetA());
+}
+
+bool SameProperties(const G4Element *a, const G4Element *b)
+{
+    if (!Same(a->GetZ(), b->GetZ()) || !Same(a->GetA(), b->GetA()) ||
+        a->GetNumberOfIsotopes() != b->GetNumberOfIsotopes())
         return false;
-    for (std::size_t i = 0; i < a->GetNumberOfElements(); ++i)
-        if (!same(a->GetElement(i)->GetZ(), b->GetElement(i)->GetZ()) ||
-            !same(a->GetElement(i)->GetA(), b->GetElement(i)->GetA()) ||
-            !same(a->GetFractionVector()[i], b->GetFractionVector()[i]))
+    for (std::size_t i = 0; i < a->GetNumberOfIsotopes(); ++i)
+        if (!SameProperties(a->GetIsotope(i), b->GetIsotope(i)) ||
+            !Same(a->GetRelativeAbundanceVector()[i], b->GetRelativeAbundanceVector()[i]))
             return false;
     return true;
 }
+
+// Everything that enters the physics tables is equal.
+bool SameProperties(const G4Material *a, const G4Material *b)
+{
+    if (a->GetState() != b->GetState() || a->GetNumberOfElements() != b->GetNumberOfElements() ||
+        !Same(a->GetDensity(), b->GetDensity()) || !Same(a->GetTemperature(), b->GetTemperature()) ||
+        !Same(a->GetPressure(), b->GetPressure()) ||
+        !Same(a->GetIonisation()->GetMeanExcitationEnergy(), b->GetIonisation()->GetMeanExcitationEnergy()))
+        return false;
+    for (std::size_t i = 0; i < a->GetNumberOfElements(); ++i)
+        if (!SameProperties(a->GetElement(i), b->GetElement(i)) ||
+            !Same(a->GetFractionVector()[i], b->GetFractionVector()[i]))
+            return false;
+    return true;
+}
+
+// Reads the materials section entry by entry and stops where Geant4 would use
+// something else than the entry a reference names.
+//
+// Geant4 looks isotopes, elements and materials up by their name without the
+// 0x... suffix, takes the first match, and falls back to the NIST database. So
+// two entries that differ only in the suffix are confused, a reference to an
+// entry further down can find a NIST object, and the fraction of a mixture
+// finds an element rather than a material of the same name. The order of the
+// entries would then decide on the material budget.
+class CheckedReader : public G4GDMLReadStructure
+{
+public:
+    CheckedReader(const std::string &file, HiddenNames &hidden) : m_file(file), m_hidden(hidden) {}
+
+    void MaterialsRead(const xercesc::DOMElement *const section) override
+    {
+        if (m_structure_read)
+            Stop("has a materials section after its structure section");
+        G4cout << "Tracker_gdml: reading materials" << G4endl;
+        for (xercesc::DOMNode *node = section->getFirstChild(); node; node = node->getNextSibling())
+        {
+            const auto *entry = dynamic_cast<const xercesc::DOMElement *>(node);
+            if (!entry)
+                continue;
+            const std::string kind = Transcode(entry->getTagName());
+            const std::string name = Attribute(entry, "name");
+            if (kind == "define")
+                DefineRead(entry);
+            else if (kind == "isotope")
+                Define(kind, name, m_isotopes, *G4Isotope::GetIsotopeTable(), [&] { IsotopeRead(entry); });
+            else if (kind == "element")
+            {
+                for (const std::string &ref : References(entry, "fraction"))
+                    if (!m_isotopes.Has(ref))
+                        m_undefined.insert(ref);
+                Define(kind, name, m_elements, *G4Element::GetElementTable(), [&] { ElementRead(entry); });
+            }
+            else if (kind == "material")
+            {
+                for (const std::string &ref : References(entry, "fraction"))
+                    CheckComponent(name, ref);
+                for (const std::string &ref : References(entry, "composite"))
+                    CheckComponent(name, ref);
+                Define(kind, name, m_materials, *G4Material::GetMaterialTable(), [&] { MaterialRead(entry); });
+            }
+            else
+                Stop("has an unknown entry <" + kind + "> in its materials section");
+        }
+    }
+
+    void StructureRead(const xercesc::DOMElement *const section) override
+    {
+        m_structure_read = true;
+        G4GDMLReadStructure::StructureRead(section);
+    }
+
+    // NIST materials that gave way to an entry of the same name.
+    const std::set<G4Material *> &DisplacedMaterials() const { return m_displaced_materials; }
+
+private:
+    template <class Object>
+    struct Definitions
+    {
+        std::map<std::string, Object *> by_name;           // as in the file
+        std::map<std::string, std::string> by_lookup_name; // without suffix -> first name in the file
+        std::set<const Object *> objects;
+        bool Has(const std::string &name) const { return by_name.count(name) > 0; }
+    };
+
+    [[noreturn]] void Stop(const std::string &problem) const
+    {
+        throw std::runtime_error("Tracker_gdml: " + m_file + " " + problem);
+    }
+
+    std::string Attribute(const xercesc::DOMElement *element, const char *attribute)
+    {
+        XMLCh *key = xercesc::XMLString::transcode(attribute);
+        const std::string value = Transcode(element->getAttribute(key));
+        xercesc::XMLString::release(&key);
+        return value;
+    }
+
+    std::vector<std::string> References(const xercesc::DOMElement *entry, const std::string &tag)
+    {
+        std::vector<std::string> references;
+        for (xercesc::DOMNode *node = entry->getFirstChild(); node; node = node->getNextSibling())
+            if (const auto *child = dynamic_cast<const xercesc::DOMElement *>(node))
+                if (tag == std::string(Transcode(child->getTagName())))
+                    references.push_back(Attribute(child, "ref"));
+        return references;
+    }
+
+    void Displace(G4Material *material)
+    {
+        m_displaced_materials.insert(material);
+        m_hidden.Hide(material);
+    }
+    void Displace(G4Element *element) { m_hidden.Hide(element); }
+    void Displace(G4Isotope *isotope) { m_hidden.Hide(isotope); }
+
+    template <class Object, class Read>
+    void Define(const std::string &kind, const std::string &name, Definitions<Object> &definitions,
+                const std::vector<Object *> &table, const Read &read)
+    {
+        if (m_undefined.count(name))
+            Stop("uses '" + name + "' before defining it as " + kind + "; define it first");
+        const std::string lookup_name = Strip(name);
+        // A NIST object built since the start of the read, for another entry.
+        for (Object *object : std::vector<Object *>(table))
+            if (object && lookup_name == std::string(object->GetName()) && !definitions.objects.count(object))
+                Displace(object);
+        const std::size_t index = table.size();
+        read();
+        // The entry's own object comes first; NIST objects for its components follow.
+        Object *object = table.at(index);
+        const auto first = definitions.by_lookup_name.emplace(lookup_name, name);
+        if (!first.second && !SameProperties(definitions.by_name.at(first.first->second), object))
+            Stop("defines the " + kind + " '" + name + "' and another " + kind + " '" + first.first->second +
+                 "' with different properties; Geant4 looks both up as '" + lookup_name + "', rename one");
+        definitions.by_name.emplace(name, object);
+        definitions.objects.insert(object);
+    }
+
+    // A component of the mixture `user`: GetElement is the reader's own first choice.
+    void CheckComponent(const std::string &user, const std::string &ref)
+    {
+        const std::string lookup_name = Strip(ref);
+        if (!m_elements.Has(ref) && !m_materials.Has(ref))
+            m_undefined.insert(ref);
+        const G4Element *element = GetElement(lookup_name, false);
+        if (!element || m_elements.Has(ref))
+            return;
+        if (m_materials.Has(ref))
+        {
+            // Harmless if the material consists of just that element.
+            const G4Material *material = m_materials.by_name.at(ref);
+            for (const G4Element *component : *material->GetElementVector())
+                if (!Same(component->GetZ(), element->GetZ()) || !Same(component->GetA(), element->GetA()))
+                    Stop("uses the material '" + ref + "' in '" + user + "', but Geant4 takes the element '" +
+                         lookup_name + "' instead; rename the material");
+        }
+        else if (m_elements.objects.count(element) && !m_elements.by_lookup_name.count(lookup_name))
+        {
+            // Found by its symbol: an element of the file with another name.
+            const G4Element *nist = G4NistManager::Instance()->FindOrBuildElement(static_cast<G4int>(element->GetZ()));
+            if (!nist || !Same(nist->GetZ(), element->GetZ()) || !Same(nist->GetA(), element->GetA()))
+                Stop("uses the undefined element '" + ref + "' in '" + user + "', and Geant4 takes the file's element '" +
+                     element->GetName() + "' with that formula, which is not the natural one; define '" + ref + "'");
+        }
+    }
+
+    std::string m_file;
+    HiddenNames &m_hidden;
+    Definitions<G4Isotope> m_isotopes;
+    Definitions<G4Element> m_elements;
+    Definitions<G4Material> m_materials;
+    std::set<std::string> m_undefined;   // references without an entry above them
+    std::set<G4Material *> m_displaced_materials;
+    bool m_structure_read = false;
+};
 } // namespace
 
 std::vector<G4VPhysicalVolume *> GdmlTrackerImport::Place(const Tracker_gdml_var &spec, G4LogicalVolume *mother,
@@ -281,23 +468,25 @@ std::vector<G4VPhysicalVolume *> GdmlTrackerImport::Place(const Tracker_gdml_var
 
     G4cout << "Tracker_gdml: reading " << spec.file << " (md5 " << spec.md5 << ")" << G4endl;
     s_internal_overlaps = OverlapCheck();
-    G4GDMLParser parser;
-    // Geant4 would strip everything after "0x" in every name of every store,
-    // COCOA's included; only the imported names are changed, below.
-    parser.SetStripFlag(false);
-    parser.SetOverlapCheck(false);
     std::set<G4Material *> nist_materials;
     const G4MaterialTable &materials = *G4Material::GetMaterialTable();
     std::size_t materials_end = n_materials;
     G4VPhysicalVolume *world_placement = nullptr;
     {
-        const HiddenNames hidden;
+        HiddenNames hidden;
         const FatalErrorsNameFile fatal_errors(spec.file);
+        CheckedReader reader(spec.file, hidden);
+        G4GDMLParser parser(&reader);
+        // Geant4 would strip everything after "0x" in every name of every store,
+        // COCOA's included; only the imported names are changed, below.
+        parser.SetStripFlag(false);
+        parser.SetOverlapCheck(false);
         parser.Read(spec.file, false);
         world_placement = parser.GetWorldVolume();
 
-        // Geant4 only warns about a repeated name (without the 0x... suffix,
-        // which it removes from material names) and uses the first one.
+        nist_materials = reader.DisplacedMaterials();
+        // The same check across module files (<file name="..."/>), which Geant4
+        // reads with a reader of its own.
         std::map<std::string, const G4Material *> first;
         materials_end = materials.size();   // IsNistMaterial can append NIST materials
         const std::vector<G4Material *> imported(materials.begin() + n_materials, materials.end());

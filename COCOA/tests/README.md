@@ -313,13 +313,14 @@ an address inside a DD4hep-style solid name), COCOA
 must build none of its tracker volumes, and `RunInfo` must record the file, its
 MD5, the volumes and the prefix. With `Check_Geometry_overlap` the internal
 check must find two overlapping boxes, and `RunInfo` must record the numbers of
-checked and overlapping placements, which the validator checks (issue #341).
+checked and overlapping placements, which the validator compares with the configuration (issue #341).
 Materials, an element, solids and volumes of the file whose names are those of
 NIST or COCOA objects must keep the properties given in the file (Materials tree and X0 of a geantino
 through the shell), while a NIST material that the file only refers to must be
 shared with COCOA. Unresolved material, element, solid, volume and world
-references, a material defined twice with different properties and a truncated
-file must stop the run with status 1 and name the file (issue #233). A missing file, an empty volume list, an
+references, a truncated file, references to materials, elements and isotopes defined further
+down, and entries that differ in properties but only in the `0x...` suffix of
+their names (in both orders) must stop the run with status 1 and name the file (issue #233). A missing file, an empty volume list, an
 unknown, ambiguous or world volume, an invalid prefix, a volume sticking out of
 the tracker volume, and the keys of COCOA's tracker or a geometry variation
 must stop the run with status 1. Imported names that look like COCOA's calorimeter cells or iron gap

@@ -305,24 +305,34 @@ def root_seed_problems(run_info: dict) -> list[str]:
 OVERLAP_FIELDS = ("tracker_gdml_placements_checked", "tracker_gdml_placements_overlapping")
 
 
-def overlap_problems(run_info: dict) -> list[str]:
+def overlap_problems(run_info: dict, configs: list[dict | None]) -> list[str]:
     """What is wrong with the result of the overlap check inside an imported tracker (#341) in each
-    complete RunInfo row: both numbers are -1 without a check, else 0 <= overlapping <= checked."""
-    missing = [name for name in OVERLAP_FIELDS if name not in run_info]
+    complete RunInfo row: 0 <= overlapping <= checked if a tracker was imported and the row's
+    configuration has the check on, else both numbers are -1. Without a readable configuration
+    (reported elsewhere) the numbers only have to agree with each other and with the import."""
+    missing = [name for name in (*OVERLAP_FIELDS, "tracker_gdml_file") if name not in run_info]
     if missing:
         return [f"{name} missing" for name in missing]
     problems = [f"{name} is {run_info[name].dtype}, not an integer" for name in OVERLAP_FIELDS
                 if run_info[name].dtype.kind not in "iu"]
     if problems:
         return problems
-    files = run_info.get("tracker_gdml_file", [""] * len(run_info[OVERLAP_FIELDS[0]]))
-    for row, (checked, overlapping, file) in enumerate(zip(*(run_info[name] for name in OVERLAP_FIELDS), files)):
-        if (checked, overlapping) == (-1, -1):
-            continue
-        if not 0 <= overlapping <= checked:
+    for row, (checked, overlapping, file, config) in enumerate(
+            zip(*(run_info[name] for name in OVERLAP_FIELDS), run_info["tracker_gdml_file"], configs)):
+        unchecked = (checked, overlapping) == (-1, -1)
+        if not unchecked and not 0 <= overlapping <= checked:
             problems.append(f"{overlapping} of {checked} placements overlap in row {row}")
-        elif not str(file):
-            problems.append(f"{checked} placements checked without an imported tracker in row {row}")
+            continue
+        geometry = config.get("Geometry_definition") if config is not None else None
+        if not str(file):
+            if not unchecked:
+                problems.append(f"{checked} placements checked without an imported tracker in row {row}")
+        elif isinstance(geometry, dict):
+            # Check_Geometry_overlap_only switches the check on as well.
+            enabled = any(bool(geometry.get(key)) for key in ("Check_Geometry_overlap", "Check_Geometry_overlap_only"))
+            if enabled == unchecked:
+                problems.append(f"{checked} placements checked in row {row}, but its Check_Geometry_overlap is "
+                                + ("on" if enabled else "off"))
     return problems
 
 
@@ -495,16 +505,16 @@ def run_checks(d: Data) -> Checker:
         problems = root_seed_problems(d.run_info)
         c.check(not problems, f"RunInfo.root_random_seed belongs to run_seed ({'; '.join(problems)})")
 
+    configs = [run_configuration(run_info, i) for i in range(n_runs)]
     # Files from before issue #341 have neither field.
     if any(k in run_info for k in OVERLAP_FIELDS):
-        problems = overlap_problems(run_info)
+        problems = overlap_problems(run_info, configs)
         c.check(not problems, f"RunInfo.tracker_gdml_placements_* valid ({'; '.join(problems)})")
         if not problems:
             for row, (checked, overlapping) in enumerate(zip(*(run_info[k] for k in OVERLAP_FIELDS))):
                 if overlapping > 0:
                     print(f"  note: {overlapping} of {checked} placements inside the imported tracker overlap (RunInfo row {row})")
 
-    configs = [run_configuration(run_info, i) for i in range(n_runs)]
     # Written since the first schema-2 file, and valid because COCOA read it.
     # Missing or unreadable means that the layer and truth-graph checks below
     # cannot be done: not a pass (#282).

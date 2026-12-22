@@ -291,7 +291,9 @@ def check_tracks(validate, data, new_failures):
     links = ak.to_list(a["particle_track_idx"])
     links[event] = [t - (t > second) for t in links[event]]
     fewer = ak.with_field(fewer, ak.Array(links), "particle_track_idx")
-    assert not new_failures(fewer), new_failures(fewer)
+    config = dict(validate.run_configuration(data.run_info), Do_superclustering=False)
+    failures = new_failures(fewer, config_json=np.array([json.dumps(config)], dtype=object))
+    assert not failures, failures
 
     # The pion's track given to a photon, with both links changed.
     pdg, track = ak.to_list(a["particle_pdgid"])[0], ak.to_list(a["particle_track_idx"])[0]
@@ -352,7 +354,8 @@ def check_fingerprint(validate, compare, data, sample):
     for field in fields:
         failures = validator(without(data.run_info, field))
         assert len(failures) == 1 and field in failures[0], (field, failures)
-    assert validator({**data.run_info, "geometry_fingerprint_version": np.array([1])}) == ["RunInfo.geometry_fingerprint_version is 2"]
+    assert validator({**data.run_info, "geometry_fingerprint_version": np.array([1])}) == [
+        "RunInfo.geometry_fingerprint_version valid (1 instead of 2 in row 0)"]
     legacy = without(data.run_info, *fields, "run_key")
     legacy["geometry_fingerprint"] = data.run_info["geometry_fingerprint_v1"]
     old = dataclasses.replace(data, run_info=legacy, a=ak.without_field(data.a, "run_key"), keys=[k for k in data.keys if k != "run_key"])
@@ -370,10 +373,25 @@ def check_fingerprint(validate, compare, data, sample):
             compare.compare_run_level(output(ref), output(new), failures, ignore)
         return failures
     info = current.run_level["RunInfo"]
-    legacy = {**without(info, *fields), "geometry_fingerprint": info["geometry_fingerprint_v1"]}
-    assert comparator(legacy, info) == comparator(info, legacy) == comparator(legacy, legacy) == []
+    legacy = {**without(info, *fields, "run_key"), "geometry_fingerprint": info["geometry_fingerprint_v1"]}
+    assert comparator(legacy, info) == comparator(info, legacy, {"run_key"}) == comparator(legacy, legacy) == []
+    assert comparator(info, legacy) == ["RunInfo.run_key"]
+    # A file with a run_key is not a legacy file, also if both files are the same.
+    stripped = {**legacy, "run_key": info["run_key"]}
+    for ref, new in ((stripped, stripped), (stripped, info), (info, stripped)):
+        failures = comparator(ref, new)
+        for side, output_info in (("reference", ref), ("candidate", new)):
+            for field in fields[1:]:
+                assert (f"RunInfo.{field} missing in the {side}" in failures) == (output_info is stripped), (field, side, failures)
+    # The version-1 digest must not stand in for invalid version-2 fields.
+    text = lambda value: np.array([value], dtype=object)
+    for field, value in ((fields[1], np.array([99])), (fields[0], text("")), (fields[0], text("Z" * 32)), (fields[2], text(""))):
+        invalid = {**info, field: value}
+        for ref, new, side in ((legacy, invalid, "candidate"), (invalid, legacy, "reference"), (invalid, invalid, "candidate")):
+            failures = comparator(ref, new)
+            assert any(f.startswith(f"RunInfo.{field} ") and f.endswith(f"in the {side}") for f in failures), (field, side, failures)
     other = {**legacy, "geometry_fingerprint": np.array(["0" * 32], dtype=object)}
-    assert comparator(other, info) == comparator(info, other) == ["RunInfo.geometry_fingerprint"]
+    assert comparator(other, info) == comparator(info, other, {"run_key"}) == ["RunInfo.geometry_fingerprint"]
     for field in fields:
         broken = without(info, field)
         for good in (info, legacy):
@@ -384,6 +402,52 @@ def check_fingerprint(validate, compare, data, sample):
     assert "RunInfo.geometry_fingerprint missing in the reference" in comparator(broken, info)
     assert comparator(without(info, fields[0]), info, {fields[0]}) == []
     print("PASS validator and comparator name each missing geometry-fingerprint field, legacy files still match (#295)", flush=True)
+
+
+def check_lengths(validate, data, new_failures):
+    """Columns with too few rows: reported, no exception, independent checks go on (#272, #314)."""
+    broken = {}
+    for column in data.a.fields:
+        if data.a[column].ndim < 2:
+            continue
+        shortened = ak.with_field(data.a, data.a[column][:, :-1], column)
+        broken[column] = shortened
+    named = ("particle_q", "track_pdgid", "supercluster_track", "supercluster_conv_track")
+    assert set(named) <= set(broken)
+    # An unrelated corruption in every one of them, except where it needs the column itself.
+    event = next(e for e, n in enumerate(ak.to_list(ak.num(data.a["cell_layer"], axis=1))) if n)
+    nucl = next(e for e, n in enumerate(ak.to_list(ak.num(data.a["nucl_dau_px"], axis=1))) if n)
+    silent = []
+    for column, shortened in broken.items():
+        failures = new_failures(set_value(shortened, "nucl_dau_px", float("nan"), nucl) if column != "nucl_dau_px"
+                                else set_value(shortened, "cell_layer", 99, event))
+        other = "nucl_dau_px finite" if column != "nucl_dau_px" else "cell_layer in [0, 6)"
+        assert other in failures, (column, failures)
+        if failures == {other}:
+            silent.append(column)
+        table = column.split("_")[0]
+        if column in named:
+            assert failures == {other, f"{table}_* branches have equal lengths (mismatch: ['{column}'])"}, (column, failures)
+    # The known defect #37 exempts the row count of this one.
+    assert set(silent) <= {"cell_pflow_object_idx"}, silent
+    print(f"PASS validator: {len(broken)} columns shortened one at a time: reported, independent checks go on (#272, #314)", flush=True)
+
+
+def check_supercluster_table(validate, data):
+    """The supercluster table is required where the writer creates it (#314)."""
+    def failures_of(tree="Out_Tree", **options):
+        config = validate.run_configuration(data.run_info)
+        config.update(options)
+        kept = data.a[[k for k in data.a.fields if not k.startswith("supercluster_")]]
+        changed = dataclasses.replace(data, a=kept, keys=list(kept.fields), tree=tree,
+                                      run_info=dict(data.run_info, config_json=np.array([json.dumps(config)], dtype=object)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return validate.run_checks(changed).failures
+    message = "table supercluster_* present (Do_superclustering)"
+    assert failures_of() == failures_of("Low_Tree") == [message]
+    assert failures_of(Do_superclustering=False) == []
+    assert message not in failures_of("High_Tree") and message not in failures_of(Type_of_running="Detector_response")
+    print("PASS validator: missing supercluster table reported only if the run writes one (#314)", flush=True)
 
 
 def check_high_granularity(validate, sample):
@@ -771,6 +835,8 @@ def main():
     check_tracks(validate, data, new_failures)
     check_rows(validate, data, new_failures)
     check_fingerprint(validate, compare, data, sample)
+    check_lengths(validate, data, new_failures)
+    check_supercluster_table(validate, data)
     check_high_granularity(validate, high_sample)
 
     # --- Comparator ------------------------------------------------------------

@@ -756,12 +756,14 @@ Mapping of the former photon branches:
     below the configured number of layers (sublayers in `High_Tree`, read from
     `RunInfo.config_json`);
   - a missing table or column that a check needs is a failure that names it;
-    only the checks that need it are skipped. `particle_calo_*`, `gen_*` and
+    only the checks that need it are skipped, also for a column whose number of
+    rows differs from the rest of its table. `supercluster_*` must exist if the
+    run has `Do_superclustering`. `particle_calo_*`, `gen_*` and
     `run_key` may be absent (older files), but not in part;
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
-    both or neither (files from before #171); in
-    a file with several `RunInfo` rows (merged), one geometry fingerprint for
+    both or neither (files from before #171), and both if there is a `run_key`;
+    the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in
     all rows, every event's `run_key` in a row, `event_id` 0..n-1 within each
     run and unique `(run_key, event_id)`; a file merged with `hadd` fails
     because its `Materials` and `Volumes` are repeated;

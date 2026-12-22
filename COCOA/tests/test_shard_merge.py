@@ -185,7 +185,43 @@ def main():
             source.Get(name).CloneTree(-1).Write()
         target.Close()
         source.Close()
-        reject(path, f"RunInfo has no {column}:")
+        reject(path, f"RunInfo.{column} missing:")
+
+    # ... in every row of every input, also of the first one, which may be a merged file.
+    from array import array
+    v1 = read(merged)[0]["geometry_fingerprint_v1"][0]
+    for name, column, value, expected in (
+            ("version", "geometry_fingerprint_version", 99, "99 instead of 2 in row 1"),
+            ("digest", "geometry_fingerprint", "", "'' is not an MD5 digest (32 hex digits) in row 1"),
+            ("v1_digest", "geometry_fingerprint_v1", "Z" * 32, "is not an MD5 digest (32 hex digits) in row 1"),
+            ("other_v1", "geometry_fingerprint_v1", "0" * 32, f"{'0' * 32} in row 1 differs from {v1} in row 0")):
+        source = ROOT.TFile.Open(str(merged))
+        path = output / f"row_1_{name}.root"
+        target = ROOT.TFile.Open(str(path), "RECREATE")
+        for tree in ("Materials", "Volumes", "Out_Tree"):
+            source.Get(tree).CloneTree(-1).Write()
+        old = source.Get("RunInfo")
+        new = old.CloneTree(0)
+        for row in range(old.GetEntries()):
+            old.GetEntry(row)
+            if row == 1:
+                if isinstance(value, str):
+                    getattr(old, column).replace(0, ROOT.std.string.npos, value)
+                else:
+                    changed = array("i", [value])
+                    new.SetBranchAddress(column, changed)
+            new.Fill()
+        new.Write()
+        target.Close()
+        source.Close()
+        rows = read(path)[0][column]
+        assert len(rows) == 2 and str(rows[1]) == str(value) and str(rows[0]) != str(value), rows
+        reject(path, f"{path}: RunInfo.{column} ")
+        reject(path, expected)
+        # The same as the second input.
+        result = subprocess.run(merge + [str(output / "never.root"), str(files["no_graph"]), str(path)],
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 1 and f"{path}: RunInfo.{column} " in result.stderr and "row 1" in result.stderr, result.stderr
 
     # Only the entry counts matter here. Use the same event branches for
     # both trees and drop the second entry of High_Tree.

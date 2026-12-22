@@ -105,9 +105,14 @@ Two tracks of one conversion leg, a track given to a neutral particle and a
 wrong `track_pdgid` must fail, a leg without a track is valid (issue #272). The
 tracker flag of an end state must be checked with unknown material, and messages
 must give the row in the table, also behind rows without a link (issue #293).
+Every column is shortened in turn: the validator must report it, must not raise,
+and must still find an unrelated corruption. A run with superclustering must have
+the `supercluster_*` table; a run without it and `High_Tree` need not (issue #314).
 Each missing geometry-fingerprint field must be named by the validator and, in
 both directions, by the comparator; a file from before version 2 must still
-match (issue #295).
+match (issue #295). An unknown version, a malformed digest, and a file that has a
+`run_key` but no version fields must fail in the comparison, also against a file
+from before version 2.
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
@@ -226,7 +231,8 @@ rejected, and `util/validate_output.py` must reject the `hadd` of the two
 shards (tables repeated) and of a shard with the other geometry. The merger
 must also reject the first `hadd` as its only input and a file with fewer
 `High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
-field (issue #295). Two shards with truth graph recording
+field, and one that is invalid or differs in the second row of an input
+(issue #295). Two shards with truth graph recording
 on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV

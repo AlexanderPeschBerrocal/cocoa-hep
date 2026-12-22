@@ -98,6 +98,31 @@ OPTIONAL_GROUPS = (
 COMPANION_TABLES = ("particle", "conv_el", "track", "cell")
 
 MD5_HEX = re.compile(r"[0-9a-f]{32}")
+FINGERPRINT_FIELDS = ("geometry_fingerprint", "geometry_fingerprint_version", "geometry_fingerprint_v1")
+
+
+def fingerprint_problems(run_info: dict) -> list[tuple[str, str]]:
+    """(field, problem) for every missing or malformed geometry-fingerprint field, in all RunInfo rows.
+
+    Also used by compare_outputs.py and merge_outputs.py. Files from before issue
+    #171 have only geometry_fingerprint; files with a run_key (#124) are newer and
+    have all three fields (#295). Only the format is checked: 32 lower-case
+    hexadecimal digits, as TMD5 writes them (#160). A well-formed fingerprint does
+    not authenticate the geometry; compare it with a reference file for that.
+    """
+    versioned = any(k in run_info for k in (*FINGERPRINT_FIELDS[1:], "run_key"))
+    problems = []
+    for name in FINGERPRINT_FIELDS if versioned else FINGERPRINT_FIELDS[:1]:
+        if name not in run_info:
+            problems.append((name, "missing"))
+            continue
+        for row, value in enumerate(run_info[name]):
+            if name == "geometry_fingerprint_version":
+                if value != 2:
+                    problems.append((name, f"{value} instead of 2 in row {row}"))
+            elif not MD5_HEX.fullmatch(str(value)):
+                problems.append((name, f"{str(value)!r} is not an MD5 digest (32 hex digits) in row {row}"))
+    return problems
 
 
 class MissingColumn(Exception):
@@ -105,14 +130,16 @@ class MissingColumn(Exception):
 
 
 class Columns:
-    """The event tree; reading an absent column raises MissingColumn."""
+    """The event tree; reading an absent column raises MissingColumn, and so does one whose
+    row counts differ from those of its table: it cannot be combined with the other columns."""
 
     def __init__(self, a: ak.Array, keys: list[str]) -> None:
         self.a, self.keys, self.read = a, set(keys), set()
+        self.mismatched: set[str] = set()
 
     def __getitem__(self, column: str) -> ak.Array:
         self.read.add(column)
-        if column not in self.keys:
+        if column not in self.keys or column in self.mismatched:
             raise MissingColumn(column)
         return self.a[column]
 
@@ -123,7 +150,7 @@ class Checker:
         self.failures: list[str] = []
         self.known: list[str] = []
         self.passed = 0
-        self.missing: set[str] = set()       # columns reported as missing
+        self.missing: set[str] = set()       # columns reported as missing or of the wrong length
         self.columns: Columns | None = None  # what the checks read (for the tests)
 
     @contextmanager
@@ -223,6 +250,11 @@ def at_linked(column: ak.Array, index: ak.Array, otherwise) -> ak.Array:
     return ak.fill_none(column[ak.mask(index, index >= 0)], otherwise, axis=1)
 
 
+def same_rows(x: ak.Array, y: ak.Array) -> bool:
+    """Both have the same number of rows in every event."""
+    return np.array_equal(ak.to_numpy(ak.num(x, axis=1)), ak.to_numpy(ak.num(y, axis=1)))
+
+
 def first_failure(ok: ak.Array) -> str:
     """' (first at event E, row R)' for the first False of a per-event boolean array, else ''.
     The array must have one entry per table row: a filtered one gives wrong row numbers."""
@@ -311,33 +343,17 @@ def run_checks(d: Data) -> Checker:
     c.check(bool(np.all(run_info["schema_version"] == 2)), "RunInfo.schema_version == 2")
     c.check(int(np.sum(run_info["n_events_processed"])) == n_events,
             "RunInfo.n_events_processed (summed over the RunInfo rows) equals the number of entries")
-    has_fingerprint = "geometry_fingerprint" in run_info
-    c.check(has_fingerprint, "RunInfo.geometry_fingerprint present")
+    problems = fingerprint_problems(run_info)
+    for name in FINGERPRINT_FIELDS:
+        found = [problem for field, problem in problems if field == name]
+        c.check(not found, f"RunInfo.{name} valid ({'; '.join(found)})")
     if merged:
-        if has_fingerprint:
-            # One Materials/Volumes index space for all runs needs one geometry (#124).
-            c.check(len(set(map(str, run_info["geometry_fingerprint"]))) == 1,
-                    "all RunInfo rows have the same geometry_fingerprint (files with different geometries "
+        # One Materials/Volumes index space for all runs needs one geometry (#124).
+        for name in (k for k in FINGERPRINT_FIELDS if k in run_info):
+            c.check(len(set(map(str, run_info[name]))) == 1,
+                    f"all RunInfo rows have the same {name} (files with different geometries "
                     "cannot share Materials and Volumes)")
         c.check("run_key" in run_info, "RunInfo.run_key present (needed to assign the events of a merged file to its runs)")
-    # Only the format: 32 lower-case hexadecimal digits, as TMD5 writes them
-    # (issue #160: the length alone passed 32 copies of "Z"). A well-formed
-    # fingerprint does not authenticate the geometry; compare it with the
-    # fingerprint of a reference file for that (util/compare_outputs.py).
-    def digests(field):
-        return all(MD5_HEX.fullmatch(str(value)) for value in run_info[field])
-    if has_fingerprint:
-        c.check(digests("geometry_fingerprint"), "RunInfo.geometry_fingerprint has the format of an MD5 digest (32 hex digits)")
-    # Files from before issue #171 have neither field, files with a run_key
-    # (#124) are newer (#295).
-    version_fields = ("geometry_fingerprint_version", "geometry_fingerprint_v1")
-    if any(k in run_info for k in (*version_fields, "run_key")):
-        lost = [k for k in version_fields if k not in run_info]
-        c.check(not lost, f"RunInfo has geometry_fingerprint_version and geometry_fingerprint_v1 (missing: {', '.join(lost)})")
-        if "geometry_fingerprint_version" in run_info:
-            c.check(bool(np.all(run_info["geometry_fingerprint_version"] == 2)), "RunInfo.geometry_fingerprint_version is 2")
-        if "geometry_fingerprint_v1" in run_info:
-            c.check(digests("geometry_fingerprint_v1"), "RunInfo.geometry_fingerprint_v1 has the format of an MD5 digest")
     if str(run_info["cocoa_git_commit"][0]) == "unknown":
         print("  note: RunInfo.cocoa_git_commit is 'unknown' (built outside a git checkout)")
     variation_keys = ("geometry_variation_name", "geometry_variation_source", "geometry_variation_json")
@@ -428,14 +444,21 @@ def run_checks(d: Data) -> Checker:
                 c.check(False, f"table {table}_* present")
             continue
         counts = {b: ak.to_numpy(ak.num(d.a[b], axis=1)) for b in branches}
-        reference = next(iter(counts.values()))
-        mismatched = [b for b, n in counts.items() if not np.array_equal(n, reference)]
+        # The row counts most columns agree on, so that one bad column does not
+        # take the table with it. Checks that need a bad column are skipped.
+        reference = Counter(n.tobytes() for n in counts.values()).most_common(1)[0][0]
+        mismatched = [b for b, n in counts.items() if n.tobytes() != reference]
+        a.mismatched.update(mismatched)
+        c.missing.update(mismatched)
         c.check(not mismatched, f"{table}_* branches have equal lengths (mismatch: {mismatched[:3]})")
-        length[table] = ak.num(d.a[branches[0]], axis=1)
+        length[table] = ak.num(d.a[next(b for b in branches if b not in mismatched)], axis=1)
     if standard:
         # Written in every Standard run, if only with empty rows.
         for table in ("cell", "track") if d.tree == "High_Tree" else ("cell", "track", "topo"):
             c.check(table in length, f"table {table}_* present")
+    if d.tree != "High_Tree" and any(config and config.get("Type_of_running", "Standard") == "Standard"
+                                     and config.get("Do_superclustering", False) for config in configs):
+        c.check("supercluster" in length, "table supercluster_* present (Do_superclustering)")   # #314
     # Row counts of the other tree (High_Tree -> Low_Tree, Low_Tree -> cells of
     # High_Tree). Without usable counts the checks that need them are skipped
     # and the reason is a failure (#311).
@@ -474,8 +497,9 @@ def run_checks(d: Data) -> Checker:
             c.check(np.array_equal(ak.to_numpy(ak.num(a["cell_pflow_object_idx"], axis=1)), ak.to_numpy(length["cell"])),
                     "cell_pflow_object_idx has one row per cell")
         if "cell_parent_list" in keys and "cell_parent_energy" in keys:   # else reported below
-            c.check(bool(ak.all(ak.num(a["cell_parent_energy"], axis=2) == ak.num(a["cell_parent_list"], axis=2))),
-                    "cell_parent_energy entries align with cell_parent_list")
+            with c.block():
+                c.check(bool(ak.all(ak.num(a["cell_parent_energy"], axis=2) == ak.num(a["cell_parent_list"], axis=2))),
+                        "cell_parent_energy entries align with cell_parent_list")
     if "track" in length:
         layers = [k for k in keys if k.startswith("track_") and "_layer_" in k]
         ok = all(np.array_equal(ak.to_numpy(ak.num(a[k], axis=1)), ak.to_numpy(length["track"])) for k in layers)
@@ -488,16 +512,17 @@ def run_checks(d: Data) -> Checker:
         lost = [k for k in (f"track_{axis}_layer_{i}" for i in range(n_track_layers) for axis in "xyz") if k not in keys]
         c.check(not lost, f"track_{{x,y,z}}_layer_<i> present for the {n_track_layers} calorimeter layers (missing: {', '.join(lost)})")
     if "supercluster" in length and "supercluster_topos" in keys:
-        c.check(np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"])),
-                "supercluster_topos has one row per supercluster")
-        if "supercluster_N" in keys and np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)),
-                                                       ak.to_numpy(ak.num(a["supercluster_N"], axis=1))):
-            same = ak.num(a["supercluster_topos"], axis=2) == a["supercluster_N"]
-            c.check(bool(ak.all(same)), "supercluster_N is the number of supercluster_topos entries" + first_failure(same))
+        topos_ok = np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"]))
+        c.check(topos_ok, "supercluster_topos has one row per supercluster")
+        if topos_ok and "supercluster_N" in keys:
+            with c.block():
+                same = ak.num(a["supercluster_topos"], axis=2) == a["supercluster_N"]
+                c.check(bool(ak.all(same)), "supercluster_N is the number of supercluster_topos entries" + first_failure(same))
     if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "particle" in length:
         c.check(np.array_equal(ak.to_numpy(ak.num(a["particle_to_node_idx"], axis=1)), ak.to_numpy(length["particle"])),
                 "particle_to_node_idx has one row per particle")
-        c.check(bool(ak.all(ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2))),
+        c.check(same_rows(a["particle_to_node_idx"], a["particle_to_node_weight"])
+                and bool(ak.all(ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2))),
                 "particle_to_node_weight entries align with particle_to_node_idx")
     for jet, constituents in JETS.items():
         branch = f"{jet}_jet_constituents_jetIndex"
@@ -551,7 +576,7 @@ def run_checks(d: Data) -> Checker:
             if config is None:
                 print("  note: truth graph not checked against the run (configuration undetermined)" + label)
             elif not config.get("Save_truth_particle_graph", False):
-                no_graph = all(bool(ak.all(ak.num(a[k][events], axis=1) == 0)) for k in keys if k.startswith("node_"))
+                no_graph = all(bool(ak.all(ak.num(d.a[k][events], axis=1) == 0)) for k in keys if k.startswith("node_"))
                 with c.block():
                     c.check(no_graph and bool(ak.all(a["particle_truth_node_idx"][events] == -1)),
                             "no truth graph without Save_truth_particle_graph (node_* empty, particle_truth_node_idx -1)" + label)

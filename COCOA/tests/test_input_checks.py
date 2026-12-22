@@ -68,6 +68,10 @@ import tempfile
 import uproot
 
 
+# uproot's default file source can stall in LCG_109 (see #332).
+LOCAL = uproot.source.file.MultithreadedFileSource
+
+
 def md5(path):
     return hashlib.md5(Path(path).read_bytes()).hexdigest()
 
@@ -107,7 +111,7 @@ def main():
         return result.returncode, (folder / "run.log").read_text(errors="replace")
 
     def events(path):
-        with uproot.open(path) as f:
+        with uproot.open(path, handler=LOCAL) as f:
             return f["Out_Tree"].num_entries, str(f["RunInfo"].arrays(["macro_applied"], library="np")
                                                   ["macro_applied"][0])
 
@@ -372,7 +376,7 @@ def main():
         variant = {k: v for k, v in config.items() if k != "Type_of_running"}
         status, _ = run(folder, ["-o", "out.root"], text=json.dumps(variant))
         assert status == 0, f"exit {status}"
-        with uproot.open(folder / "out.root") as f:
+        with uproot.open(folder / "out.root", handler=LOCAL) as f:
             assert {"particle_pdgid", "cell_e"} <= set(f["Out_Tree"].keys())
             assert str(f["RunInfo"]["type_of_running"].array(library="np")[0]) == "Standard"
 
@@ -403,7 +407,7 @@ def main():
     def geantino_mode_gun(folder):
         status, _ = run(folder, ["-o", "out.root"], text=geantino_config, mac=gun + "/run/beamOn 2\n")
         assert status == 0, f"exit {status}"
-        with uproot.open(folder / "out.root") as f:
+        with uproot.open(folder / "out.root", handler=LOCAL) as f:
             x0 = f["Out_Tree"]["geantino_radiation_length_layers"].array(library="np")
         assert len(x0) == 2 and all(sum(row) > 0 for row in x0), x0
 

@@ -450,8 +450,15 @@ an unknown line before the first vertex made it hang). The weight counts must
 agree (issue #263: HepMC2 hung when they did not): an N record naming more or
 fewer weights than the E record lists, an N record whose name count and quoted
 names disagree, and an E record with a missing or an extra weight value are
-rejected. Named and unnamed weights, a name with a space, random states and an
-empty `N 0` record are read with their values. All four MeV/GeV and
+rejected. Each weight must be a whole finite number (`foo`, `nan`, `2abc`, `inf`,
+`1e999` and `0x1p3` are rejected; HepMC2 read `foo` and `nan` as 0 and `2abc` as
+2) and each random state an integer. N records with two equal names (HepMC2 kept
+one, losing a weight), text after the last name, an unclosed or unquoted name
+are rejected, and so are counts of `LONG_MAX` (they overflowed the field
+arithmetic) or beyond the range of `long` in the random-state, weight and name
+fields. Named and unnamed weights, a name with a space, a negative weight in
+scientific notation, random states and an empty `N 0` record are read with
+their values. All four MeV/GeV and
 mm/cm combinations give the same Geant4 primary, and a file from HepMC2's own
 writer with all optional records reads unchanged.
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.

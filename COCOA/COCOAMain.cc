@@ -52,6 +52,7 @@
 
 #include "Config_reader_func.hh"
 #include "Config_reader_var.hh"
+#include "CSVReader.hh"
 
 #include "RunTest.hh"
 
@@ -59,6 +60,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include "TSystem.h"
 #include "TUrl.h"
 #include <iostream>
 #include <cstdint>
@@ -118,6 +120,17 @@ static void check_output_writable(const std::string &path)
 		            url.GetFile() + "' (protocol '" + url.GetProtocol() + "', options '" +
 		            url.GetOptions() + "', anchor '" + url.GetAnchor() +
 		            "'); '?', '#' and URL prefixes are not supported");
+	// TFile also expands environment variables and '~' in the name
+	// (TSystem::ExpandPathName), after these checks: "$VAR.root" replaced a
+	// read-only file named by $VAR, and RunInfo recorded the unexpanded name
+	// (issue #268). Such names are rejected.
+	TString expanded(path.c_str());
+	const bool expansion_failed = gSystem->ExpandPathName(expanded);
+	if (expansion_failed || std::string(expanded.Data()) != path)
+		fatal_error("output path " + path + " contains an environment variable or '~', which ROOT would " +
+		            (expansion_failed ? std::string("fail to expand")
+		                              : "expand to '" + std::string(expanded.Data()) + "'") +
+		            "; give the expanded path");
 	const fs::path file(path);
 	fs::path directory = file.parent_path();
 	if (directory.empty())
@@ -499,6 +512,9 @@ int main(int argc, char **argv)
 			roles.push_back({"tracker geometry variation", config_var.tracker_variation.source, false});
 		if (config_var.tracker_gdml.Enabled())
 			roles.push_back({"tracker GDML", config_var.tracker_gdml.file, false});
+		// Read when the first run starts, after the checks below (issue #267).
+		for (const auto &table : CSVReader::TablePaths())
+			roles.push_back({"calibration table", table, false});
 		if (input_file_path != "")
 			roles.push_back({"HepMC input (--input)", input_file_path, false});
 		else

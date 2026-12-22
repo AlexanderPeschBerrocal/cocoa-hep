@@ -255,7 +255,9 @@ in `conv_el_*` is `track_parent_idx - len(particle_*)`.
 
 With `/generator/select particleGun` (`macro/Geant4Gun/geantino_scan.in`), each
 event is one geantino from the origin. Another generator (HepMC, Pythia) stops
-the run with status 1 (issue #157: it wrote all-zero scan rows at η = φ = 0). Its direction is drawn uniformly in
+the run with status 1 when the run starts, before the ROOT output is opened
+(issue #157: it wrote all-zero scan rows at η = φ = 0; issue #317: the check came
+after an existing output had been replaced). Its direction is drawn uniformly in
 
 ```
 /generator/geantino/eta -3 3                    # default -3 3; |eta| <= 10

@@ -31,9 +31,13 @@
 #include "HepMCG4AsciiReader.hh"
 #include "HepMCG4AsciiReaderMessenger.hh"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <locale>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -68,6 +72,55 @@ long CountField(const std::vector<std::string>& tokens, std::size_t index)
   } catch (const std::exception&) {
     return -1;
   }
+}
+
+// A HepMC2 weight: the whole token is a finite number. HepMC2 reads "2abc" as
+// 2 and "foo" or "nan" as 0 without an error (issue #263).
+bool IsWeight(const std::string& token)
+{
+  std::istringstream stream(token);
+  stream.imbue(std::locale::classic());
+  double value = 0.;
+  return (stream >> value) && (stream >> std::ws).eof() && std::isfinite(value);
+}
+
+// A random state: the whole token is an integer.
+bool IsRandomState(const std::string& token)
+{
+  try {
+    std::size_t used = 0;
+    std::stol(token, &used);
+    return used == token.size();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+// The quoted names of an N record (N n_names "name" ...). Returns false unless
+// the record holds exactly n_names quoted names, all different, and nothing
+// else: HepMC2 kept only one of two equal names, losing a weight, and ignored
+// text after the last name (issue #263).
+bool ParseWeightNames(const std::string& line, std::vector<std::string>& names)
+{
+  const std::vector<std::string> tokens = Tokens(line);
+  const long n_names = CountField(tokens, 1);
+  if (n_names < 0) return false;
+  // After the record key and the count.
+  std::size_t pos = line.find_first_not_of(" \t", 1);
+  pos = line.find_first_of(" \t", pos);
+  names.clear();
+  std::set<std::string> seen;
+  for (long i = 0; i < n_names; ++i) {
+    pos = line.find_first_not_of(" \t", pos);
+    if (pos == std::string::npos || line[pos] != '"') return false;
+    const std::size_t end = line.find('"', pos + 1);
+    if (end == std::string::npos) return false;
+    const std::string name = line.substr(pos + 1, end - pos - 1);
+    if (!seen.insert(name).second) return false;
+    names.push_back(name);
+    pos = end + 1;
+  }
+  return line.find_first_not_of(" \t", pos) == std::string::npos;
 }
 }
 
@@ -160,13 +213,39 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
          std::to_string(line_number));
   }
 
-  // E number nmpi scale alphaQCD alphaQED process_id signal_vertex n_vertices ...
+  // E number nmpi scale alphaQCD alphaQED process_id signal_vertex n_vertices
+  //   beam1 beam2 n_random [random states] n_weights [weights]
   const std::vector<std::string> event_tokens = Tokens(line);
   const long declared_vertices = CountField(event_tokens, 8);
   event_id = "event " + (event_tokens.size() > 1 ? event_tokens[1] : "?") +
                                " (line " + std::to_string(event_line) + ")";
   if (declared_vertices < 0)
     Fail(event_id + " has a malformed E record");
+  // HepMC2 reads a declared weight without a value as a weight and ignores
+  // values after the last one, so the E record must list exactly the random
+  // states and weights it declares, each a valid number (issue #263). The
+  // counts are compared with the fields present, never added, so that a huge
+  // count cannot overflow.
+  const long fields = static_cast<long>(event_tokens.size());
+  const long n_random = CountField(event_tokens, 11);
+  if (n_random < 0 || n_random > fields - 13)
+    Fail(event_id + " has a malformed E record: no valid random-state count, or fewer fields than"
+         " it declares random states");
+  const long n_weights = CountField(event_tokens, 12 + n_random);
+  if (n_weights < 0)
+    Fail(event_id + " has a malformed E record: no valid weight count after " +
+         std::to_string(n_random) + " random states");
+  if (n_weights != fields - 13 - n_random)
+    Fail(event_id + " has a malformed E record: it declares " + std::to_string(n_weights) +
+         " weights, but " + std::to_string(fields - 13 - n_random) + " fields follow the weight count");
+  for (long i = 0; i < n_random; ++i)
+    if (!IsRandomState(event_tokens[12 + i]))
+      Fail(event_id + " has a malformed E record: random state " + std::to_string(i) + " '" +
+           event_tokens[12 + i] + "' is not an integer");
+  for (long i = 0; i < n_weights; ++i)
+    if (!IsWeight(event_tokens[13 + n_random + i]))
+      Fail(event_id + " has a malformed E record: weight " + std::to_string(i) + " '" +
+           event_tokens[13 + n_random + i] + "' is not a finite number");
 
   std::string record = line + "\n";
   long vertices = 0, particles = 0, declared_particles = 0;
@@ -191,6 +270,18 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
              " (the records before the first vertex must be at most one each of N, U, C, H, F,"
              " in this order)");
       next_header = header + 1;
+      if (line[0] == 'N') {
+        // HepMC2 stalls when the number of names differs from the number of
+        // weights in the E record (issue #263).
+        std::vector<std::string> names;
+        if (!ParseWeightNames(line, names))
+          Fail(event_id + " has a malformed N record" + where +
+               ": it must give the number of weight names, then exactly that many different names"
+               " in double quotes, and nothing else");
+        if (static_cast<long>(names.size()) != n_weights)
+          Fail(event_id + " names " + std::to_string(names.size()) + " weights in its N record" + where +
+               ", but its E record lists " + std::to_string(n_weights));
+      }
       if (line[0] == 'U') {
         const std::vector<std::string> units = Tokens(line);
         if (units.size() != 3 || (units[1] != "MEV" && units[1] != "GEV") ||

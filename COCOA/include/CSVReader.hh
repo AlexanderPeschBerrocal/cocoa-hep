@@ -3,7 +3,7 @@
 
 #include <cmath>
 #include <string>
-#include "vector"
+#include <vector>
 #include "TH1.h"
 #include "TH2.h"
 #include "TH3.h"
@@ -18,6 +18,10 @@ class CSVReader
                          double max_value = HUGE_VAL);
         void read_record(TH3F &hist, std::string filename);
         void FillTrackingConfig() ;
+        // The tracking and PFlow tables read at the start of a run, relative
+        // to the working directory. COCOAMain checks them as inputs, so that
+        // no output of the job can replace them (issue #267).
+        static const std::vector<std::string> &TablePaths();
         static CSVReader &GetInstance() 
         {
             static CSVReader csv; 

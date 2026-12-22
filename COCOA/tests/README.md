@@ -54,7 +54,9 @@ failure during the run (a file-size limit standing in for a full disk). An
 output name that ROOT reads as a URL (`out.root?reproducible`, `#anchor`,
 `file:` prefix) is rejected before anything is written, and a read-only file of
 that name keeps its content and mode (issue #181: ROOT replaced it, because
-the checks tested the literal name). Tracking tables that are empty,
+the checks tested the literal name). Environment variables and `~` in the output
+name are rejected in the same way; `test_input_checks.py` covers them (issue
+#268). Tracking tables that are empty,
 header-only, have the wrong number of columns, a field that is not a finite
 number, decreasing bin edges, or an efficiency outside [0, 1] or a negative
 resolution stop the run before any event without an output file (issue #182:
@@ -329,13 +331,20 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
 
-The input-check suite (about 30 seconds, 39 cases in parallel) covers issues
-#149-#152, #100, #114 and #157. An output that names an input or another output (`-o` equal to
+The input-check suite (about 30 seconds, 49 cases in parallel) covers issues
+#149-#152, #100, #114, #157, #267, #268 and #317. An output that names an input or another output (`-o` equal to
 `-c`, a relative alias of the macro, a symbolic link to the configuration, a
 hard link to the `--input` file, the HepMC file opened by the macro, a geometry
 JSON at the ROOT output or at the `-g` variation file) stops the run with
 status 1, leaving the input's checksum unchanged; an old output is still
-replaced. "/control/echo next # /run/beamOn 1" and a macro of only a comment
+replaced. The tracking and PFlow tables are inputs too (issue #267: `-o` naming
+one replaced it with a ROOT file): `-o` naming the efficiency or d0 table or an
+alias of a PFlow template, and a geometry JSON at a table's path, are rejected
+and all tables keep their checksums. These cases work on copies of the tables.
+`-o '$VAR.root'` with `VAR` naming a read-only file, with `VAR` unset, and `-o
+'~/out.root'` are rejected; the read-only file keeps its contents and mode and
+nothing else is written (issue #268: ROOT expanded the name after the checks
+and replaced the file). "/control/echo next # /run/beamOn 1" and a macro of only a comment
 run no events and stop with status 1, with and without `--nevents`; an inline
 comment after `/run/beamOn` is dropped, an echo mentioning
 `/generator/hepmcAscii/open` is kept with `--input`, and `/run/beamOn 0` or
@@ -347,7 +356,10 @@ A second `/run/beamOn` with events is rejected (it replaced the first run's
 output), `/run/beamOn 0` before and after the run is accepted; a
 `Type_of_running` typo (with a suggestion) is rejected and a missing key runs
 `Standard`; `Detector_Geantino` with a HepMC macro is rejected and two gun
-events give non-zero scan rows.
+events give non-zero scan rows. The generator is checked before the ROOT output
+is opened (issue #317: a rejected run had already replaced an existing output):
+with HepMC, Pythia8 and HepMC selected in a nested macro, an existing output
+keeps its contents, and a new output path stays absent.
 
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every
@@ -434,7 +446,19 @@ each of N, U, C, H and F before the first vertex, in this order, then V and P.
 Unsupported units (`U KEV MM`, `U MEV M`), a second U record, unknown lines and
 comments are rejected with the file, event and line (issue #168: HepMC2 kept
 reading, and a second `U GEV MM` multiplied the energies by 1000; issue #169:
-an unknown line before the first vertex made it hang). All four MeV/GeV and
+an unknown line before the first vertex made it hang). The weight counts must
+agree (issue #263: HepMC2 hung when they did not): an N record naming more or
+fewer weights than the E record lists, an N record whose name count and quoted
+names disagree, and an E record with a missing or an extra weight value are
+rejected. Each weight must be a whole finite number (`foo`, `nan`, `2abc`, `inf`,
+`1e999` and `0x1p3` are rejected; HepMC2 read `foo` and `nan` as 0 and `2abc` as
+2) and each random state an integer. N records with two equal names (HepMC2 kept
+one, losing a weight), text after the last name, an unclosed or unquoted name
+are rejected, and so are counts of `LONG_MAX` (they overflowed the field
+arithmetic) or beyond the range of `long` in the random-state, weight and name
+fields. Named and unnamed weights, a name with a space, a negative weight in
+scientific notation, random states and an empty `N 0` record are read with
+their values. All four MeV/GeV and
 mm/cm combinations give the same Geant4 primary, and a file from HepMC2's own
 writer with all optional records reads unchanged.
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.

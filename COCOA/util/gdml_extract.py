@@ -13,6 +13,9 @@ sits at the same place in the world of the output.
 inside the kept volumes (e.g. a timing layer inside a tracker envelope). The
 space it occupied keeps the material of its mother.
 
+--require fails unless a volume of that name is placed somewhere inside the
+kept volumes (e.g. to make sure that a timing layer is in the output).
+
 Auxiliary information (per-volume production cuts, regions in <userinfo>) is
 dropped by default: COCOA does not import it (--keep-auxiliary keeps it).
 
@@ -64,7 +67,7 @@ def daughter_refs(volume):
     return refs
 
 
-def extract(root, keep_names, keep_auxiliary=False, drop_names=()):
+def extract(root, keep_names, keep_auxiliary=False, drop_names=(), require_names=()):
     structure = root.find("structure")
     volumes = {volume.get("name"): volume for volume in structure}
     world = root.find("setup/world").get("ref")
@@ -107,6 +110,11 @@ def extract(root, keep_names, keep_auxiliary=False, drop_names=()):
             continue
         inside.add(name)
         stack.extend(daughter_refs(volumes[name]))
+
+    placed_inside = {strip(ref) for name in inside for ref in daughter_refs(volumes[name])}
+    for name in require_names:
+        if name not in placed_inside:
+            raise SystemExit(f"gdml_extract: no volume '{name}' is placed inside the kept volumes")
 
     # Mothers on a path from the world to a kept volume.
     ancestors = set()
@@ -206,13 +214,15 @@ def main(argv=None):
                         help="logical volume to keep with its contents (name without the 0x suffix); repeatable")
     parser.add_argument("--drop", action="append", default=[], metavar="VOLUME",
                         help="volume to remove, with its contents, wherever it is placed; repeatable")
+    parser.add_argument("--require", action="append", default=[], metavar="VOLUME",
+                        help="fail unless this volume is placed inside a kept volume; repeatable")
     parser.add_argument("--keep-auxiliary", action="store_true",
                         help="keep per-volume auxiliary information and <userinfo> (regions)")
     args = parser.parse_args(argv)
 
     tree = ET.parse(args.input)
     root = tree.getroot()
-    summary = extract(root, args.keep, args.keep_auxiliary, args.drop)
+    summary = extract(root, args.keep, args.keep_auxiliary, args.drop, args.require)
 
     provenance = (
         "\n  Extracted by COCOA/util/gdml_extract.py\n"

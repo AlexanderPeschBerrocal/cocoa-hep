@@ -9,6 +9,8 @@ Checks:
   drops other daughters, unused solids, materials and elements; every
   reference in the output is defined;
 - --drop removes a volume wherever it is placed inside the kept volumes;
+- --require accepts a volume placed inside a kept volume and rejects one that
+  is placed elsewhere, dropped, or itself the kept volume (issue #236);
 - the output is deterministic and its provenance comment is valid XML (no
   "--" inside the comment) and records the input checksum and the options;
 - unknown, ambiguous, and kept-and-dropped volumes are rejected.
@@ -91,11 +93,20 @@ def main():
     assert "dropped volumes: Shell (1 placements)" in holder.read_text().split("-->")[0]
     print("PASS drop: the volume and what only it used are removed", flush=True)
 
+    required, _ = extract(folder, "require", "--keep", "Holder", "--require", "Shell")
+    plain, _ = extract(folder, "require_plain", "--keep", "Holder")
+    assert required.read_bytes() == plain.read_bytes(), "--require changed the output"
+    print("PASS require: a volume inside the kept one accepted", flush=True)
+
     # --- rejected -------------------------------------------------------------
     for name, options, message in (("unknown", ("--keep", "Nope"), "no volume named 'Nope'"),
                                    ("ambiguous", ("--keep", "Dup"), "'Dup' is ambiguous"),
                                    ("unknown_drop", ("--keep", "Shell", "--drop", "Nope"), "no volume named 'Nope' to drop"),
-                                   ("kept_and_dropped", ("--keep", "Shell", "--drop", "Shell"), "both kept and dropped")):
+                                   ("kept_and_dropped", ("--keep", "Shell", "--drop", "Shell"), "both kept and dropped"),
+                                   ("required_elsewhere", ("--keep", "Holder", "--require", "Slab"), "no volume 'Slab' is placed inside"),
+                                   ("required_dropped", ("--keep", "Holder", "--drop", "Shell", "--require", "Shell"),
+                                    "no volume 'Shell' is placed inside"),
+                                   ("required_itself", ("--keep", "Shell", "--require", "Shell"), "no volume 'Shell' is placed inside")):
         _, out = extract(folder, name, *options, expected=1)
         assert message in out, (name, out)
         print(f"PASS {name}: rejected", flush=True)

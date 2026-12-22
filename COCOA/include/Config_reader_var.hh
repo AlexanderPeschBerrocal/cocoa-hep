@@ -2,6 +2,7 @@
 #define __CONFIG_READER_VAR_H__
 
 #include <string>
+#include <utility>
 #include <vector>
 #include "G4NistManager.hh"
 #include "TrackerGeometryVariation.hh"
@@ -178,6 +179,9 @@ public:
     // Identity of the run's inputs (RunInfo.run_key, Out_Tree.run_key), set when
     // the run starts; (run_key, event_id) identifies an event (issue #124).
     long long   run_key = -1;
+    // Outputs of the job (role, path), checked by COCOAMain before the run. The
+    // HepMC reader refuses to open one of them as input (issue #309).
+    std::vector<std::pair<std::string, std::string>> job_outputs;
     unsigned int root_random_seed = 0; // seed of ROOT's gRandom, derived from run_seed (issue #31)
     int         n_events_requested = -1;
 

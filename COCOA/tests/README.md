@@ -162,7 +162,8 @@ tracker X0 per |eta| bin within 2 %. Invalid `Layer_backing_*` values
 and a `null` inside an array), and a 6 mm backing that pushes the detailed
 services into the cable bundle, must stop the run with status 1. Each backing
 key alone must change only itself; with the other key removed from the
-configuration it must take its own default, 350 µm or G4_Fe (issue #281:
+configuration it must take its own default, 350 µm or G4_Fe, both in `RunInfo`
+and in the 39 backing volumes of the exported GDML (issue #281:
 `config_minbias.json` sets both keys, so the defaults were untested). 1 µm must
 build, and `RunInfo` must record a
 variation's material override and density scale. Without an inner detector and
@@ -218,8 +219,10 @@ noise; they must average 0σ with about half negative, and every cluster must
 have a positive seed (issue #28: before, only cells with E/σ > 0 passed the
 neighbour and perimeter thresholds, +0.8σ on average and none negative).
 Clusters of pure noise are reported but not used, because they survive only
-with a positive net energy; a synthetic event checks that one does not change
-the statistic (issue #279: they were included, about +0.37σ per cell).
+with a positive net energy; a synthetic event with a charged and a
+neutral-only shower checks that both are selected and that a pure-noise
+cluster does not change the statistic (issue #279: they were included, about
++0.37σ per cell).
 
 The geometry-fingerprint suite (about 1 minute) imports a GDML tracker with
 a box minus a box (G4SubtractionSolid) and a tetrahedral G4TessellatedSolid.

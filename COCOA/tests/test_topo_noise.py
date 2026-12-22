@@ -54,15 +54,20 @@ def shower_noise_cells(significance, label, che, nue):
 
 def check_selection():
     """Issue #279: a pure-noise cluster must not change the shower statistic."""
-    significance = np.array([5.0, 1.2, -0.7, 0.4, 3.1, 2.8, 0.9, -1.5])
-    label = np.array([1, 1, 1, 1, 2, 2, 0, 0])
-    che = np.array([900.0, 0, 0, 0, 0, 0, 0, 0])
-    nue = np.zeros(8)
+    # Cluster 1: charged shower; cluster 3: neutral-only shower (one deposit
+    # in cell_nue, one zero-deposit neighbour); cluster 2: pure noise; label 0:
+    # unclustered.
+    significance = np.array([5.0, 1.2, -0.7, 0.4, 4.4, -0.3, 3.1, 2.8, 0.9, -1.5])
+    label = np.array([1, 1, 1, 1, 3, 3, 2, 2, 0, 0])
+    che = np.array([900.0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    nue = np.array([0, 0, 0, 0, 700.0, 0, 0, 0, 0, 0])
     shower, noise = shower_noise_cells(significance, label, che, nue)
-    assert np.array_equal(shower, [1.2, -0.7, 0.4]) and np.array_equal(noise, [3.1, 2.8]), (shower, noise)
-    without, none = shower_noise_cells(significance[:4], label[:4], che[:4], nue[:4])
+    assert np.array_equal(shower, [1.2, -0.7, 0.4, -0.3]) and np.array_equal(noise, [3.1, 2.8]), (shower, noise)
+    showers = np.r_[0:6]   # the same event without the pure-noise cluster and unclustered cells
+    without, none = shower_noise_cells(significance[showers], label[showers], che[showers], nue[showers])
     assert np.array_equal(without, shower) and len(none) == 0, (without, none)
-    print("PASS selection: a pure-noise cluster leaves the shower cells unchanged", flush=True)
+    print("PASS selection: charged and neutral showers selected, a pure-noise cluster leaves them unchanged",
+          flush=True)
 
 
 def main():

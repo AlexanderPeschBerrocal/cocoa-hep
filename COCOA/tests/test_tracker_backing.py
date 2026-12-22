@@ -17,7 +17,8 @@ Checks (reduced calorimeter segmentation):
   a thickness below 1 um (issue #205: Geant4 aborted); so does a backing too
   thick for the detailed tracker (moved volumes overlap);
 - each key alone overrides only itself, and the 1 um lower bound builds;
-  with the other key omitted it takes its default, 350 um or G4_Fe (#281);
+  with the other key omitted it takes its default, 350 um or G4_Fe (#281),
+  in RunInfo and in the 39 backing volumes of the exported GDML;
 - RunInfo reports the backing COCOA built, after a variation's material
   override and density scale; without an inner detector, and with an imported
   GDML tracker, none (empty, 0 mm), even if an imported volume is named like
@@ -196,10 +197,15 @@ def main():
         if omit:
             del config["Geometry_definition"][omit]
             assert omit not in config["Geometry_definition"]
-        info, _, _ = run_info(run(name, config, photon))
+        folder = run(name, config, photon)
+        info, _, _ = run_info(folder)
         assert info["layer_backing_material"] == material and np.isclose(info["layer_backing_thickness_mm"], thickness), \
             (name, info["layer_backing_material"], info["layer_backing_thickness_mm"])
-        print(f"PASS {name}: RunInfo {material}, {thickness} mm", flush=True)
+        # The built volumes too: RunInfo has its own fallback for the thickness.
+        solids = backing_solids(folder / "events.geometry.gdml")
+        assert len(solids) == 39 and all(m == material for _, m in solids), (name, set(m for _, m in solids))
+        assert np.allclose([t for t, _ in solids], thickness, atol=1e-9), (name, sorted(set(t for t, _ in solids)))
+        print(f"PASS {name}: RunInfo and 39 built volumes {material}, {thickness} mm", flush=True)
 
     # RunInfo reports the material actually built, after the variation.
     config = copy.deepcopy(paper_config)

@@ -3,6 +3,7 @@
 #include "VolumeRoles.hh"
 
 #include "CocoaVersion.hh" // generated at build time, see cmake/CocoaGitVersion.cmake
+#include "GdmlTrackerImport.hh"
 #include "Config_reader_var.hh"
 #include "Track_limits.hh"
 #include "GeometryMaterialWriter.hh"
@@ -353,6 +354,8 @@ void Run_metadata::Write(int n_events_processed)
     std::string tracker_gdml_file = config.tracker_gdml.file;
     std::string tracker_gdml_md5 = config.tracker_gdml.md5;
     std::string tracker_gdml_name_prefix = config.tracker_gdml.name_prefix;
+    int tracker_gdml_placements_checked = GdmlTrackerImport::InternalOverlaps().checked;
+    int tracker_gdml_placements_overlapping = GdmlTrackerImport::InternalOverlaps().overlapping;
     std::string tracker_gdml_volumes;
     for (const std::string &volume : config.tracker_gdml.volumes)
         tracker_gdml_volumes += (tracker_gdml_volumes.empty() ? "" : ",") + volume;
@@ -429,6 +432,8 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("tracker_gdml_md5", &tracker_gdml_md5);
     run_info.Branch("tracker_gdml_volumes", &tracker_gdml_volumes);
     run_info.Branch("tracker_gdml_name_prefix", &tracker_gdml_name_prefix);
+    run_info.Branch("tracker_gdml_placements_checked", &tracker_gdml_placements_checked, "tracker_gdml_placements_checked/I");
+    run_info.Branch("tracker_gdml_placements_overlapping", &tracker_gdml_placements_overlapping, "tracker_gdml_placements_overlapping/I");
     run_info.Branch("geometry_variation_name", &geometry_variation_name);
     run_info.Branch("geometry_variation_source", &geometry_variation_source);
     run_info.Branch("geometry_variation_json", &geometry_variation_json);

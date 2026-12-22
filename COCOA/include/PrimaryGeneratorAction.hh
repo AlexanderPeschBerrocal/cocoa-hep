@@ -51,6 +51,10 @@ public:
 
   G4VPrimaryGenerator* GetGenerator() const;
   G4String GetGeneratorName() const;
+  // Throws if the selected generator cannot serve Type_of_running. Called by
+  // OutputRunAction before the ROOT output is opened (issue #317), and for
+  // every event.
+  void CheckGeneratorForRunType() const;
 
   // Direction ranges of the geantino scan (particleGun), uniform in eta and phi.
   void SetGeantinoEtaRange(G4double eta_min, G4double eta_max);

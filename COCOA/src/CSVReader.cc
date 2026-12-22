@@ -198,17 +198,32 @@ void CSVReader::read_record(TH3F &hist, std::string filename)
     delete[] zEdges;
 }
 
+const std::vector<std::string> &CSVReader::TablePaths()
+{
+    static const std::vector<std::string> paths = {
+        "./tracking_configuration/d0_resolution.csv",
+        "./tracking_configuration/z0_resolution.csv",
+        "./tracking_configuration/qp_resolution.csv",
+        "./tracking_configuration/theta_resolution.csv",
+        "./tracking_configuration/phi_resolution.csv",
+        "./tracking_configuration/reconstruction_efficiency.csv",
+        "./pflow_configuration/pflow_mean_template.csv",
+        "./pflow_configuration/pflow_std_template.csv",
+    };
+    return paths;
+}
+
 void CSVReader::FillTrackingConfig()
 {
-    // auto runData
-    // 	= static_cast<DataStorage*>(G4RunManager::GetRunManager()->GetNonConstCurrentRun());
-    // Resolutions are non-negative widths, the efficiency a probability.
-    read_record(hits_sigma_A0, "./tracking_configuration/d0_resolution.csv", 0.);
-    read_record(hits_sigma_Z0, "./tracking_configuration/z0_resolution.csv", 0.);
-    read_record(hits_sigma_QP, "./tracking_configuration/qp_resolution.csv", 0.);
-    read_record(hits_sigma_Theta, "./tracking_configuration/theta_resolution.csv", 0.);
-    read_record(hits_sigma_Phi, "./tracking_configuration/phi_resolution.csv", 0.);
-    read_record(hist_recon_eff, "./tracking_configuration/reconstruction_efficiency.csv", 0., 1.);
-    read_record(hist_pflow_mean_template, "./pflow_configuration/pflow_mean_template.csv");
-    read_record(hist_pflow_std_template, "./pflow_configuration/pflow_std_template.csv");
+    // In the order of TablePaths(). Resolutions are non-negative widths, the
+    // efficiency a probability.
+    const std::vector<std::string> &path = TablePaths();
+    read_record(hits_sigma_A0, path[0], 0.);
+    read_record(hits_sigma_Z0, path[1], 0.);
+    read_record(hits_sigma_QP, path[2], 0.);
+    read_record(hits_sigma_Theta, path[3], 0.);
+    read_record(hits_sigma_Phi, path[4], 0.);
+    read_record(hist_recon_eff, path[5], 0., 1.);
+    read_record(hist_pflow_mean_template, path[6]);
+    read_record(hist_pflow_std_template, path[7]);
 }

@@ -36,6 +36,8 @@
 #include "G4Transportation.hh"
 #include "G4CoupledTransportation.hh"
 #include "Run_metadata.hh"
+#include "PrimaryGeneratorAction.hh"
+#include "G4RunManager.hh"
 
 #include <stdexcept>
 #include <string>
@@ -82,6 +84,14 @@ OutputRunAction::~OutputRunAction()
 void OutputRunAction::BeginOfRunAction(const G4Run *run)
 {
 	(void)run;
+
+	// The generator selected for this run (also by a nested macro) is known
+	// now. Check it before the ROOT output is opened in RECREATE mode, which
+	// replaced an existing file before an unsuitable generator was rejected at
+	// the first event (issue #317).
+	if (const auto *generator = dynamic_cast<const PrimaryGeneratorAction *>(
+	        G4RunManager::GetRunManager()->GetUserPrimaryGeneratorAction()))
+		generator->CheckGeneratorForRunType();
 
 	Run_metadata::BeginRun();
 	ChangeLooperParameters(G4Electron::Definition());

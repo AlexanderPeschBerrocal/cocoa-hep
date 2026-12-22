@@ -26,6 +26,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -596,7 +597,7 @@ void ascii_input()
     expect_error([&] { reader.GeneratePrimaryVertex(&exhausted); },
                  "Cannot read requested HepMC event");
 }
-// Issues #168 and #169: event records HepMC2 does not read, or reads with
+// Issues #168, #169 and #263: event records HepMC2 does not read, or reads with
 // unsupported or conflicting units, are rejected with the event and line; the
 // optional N, U, C, H and F records and every supported unit pair still work.
 void ascii_records(Converter& converter, TruthRecordGraph& graph)
@@ -645,6 +646,40 @@ void ascii_records(Converter& converter, TruthRecordGraph& graph)
     rejected(photon("U MEV MM\n", "N 1 \"0\"\n"), "repeated or misplaced N record at line 5");
     rejected(photon("U MEV MM\n", "C 1.0 0.1\nC 1.0 0.1\n"), "repeated or misplaced C record at line 6");
     rejected(photon("U MEV MM\n", "", "C 1.0 0.1\n"), "C record after its first vertex at line 6");
+    // #263: weight names and weights that disagree made HepMC2 stall, in both
+    // directions; a declared weight without its value, or values beyond the
+    // declared ones, were read silently. Line 3 is the E record, 4 the N record.
+    auto weighted = [&](const std::string& weights, const std::string& names) {
+        std::string text = photon("U MEV MM\n");
+        const std::string e = "E 0 -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\n";
+        return text.replace(text.find(e), e.size(), "E 0 -1 -1.0 -1.0 -1.0 0 0 1 0 0 " + weights + "\n" + names);
+    };
+    rejected(weighted("0 0", "N 1 \"nominal\"\n"),
+             "event 0 (line 3) names 1 weights in its N record at line 4, but its E record lists 0");
+    rejected(weighted("0 2 1.0 0.5", "N 1 \"nominal\"\n"), "names 1 weights in its N record at line 4, but its E record lists 2");
+    rejected(weighted("0 1 1.0", "N 2 \"a\" \"b\"\n"), "names 2 weights in its N record at line 4, but its E record lists 1");
+    rejected(weighted("0 1 1.0", "N 1 \"a\" \"b\"\n"), "malformed N record at line 4");
+    rejected(weighted("0 2 1.0 0.5", "N 2 \"a\"\n"), "malformed N record at line 4");
+    rejected(weighted("0 1 1.0", "N one \"a\"\n"), "malformed N record at line 4");
+    rejected(weighted("0 1", ""), "declares 0 random states and 1 weights, so 14 fields, but has 13");
+    rejected(weighted("0 1 1.0 2.0", ""), "declares 0 random states and 1 weights, so 14 fields, but has 15");
+    rejected(weighted("2 7", ""), "malformed E record: no random-state or weight count");
+    rejected(weighted("0", ""), "malformed E record: no random-state or weight count");
+    // Consistent weights, named or not, and random states are read.
+    for (const auto& [weights, names, expected] :
+         std::vector<std::tuple<std::string, std::string, std::vector<double>>>{
+             {"0 1 0.25", "N 1 \"nominal\"\n", {0.25}},
+             {"0 2 0.25 2.0", "N 2 \"nominal\" \"with space\"\n", {0.25, 2.0}},
+             {"0 1 0.25", "", {0.25}},
+             {"2 11 12 1 0.25", "", {0.25}},
+             {"0 0", "N 0\n", {}}}) {
+        auto event = read(weighted(weights, names));
+        require(event->weights().size() == expected.size(), "weight count for E ... " + weights);
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            close(event->weights()[i], expected[i], "weight " + std::to_string(i) + " for E ... " + weights);
+        if (names.find("with space") != std::string::npos)
+            close(event->weights()["with space"], 2.0, "named weight 'with space'");
+    }
     // The file name and the event are part of every message.
     rejected(photon("U KEV MM\n"), "case");
     rejected(photon("U KEV MM\n"), "event 0 (line 3)");

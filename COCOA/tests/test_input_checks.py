@@ -39,6 +39,17 @@ status 1 before any file is written, and the input keeps its checksum:
 #157, Detector_Geantino needs the geantino gun: a HepMC photon stops the run
   with status 1 (before: an all-zero scan row at eta = phi = 0); two gun
   events give non-zero scan rows.
+#317, that check comes before the ROOT output is opened: with HepMC (also
+  selected by a nested macro) and with Pythia8, an existing output keeps its
+  checksum and a fresh destination stays absent.
+#267, the runtime tracking and PFlow tables are inputs: -o naming the
+  efficiency table, the d0 resolution table or an alias of a PFlow template,
+  and a geometry JSON at a table's path, stop the run with status 1 and every
+  table keeps its checksum (the cases use copies of the tables).
+#268, ROOT would expand environment variables and '~' in the output path
+  after the checks: -o '$VAR.root' with VAR set (the target is a read-only
+  file), with VAR unset, and -o '~/out.root' stop the run with status 1; the
+  read-only file keeps its contents and permissions, nothing else is written.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +60,7 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -84,13 +96,14 @@ def main():
             (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
         return folder
 
-    def run(folder, args, text=None, mac=None):
+    def run(folder, args, text=None, mac=None, env=None):
         """Run in folder with config.json and input.mac unless given; return (status, log)."""
         (folder / "config.json").exists() or (folder / "config.json").write_text(text or config_text)
         (folder / "input.mac").exists() or (folder / "input.mac").write_text(mac or macro())
         command = [str(executable), "-c", "config.json", "-m", "input.mac", "-s", "41", *args]
         with (folder / "run.log").open("a") as log:
-            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+            result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=600,
+                                    env=dict(os.environ, **(env or {})))
         return result.returncode, (folder / "run.log").read_text(errors="replace")
 
     def events(path):
@@ -168,6 +181,68 @@ def main():
             status, log = run(folder, ["-o", "out.root"])
             assert status == 0, f"exit {status}"
         assert events(folder / "out.root")[0] == 1
+
+    # ---- #267 ------------------------------------------------------------
+    def own_tables(folder):
+        """Replace the linked calibration directories by copies; return their checksums."""
+        for asset in ("tracking_configuration", "pflow_configuration"):
+            (folder / asset).unlink()
+            shutil.copytree(cocoa / asset, folder / asset)
+        return {path: md5(path) for path in sorted(folder.glob("*_configuration/*.csv"))}
+
+    def tables_unchanged(before):
+        for path, checksum in before.items():
+            assert path.is_file() and md5(path) == checksum, f"{path.name} changed"
+
+    for name, target in (("efficiency", "tracking_configuration/reconstruction_efficiency.csv"),
+                         ("d0", "tracking_configuration/d0_resolution.csv"),
+                         ("pflow_alias", "tracking_configuration/../pflow_configuration/pflow_std_template.csv")):
+        @case
+        def collide_table(folder, target=target):
+            before = own_tables(folder)
+            rejected(*run(folder, ["-o", target]), "are the same file")
+            tables_unchanged(before)
+        cases["collide_table_" + name] = cases.pop("collide_table")
+
+    @case
+    def collide_table_geometry_json(folder):
+        before = own_tables(folder)
+        variant = dict(config, Save_geometry_json=True,
+                       Geometry_json_path="tracking_configuration/theta_resolution.csv")
+        rejected(*run(folder, ["-o", "out.root"], text=json.dumps(variant)), "are the same file")
+        tables_unchanged(before)
+        assert not (folder / "out.root").exists(), "ROOT output written"
+
+    # ---- #268 ------------------------------------------------------------
+    @case
+    def output_variable(folder):
+        sentinel = folder / "protected.root"
+        sentinel.write_bytes(b"sentinel")
+        sentinel.chmod(0o400)
+        rejected(*run(folder, ["-o", "$COCOA_TEST_OUT.root"], env={"COCOA_TEST_OUT": "protected"}),
+                 "would expand to 'protected.root'")
+        assert sentinel.read_bytes() == b"sentinel", "read-only file replaced"
+        assert stat.S_IMODE(sentinel.stat().st_mode) == 0o400, "permissions changed"
+        assert sorted(p.name for p in folder.glob("*.root")) == ["protected.root"], "output written"
+
+    @case
+    def output_variable_unset(folder):
+        env = {k: v for k, v in os.environ.items() if k != "COCOA_TEST_UNSET"}
+        (folder / "config.json").write_text(config_text)
+        (folder / "input.mac").write_text(macro())
+        with (folder / "run.log").open("w") as log:
+            status = subprocess.run([str(executable), "-c", "config.json", "-m", "input.mac", "-s", "41",
+                                     "-o", "${COCOA_TEST_UNSET}.root"], cwd=folder, env=env, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=600).returncode
+        rejected(status, (folder / "run.log").read_text(errors="replace"), "fail to expand")
+        assert not list(folder.glob("*.root")), "output written"
+
+    @case
+    def output_tilde(folder):
+        # HOME is the case folder, so that nothing is written elsewhere.
+        rejected(*run(folder, ["-o", "~/tilde.root"], env={"HOME": str(folder)}),
+                 f"would expand to '{folder}/tilde.root'")
+        assert not list(folder.rglob("*.root")), "output written"
 
     # ---- #150 ------------------------------------------------------------
     echo = "/control/echo next # /run/beamOn 1"
@@ -307,6 +382,22 @@ def main():
     @case
     def geantino_mode_hepmc(folder):
         rejected(*run(folder, ["-o", "out.root"], text=geantino_config), "needs /generator/select particleGun")
+        assert not (folder / "out.root").exists(), "ROOT output written"  # #317
+
+    # #317: an existing output survives an unsuitable generator.
+    for name, mac, child in (
+            ("hepmc", None, None),
+            ("pythia8", "/generator/select pythia8\n/run/beamOn 1\n", None),
+            ("nested_hepmc", "/control/execute child.mac\n", macro())):
+        @case
+        def geantino_mode_keeps(folder, mac=mac, child=child):
+            if child:
+                (folder / "child.mac").write_text(child)
+            (folder / "out.root").write_bytes(b"earlier output")
+            rejected(*run(folder, ["-o", "out.root"], text=geantino_config, mac=mac),
+                     "needs /generator/select particleGun")
+            assert (folder / "out.root").read_bytes() == b"earlier output", "existing output replaced"
+        cases["geantino_mode_keeps_" + name] = cases.pop("geantino_mode_keeps")
 
     @case
     def geantino_mode_gun(folder):

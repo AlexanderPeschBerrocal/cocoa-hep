@@ -31,6 +31,7 @@
 #include "HepMCG4AsciiReader.hh"
 #include "HepMCG4AsciiReaderMessenger.hh"
 
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <memory>
@@ -160,13 +161,26 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
          std::to_string(line_number));
   }
 
-  // E number nmpi scale alphaQCD alphaQED process_id signal_vertex n_vertices ...
+  // E number nmpi scale alphaQCD alphaQED process_id signal_vertex n_vertices
+  //   beam1 beam2 n_random [random states] n_weights [weights]
   const std::vector<std::string> event_tokens = Tokens(line);
   const long declared_vertices = CountField(event_tokens, 8);
   event_id = "event " + (event_tokens.size() > 1 ? event_tokens[1] : "?") +
                                " (line " + std::to_string(event_line) + ")";
   if (declared_vertices < 0)
     Fail(event_id + " has a malformed E record");
+  // HepMC2 reads a declared weight without a value as a weight and ignores
+  // values after the last one, so the E record must list exactly the random
+  // states and weights it declares (issue #263).
+  const long n_random = CountField(event_tokens, 11);
+  const long n_weights = n_random < 0 ? -1 : CountField(event_tokens, 12 + n_random);
+  if (n_weights < 0)
+    Fail(event_id + " has a malformed E record: no random-state or weight count");
+  if (event_tokens.size() != static_cast<std::size_t>(13 + n_random + n_weights))
+    Fail(event_id + " has a malformed E record: it declares " + std::to_string(n_random) +
+         " random states and " + std::to_string(n_weights) + " weights, so " +
+         std::to_string(13 + n_random + n_weights) + " fields, but has " +
+         std::to_string(event_tokens.size()));
 
   std::string record = line + "\n";
   long vertices = 0, particles = 0, declared_particles = 0;
@@ -191,6 +205,19 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
              " (the records before the first vertex must be at most one each of N, U, C, H, F,"
              " in this order)");
       next_header = header + 1;
+      if (line[0] == 'N') {
+        // N n_names "name" ... : HepMC2 stalls when n_names differs from the
+        // number of weights in the E record (issue #263), and ignores names
+        // beyond n_names.
+        const long n_names = CountField(Tokens(line), 1);
+        const long quotes = std::count(line.begin(), line.end(), '"');
+        if (n_names < 0 || quotes != 2 * n_names)
+          Fail(event_id + " has a malformed N record" + where +
+               ": it must give the number of weight names, then each name in double quotes");
+        if (n_names != n_weights)
+          Fail(event_id + " names " + std::to_string(n_names) + " weights in its N record" + where +
+               ", but its E record lists " + std::to_string(n_weights));
+      }
       if (line[0] == 'U') {
         const std::vector<std::string> units = Tokens(line);
         if (units.size() != 3 || (units[1] != "MEV" && units[1] != "GEV") ||

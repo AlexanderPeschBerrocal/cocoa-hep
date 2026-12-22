@@ -87,9 +87,8 @@ PrimaryGeneratorAction::~PrimaryGeneratorAction()
 	delete fParticleGun_;
 }
 
-void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
+void PrimaryGeneratorAction::CheckGeneratorForRunType() const
 {
-	// auto runAction = (OutputRunAction *)G4RunManager::GetRunManager()->GetUserRunAction();
 	// A material scan needs the geantino gun (fParticleGun_, which /gun/
 	// commands do not reach): the scan columns are filled only by geantinos
 	// shot along the drawn direction. A HepMC or Pythia event wrote zero
@@ -99,6 +98,13 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
 	    fCurrentGeneratorName != "particleGun")
 		throw std::runtime_error("Type_of_running Detector_Geantino needs /generator/select particleGun "
 		                         "(geantinos from the origin), not '" + fCurrentGeneratorName + "'");
+}
+
+void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
+{
+	// auto runAction = (OutputRunAction *)G4RunManager::GetRunManager()->GetUserRunAction();
+	// Also checked at the start of the run; the generator cannot change during it.
+	CheckGeneratorForRunType();
 	if (fCurrentGenerator)
 	{
 		//* particleGun

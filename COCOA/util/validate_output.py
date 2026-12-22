@@ -183,22 +183,22 @@ def first_failure(ok: ak.Array) -> str:
     return ""
 
 
-def run_configuration(run_info: dict) -> dict | None:
+def run_configuration(run_info: dict, row: int = 0) -> dict | None:
     """The run's configuration from RunInfo.config_json (// comment lines allowed), or None."""
     import re
     try:
-        return json.loads(re.sub(r"^\s*//.*$", "", str(run_info["config_json"][0]), flags=re.M))
+        return json.loads(re.sub(r"^\s*//.*$", "", str(run_info["config_json"][row]), flags=re.M))
     except (KeyError, IndexError, ValueError):
         return None
 
 
-def generator(run_info: dict) -> str | None:
+def generator(run_info: dict, row: int = 0) -> str | None:
     """The generator of the run: the last /generator/select in RunInfo.macro_applied
     (COCOA's default is particleGun). None if a nested macro could have changed it."""
     if "macro_applied" not in run_info:
         return None
     selected = "particleGun"
-    for line in str(run_info["macro_applied"][0]).splitlines():
+    for line in str(run_info["macro_applied"][row]).splitlines():
         words = line.split()
         if words and words[0] in ("/control/execute", "/control/loop", "/control/foreach"):
             return None
@@ -283,9 +283,12 @@ def run_checks(d: Data) -> Checker:
 
     # ---- Event-level and table structure --------------------------------------
     print("Structure")
+    event_run = np.zeros(n_events, dtype=int)  # also single-run files without run_key
     if d.tree != "High_Tree":
         c.check("event_id" in keys and "run_seed" in keys, "event_id and run_seed present")
         has_key = "run_key" in keys and "run_key" in run_info
+        if merged:
+            c.check("run_key" in keys, "run_key present in every event of a merged file")
         if not has_key and not merged:   # files from before issue #124 do not have it
             print("  note: no run_key (file written before issue #124)")
         if has_key and "event_id" in keys and "run_seed" in keys:
@@ -298,8 +301,8 @@ def run_checks(d: Data) -> Checker:
             known = np.isin(event_key, list(row_of))
             c.check(bool(np.all(known)), "run_key of every event is a RunInfo.run_key")
             if np.all(known):
-                rows = np.array([row_of[int(k)] for k in event_key], dtype=int)
-                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == run_info["run_seed"][rows])),
+                event_run = np.array([row_of[int(k)] for k in event_key], dtype=int)
+                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == run_info["run_seed"][event_run])),
                         "run_seed equals RunInfo.run_seed of the event's run in every event")
                 ok = True
                 for i, key in enumerate(run_info["run_key"]):
@@ -415,16 +418,21 @@ def run_checks(d: Data) -> Checker:
             # generator every particle passed to Geant4 is a node (#57), also in
             # an event whose graph was lost; without it there are no nodes and
             # no links. Particle-gun runs are exempt.
-            config = run_configuration(run_info)
-            source = generator(run_info)
-            if config is None or source is None:
-                print("  note: graph completeness not checked (configuration or generator undetermined)")
-            elif not config.get("Save_truth_particle_graph", False):
-                no_graph = all(int(ak.sum(ak.num(a[k], axis=1))) == 0 for k in keys if k.startswith("node_"))
-                c.check(no_graph and bool(ak.all(tn == -1)),
-                        "no truth graph without Save_truth_particle_graph (node_* empty, particle_truth_node_idx -1)")
-            elif source in ("hepmcAscii", "pythia8"):
-                c.check(bool(ak.all(tn >= 0)), f"every particle has a truth-graph node (Save_truth_particle_graph, {source})")
+            for i in range(n_runs):
+                config = run_configuration(run_info, i)
+                source = generator(run_info, i)
+                events = event_run == i
+                label = f" (RunInfo row {i})" if merged else ""
+                if config is None or source is None:
+                    print("  note: graph completeness not checked (configuration or generator undetermined)" + label)
+                elif not config.get("Save_truth_particle_graph", False):
+                    no_graph = all(bool(ak.all(ak.num(a[k][events], axis=1) == 0))
+                                   for k in keys if k.startswith("node_"))
+                    c.check(no_graph and bool(ak.all(tn[events] == -1)),
+                            "no truth graph without Save_truth_particle_graph (node_* empty, particle_truth_node_idx -1)" + label)
+                elif source in ("hepmcAscii", "pythia8"):
+                    c.check(bool(ak.all(tn[events] >= 0)),
+                            f"every particle has a truth-graph node (Save_truth_particle_graph, {source})" + label)
         if "node_idx" in keys:
             # node_idx is the row number (#188).
             c.check(bool(ak.all(a["node_idx"] == ak.local_index(a["node_idx"], axis=1))), "node_idx equals the node_* row")
@@ -598,7 +606,7 @@ def run_checks(d: Data) -> Checker:
         c.check(bool(ak.all(a[f"{vtx}_in_x0"] >= 0)) and bool(ak.all(a[f"{vtx}_in_lambda"] >= 0)), f"{vtx}_in_x0/lambda >= 0")
     c.check(bool(ak.all(a["conv_vtx_in_pdgid"] == 22)), "conv_vtx_in_pdgid == 22")
     secondary = a["conv_vtx_in_particle_idx"] < 0
-    e_min = float(run_info["truth_record_conversion_secondary_photon_e_min_mev"][0])
+    e_min = run_info["truth_record_conversion_secondary_photon_e_min_mev"][event_run].astype(float)
     c.check(bool(ak.all(a["conv_vtx_in_e"][secondary] >= e_min * (1 - 1e-6))), "secondary conversions above the recording threshold")
 
     leg_links_valid = valid_index(a["conv_el_vtx_idx"], length["conv_vtx"], 0)

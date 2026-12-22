@@ -9,6 +9,7 @@ with config_default.json at reduced calorimeter granularity as
 - "whole": events 0-3, seed 41657;
 - "a": events 0-1 and "b": events 2-3 (first_event 2), both with seed 41657,
   and "a_again", a rerun of "a";
+- "no_graph": "b" with truth graph recording switched off;
 - "varied": events 2-3, seed 41658, tracker density x1.1 (another geometry).
 
 Checks:
@@ -19,6 +20,8 @@ Checks:
 - util/merge_outputs.py merges "a" and "b": 4 events with the energies of
   "whole", 2 RunInfo rows, one copy of Materials and Volumes, and
   util/validate_output.py passes;
+- "a" and "no_graph" merge and validate in either order;
+- the merger rejects a plain hadd and a file with a short High_Tree;
 - it rejects "a" with "varied" (another geometry fingerprint), "a" with
   "a_again" (the same run twice) and "a" given twice, and writes nothing;
 - util/validate_output.py rejects the plain hadd of "a" and "b" (Materials and
@@ -62,7 +65,7 @@ def main():
     for system, n in (("ECAL", 8), ("HCAL", 8)):
         base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [n, n, n]
 
-    def run(name, first, count, seed, variation=None):
+    def run(name, first, count, seed, variation=None, graph=True):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -70,6 +73,7 @@ def main():
         config = copy.deepcopy(base)
         # Another output path in every job: it does not enter run_key.
         config["Output_file_path"] = str(folder / "unused.root")
+        config["Save_truth_particle_graph"] = graph
         if variation:
             config["Geometry_definition"]["Tracker_geometry_variation"] = variation
         (folder / "config.json").write_text(json.dumps(config))
@@ -92,9 +96,9 @@ def main():
     }
 
     def read(path):
-        f = uproot.open(path)
-        events = f["Out_Tree"].arrays(["event_id", "run_seed", "run_key", "particle_e"], library="np")
-        return f["RunInfo"].arrays(library="np"), events, {n: f[n].num_entries for n in ("Materials", "Volumes")}
+        with uproot.open(path, handler=uproot.source.file.MultithreadedFileSource) as f:
+            events = f["Out_Tree"].arrays(["event_id", "run_seed", "run_key", "particle_e"], library="np")
+            return f["RunInfo"].arrays(library="np"), events, {n: f[n].num_entries for n in ("Materials", "Volumes")}
 
     keys = {}
     for name, path in files.items():
@@ -130,6 +134,16 @@ def main():
     print(f"PASS merge a+b: 4 events with the energies of 'whole', 2 RunInfo rows, Materials/Volumes once "
           f"({tables['Materials']}/{tables['Volumes']} rows), validator passes", flush=True)
 
+    # The graph branches exist in both jobs. Only the events of the job
+    # with Save_truth_particle_graph set must have links to nodes.
+    files["no_graph"] = run("no_graph", 2, 2, 41657, graph=False)
+    for first, second in (("a", "no_graph"), ("no_graph", "a")):
+        target = output / f"{first}_{second}.root"
+        subprocess.run(merge + [str(target), str(files[first]), str(files[second])], check=True, timeout=120)
+        result = subprocess.run(validate + [str(target)], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stdout[-3000:] + result.stderr
+    print("PASS truth graph on and off: merged file validates in either order", flush=True)
+
     for name, inputs, expected in (("other geometry", ["a", "varied"], "geometry_fingerprint"),
                                    ("same run twice", ["a", "a_again"], "the same run twice"),
                                    ("same file twice", ["a", "a"], "the same run twice")):
@@ -149,6 +163,32 @@ def main():
         failed = [line for line in result.stdout.splitlines() if "FAIL" in line]
         assert result.returncode == 1 and any(expected in line for line in failed), (name, failed)
         print(f"PASS validator rejects hadd {name}: {len(failed)} failed checks, e.g. '{failed[0].strip()}'", flush=True)
+
+    # A plain hadd must also be rejected as the first (here only) input.
+    def reject(path, message):
+        target = output / ("rejected_" + path.name)
+        result = subprocess.run(merge + [str(target), str(path)], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 1 and message in result.stderr, result.stderr
+        assert not target.exists(), target
+        print(f"PASS merge rejects {path.name}: {result.stderr.strip()}", flush=True)
+
+    reject(output / "hadd_b.root", "Materials.material_idx")
+
+    # Only the entry counts matter here. Use the same event branches for
+    # both trees and drop the second entry of High_Tree.
+    import ROOT
+    short = output / "short_high.root"
+    source = ROOT.TFile.Open(str(files["a"]))
+    target = ROOT.TFile.Open(str(short), "RECREATE")
+    for name in ("RunInfo", "Materials", "Volumes"):
+        source.Get(name).CloneTree(-1, "fast").Write()
+    for name, count in (("Low_Tree", 2), ("High_Tree", 1)):
+        tree = source.Get("Out_Tree").CloneTree(count)
+        tree.SetName(name)
+        tree.Write()
+    target.Close()
+    source.Close()
+    reject(short, "High_Tree and Low_Tree")
     print("PASS: shard keys and merging", flush=True)
 
 

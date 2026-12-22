@@ -78,20 +78,20 @@ struct Jet_parameters
 };
 struct Fiducial_cuts
 {
-    float pt_min;  // keep particles above this [GeV]
-    float e_min;   // keep particles above this total energy [GeV]
-    float eta_max; // keep particles below this
-    float dR_cut;  // remove particles at truth level separated farther than dR_cut from the primary particle (used to generate single-jet data)
+    double pt_min;  // keep particles above this [GeV]
+    double e_min;   // keep particles above this total energy [GeV]
+    double eta_max; // keep particles below this
+    double dR_cut;  // remove particles at truth level separated farther than dR_cut from the primary particle (used to generate single-jet data)
 };
 // What is written to the truth tables conv_vtx_*/conv_el_* and
 // nucl_vtx_*/nucl_dau_* (see docs/output_schema.md). Energies in MeV.
 struct Truth_record_var
 {
-    bool  record_secondary_conversions          = true;
-    float conversion_secondary_photon_e_min     = 100.f; // total energy of a non-primary photon
-    bool  record_secondary_nuclear_interactions = true;
-    float nuclear_secondary_hadron_ekin_min     = 300.f; // kinetic energy of a non-primary hadron
-    float nuclear_daughter_ekin_min             = 0.f;   // kinetic energy of a stored daughter
+    bool   record_secondary_conversions          = true;
+    double conversion_secondary_photon_e_min     = 100.; // total energy of a non-primary photon
+    bool   record_secondary_nuclear_interactions = true;
+    double nuclear_secondary_hadron_ekin_min     = 300.; // kinetic energy of a non-primary hadron
+    double nuclear_daughter_ekin_min             = 0.;   // kinetic energy of a stored daughter
 };
 // Tracker read from a GDML file in place of COCOA's own tracker
 // (Geometry_definition.Tracker_gdml, docs/gdml_tracker.md).

@@ -51,7 +51,8 @@ PER_JOB = {"run_seed", "run_key", "root_random_seed", "command_line", "output_pa
            "n_tracks_killed_field_length", "killed_field_length_ekin_mev", "n_tracks_killed_step_limit",
            "killed_step_limit_ekin_mev", "n_tracks_killed_neutron_ekin", "killed_neutron_ekin_ekin_mev",
            "n_tracks_killed_time", "killed_time_ekin_mev", "n_tracks_killed_calorimeter_entry",
-           "killed_calorimeter_entry_ekin_mev", "n_calo_deposits_outside_cells", "calo_deposits_outside_cells_mev"}
+           "killed_calorimeter_entry_ekin_mev", "n_tracks_killed_calorimeter_start", "killed_calorimeter_start_ekin_mev",
+           "n_calo_deposits_outside_cells", "calo_deposits_outside_cells_mev"}
 
 
 class MergeError(Exception):

@@ -154,8 +154,13 @@ and time cuts, and with `Kill_particles_entering_calorimeter`. The primary's
 tracker truth and calorimeter-face columns must be bit-identical, `RunInfo`
 must record the settings and count the killed tracks, and with the calorimeter
 kill the calorimeter tables must be empty (no noise either) and the pion must
-end outside the tracker, with its calorimeter extrapolation at the entry point. A negative or non-numeric cut and a
-non-boolean switch must stop the run with status 1.
+end outside the tracker, with its calorimeter extrapolation at the entry point. Particles that start on
+the inner face of the barrel ECAL and move outwards must be stopped there and
+counted as starting in the calorimeter, not as entering it; a muon that starts
+at the same point and moves inwards crosses the tracker and counts as entering
+(issue #222). `RunInfo` must record thresholds of 1e-50, 1e40, 0.1 and 0 in
+double precision, as they are applied (issue #223). A negative or non-numeric
+cut and a non-boolean switch must stop the run with status 1.
 
 The service-shift suite (about 1 minute) checks `barrel_service_dr_mm`: a
 +20 mm shift of barrel layer 6 moves its carbon support and its eight cooling
@@ -176,7 +181,9 @@ pT = 990 MeV decaying beyond the calorimeter inner radius into a photon pair is
 passed to Geant4 with `pt_min_gev = 1` because its forward photon passes, and
 the other photon is counted in `gen_n_dropped`/`gen_e_dropped`. In minimum bias
 with `config_minbias.json` a large fraction of the generator particles must be
-counted as dropped, with all cuts opened none.
+counted as dropped, with all cuts opened none. The energy sums must not depend
+on the order of the particles, and a particle with inconsistent energy,
+momentum and mass must stop the run also if a cut would drop it (issue #218).
 
 The tracker-backing suite (about 2 minutes) checks the paper-1 geometry of
 `config_minbias.json`: no ID-support iron, and 39 backing volumes (9 barrel

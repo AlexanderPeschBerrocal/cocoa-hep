@@ -38,9 +38,21 @@ public:
     void fill_truth_graph();
     // Generator final-state particles (no neutrinos) inside |eta| <= eta_max,
     // and those removed by the pT, energy or dR cut before Geant4 (gen_*
-    // branches, issue #47).
-    void CountGenerated(double energy) { ++gen_n_final; gen_e_final += energy; }
-    void CountDropped(double energy) { ++gen_n_dropped; gen_e_dropped += energy; }
+    // branches, issue #47). Summed in double: a float sum lost soft particles
+    // after a hard one (issue #218). The branches hold the sums as float.
+    void CountGenerated(double energy)
+    {
+        ++gen_n_final;
+        m_gen_e_final += energy;
+        gen_e_final = static_cast<float>(m_gen_e_final);
+    }
+    void CountDropped(double energy)
+    {
+        ++gen_n_dropped;
+        m_gen_e_dropped += energy;
+        gen_e_dropped = static_cast<float>(m_gen_e_dropped);
+    }
+    double GeneratedEnergy() const { return m_gen_e_final; }
     void set_tree_branches(TTree *outTree);
     // Converts node_final_state_idx from generator indices into particle_* row
     // indices and returns, per particle_* row, its node row (-1 if none).
@@ -92,6 +104,7 @@ private:
     std::vector<int> edge_start, edge_end;
     std::vector<int> final_idx;
     int gen_n_final = 0, gen_n_dropped = 0;
+    double m_gen_e_final = 0, m_gen_e_dropped = 0;
     float gen_e_final = 0, gen_e_dropped = 0;
 };
 #endif // __TRUTHRECORDGRAPH_H__

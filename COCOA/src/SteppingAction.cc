@@ -213,6 +213,13 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	    TrackProfiler::Kill( aTrack, "step_limit" );
 	}
 
+	// With Kill_particles_entering_calorimeter: this step crosses into a
+	// calorimeter cell. Tracks that start in a cell never get here (they are
+	// stopped in TrackingAction), except geantinos (issue #222).
+	const bool enters_killed = config_json_var.kill_particles_entering_calorimeter &&
+				   !Truth_record_data::IsCalorimeterCell( pre_volume ) &&
+				   Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() );
+
 	// Calorimeter transport cuts (docs/output_schema.md, Configuration keys).
 	// They act outside the tracker region only, after the truth record has
 	// seen the step, so the tracker truth and the calorimeter-face columns
@@ -235,8 +242,7 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 		ekin += aTrack->GetKineticEnergy() / MeV;
 		TrackProfiler::Kill( aTrack, reason );
 	    };
-	    if ( config_json_var.kill_particles_entering_calorimeter &&
-		 Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() ) )
+	    if ( enters_killed )
 		kill( limits.calorimeter_entry_kills, limits.calorimeter_entry_kill_ekin, "calorimeter_entry" );
 	    else if ( outside_tracker && config_json_var.calorimeter_neutron_ekin_cut > 0 &&
 		      aTrack->GetDefinition() == G4Neutron::Definition() &&
@@ -267,8 +273,6 @@ void SteppingAction::UserSteppingAction(const G4Step *astep)
 	// the calorimeter and in the outermost inner-detector layer. A track that
 	// is killed on entering the calorimeter (Kill_particles_entering_calorimeter)
 	// has no step inside it; its entry point is used instead.
-	const bool enters_killed = config_json_var.kill_particles_entering_calorimeter &&
-				   Truth_record_data::IsCalorimeterCell( astep->GetPostStepPoint()->GetPhysicalVolume() );
 	const G4ThreeVector &extrap_point = enters_killed ? PostStepPoint : PreStepPoint;
 	// Calorimeter cells and the outermost tracker layer are recognised by
 	// identity (VolumeRoles), not by name, so that imported volumes cannot

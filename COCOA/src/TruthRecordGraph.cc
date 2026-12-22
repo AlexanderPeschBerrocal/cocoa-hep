@@ -93,6 +93,7 @@ void TruthRecordGraph::clear()
 	edge_start.clear();
 	edge_end.clear();
 	gen_n_final = gen_n_dropped = 0;
+	m_gen_e_final = m_gen_e_dropped = 0;
 	gen_e_final = gen_e_dropped = 0;
 }
 

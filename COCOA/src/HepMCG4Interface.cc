@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -98,6 +99,28 @@ G4bool HepMCG4Interface::CheckVertexInsideWorld(const G4ThreeVector &pos) const
 		return false;
 	else
 		return true;
+}
+
+// Throws if energy, momentum and generated mass of a particle do not agree.
+//
+// Pythia's boosted four-vectors are consistent only to double rounding after
+// many operations: in minimum bias about one particle in 10^5 events misses
+// sqrt(p^2 + m^2) by a relative 1e-8 (a 570 MeV pi+ by 5e-6 MeV). Pythia itself
+// warns only above 1e-6 (Check:epTolWarn). The Geant4 primary takes the
+// momentum and the generated mass, so its energy is consistent either way; the
+// check is for broken input (units, mass or energy from another particle).
+static void CheckFourMomentum(const HepMC::GenParticle &particle)
+{
+	const HepMC::FourVector &mom = particle.momentum();
+	const double mass = particle.generated_mass();
+	const double momentum = std::hypot(std::hypot(mom.px(), mom.py()), mom.pz());
+	const double expected_energy = std::hypot(momentum, mass);
+	const double tolerance = 1.e-6 * std::max(1., expected_energy);
+	if (!std::isfinite(momentum) || !std::isfinite(mass) || mass < 0. ||
+	    !std::isfinite(expected_energy) || !std::isfinite(mom.e()) ||
+	    mom.e() < 0. || std::abs(mom.e() - expected_energy) > tolerance)
+		throw std::runtime_error("Inconsistent HepMC energy/momentum/generated mass for particle " +
+		                         std::to_string(particle.barcode()));
 }
 
 void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
@@ -189,7 +212,14 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			const bool counted = abs_pdg != 12 && abs_pdg != 14 && abs_pdg != 16;
 			const double energy = (*vpitr)->momentum().e();
 			if (counted)
+			{
+				// Also particles that the cuts remove enter the sums (issue #218).
+				CheckFourMomentum(**vpitr);
 				m_truthrecordgraph.CountGenerated(energy);
+				if (m_truthrecordgraph.GeneratedEnergy() > std::numeric_limits<float>::max())
+					throw std::runtime_error("HepMC energy sum (gen_e_final) out of range at particle " +
+					                         std::to_string((*vpitr)->barcode()));
+			}
 			if ((*vpitr)->momentum().perp() < 1000.*config_json_var.fiducial_cuts.pt_min)
 			{
 				if (counted) m_truthrecordgraph.CountDropped(energy);
@@ -276,21 +306,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			HepMC::FourVector mom = pptr->momentum();
 			int pdgcode = pptr->pdg_id();
 			const double mass = pptr->generated_mass();
-			const double momentum = std::hypot(std::hypot(mom.px(), mom.py()), mom.pz());
-			const double expected_energy = std::hypot(momentum, mass);
-			// Pythia's boosted four-vectors are consistent only to double
-			// rounding after many operations: in minimum bias about one particle
-			// in 10^5 events misses sqrt(p^2 + m^2) by a relative 1e-8 (a
-			// 570 MeV pi+ by 5e-6 MeV). Pythia itself warns only above 1e-6
-			// (Check:epTolWarn). The Geant4 primary takes the momentum and the
-			// generated mass, so its energy is consistent either way; the check
-			// is for broken input (units, mass or energy from another particle).
-			const double tolerance = 1.e-6 * std::max(1., expected_energy);
-			if (!std::isfinite(momentum) || !std::isfinite(mass) || mass < 0. ||
-			    !std::isfinite(expected_energy) || !std::isfinite(mom.e()) ||
-			    mom.e() < 0. || std::abs(mom.e() - expected_energy) > tolerance)
-				throw std::runtime_error("Inconsistent HepMC energy/momentum/generated mass for particle " +
-				                         std::to_string(pptr->barcode()));
+			CheckFourMomentum(*pptr);
 			// Set the dynamical mass before momentum; the momentum setter then
 			// calculates kinetic energy using the generator mass, not the PDG mass.
 			G4PrimaryParticle *g4prim = new G4PrimaryParticle(pdgcode);

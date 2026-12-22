@@ -301,7 +301,7 @@ A file written by COCOA has one entry; a file merged with
 | `command_line` | string | Full command line. |
 | `config_path`, `config_json` | string | Path and verbatim content of the JSON config. |
 | `macro_path`, `macro_text` | string | Path and verbatim content of the macro, byte for byte as read once before execution (also from a pipe such as `/dev/stdin`; before issue #180 the path was read again at the end, which lost piped macros and could record later edits). |
-| `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). |
+| `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). Nested macros are expanded: the commands of a `/control/execute` macro appear in its place, the `/control/execute` line itself does not (issue #309). |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
 | `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
@@ -362,8 +362,8 @@ one HepMC file run with the same seed (`first_event` 0 and 2, say) both number
 their events from 0. `run_key` differs between them because their
 `macro_applied` differs. Two files with the same `run_key` come from the same
 inputs: reruns of one job, which contain the same events if the COCOA version is
-the same. The key identifies input files by path and nested macros
-(`/control/execute`) by their command, not by content.
+the same. The key identifies input files by path, not by content. Nested macros
+enter through their commands, which `macro_applied` lists (issue #309).
 
 The `*_material_idx` and `*_volume_idx` columns index the `Materials` and
 `Volumes` tables of their own file. ROOT's `hadd` concatenates these tables, so

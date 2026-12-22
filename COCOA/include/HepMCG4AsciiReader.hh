@@ -61,6 +61,9 @@ protected:
   [[noreturn]] void Fail(const std::string& reason) const;
 
 public:
+  // The file an open command without a name reopens before any name is set.
+  static constexpr const char* kDefaultFileName = "xxx.dat";
+
   HepMCG4AsciiReader();
   ~HepMCG4AsciiReader();
 

@@ -331,8 +331,8 @@ constant (`2*pitch`), rotations in mrad, without unit (rad, as Geant4) and as
 an unknown name or an unsupported unit, unresolved references, and safe
 embedding of GDML text in the standalone HTML.
 
-The input-check suite (about 30 seconds, 49 cases in parallel) covers issues
-#149-#152, #100, #114, #157, #267, #268 and #317. An output that names an input or another output (`-o` equal to
+The input-check suite (about a minute, 84 cases in parallel) covers issues
+#149-#152, #100, #114, #157, #267, #268, #309 and #317. An output that names an input or another output (`-o` equal to
 `-c`, a relative alias of the macro, a symbolic link to the configuration, a
 hard link to the `--input` file, the HepMC file opened by the macro, a geometry
 JSON at the ROOT output or at the `-g` variation file) stops the run with
@@ -359,7 +359,28 @@ output), `/run/beamOn 0` before and after the run is accepted; a
 events give non-zero scan rows. The generator is checked before the ROOT output
 is opened (issue #317: a rejected run had already replaced an existing output):
 with HepMC, Pythia8 and HepMC selected in a nested macro, an existing output
-keeps its contents, and a new output path stays absent.
+keeps its contents, and a new output path stays absent. Nested macros are
+expanded before the run (issue #309, with #297 and #310: Geant4 ran them
+internally, outside the checks and overrides). Their HepMC inputs, names with
+blanks and the nested macro files are inputs of the path check. An open command
+without a name, which reopens the reader's default file, is refused by the
+reader itself. `macro_applied` lists the nested commands, so two runs whose
+nested macro opens different files differ in `macro_applied` and `run_key`.
+`--input` and `--nevents` apply to nested commands (a missing `--input` file
+stops the run before any output; `--nevents 0` makes a nested run setup-only,
+`--nevents 2` replaces its count), and `--input` without any open command is
+rejected. Aliases, quoted file names, `/control/loop`, `/control/foreach`,
+`/control/macroPath`, a per-event macro on `/run/beamOn`, a macro that executes
+itself and a missing nested macro are rejected before anything is written.
+Cases from the review of #309: the reader's default file `xxx.dat`, read by an
+open command without a name or by a HepMC run without an open command, keeps
+its checksum against `-o xxx.dat` and a geometry JSON at `xxx.dat`;
+`/control/ifBatch`, `/control/doifBatch`, a command path with `//`
+(`/control//execute`) and `/control/cd` are rejected with `--nevents 0` and no ROOT
+file (the first three ran an event before); `--input` with an open command only after the
+run, or without any HepMC run, is rejected; `--input` names with repeated
+blanks, braces or quotes are rejected; a directory as nested macro is rejected,
+an empty nested macro is valid.
 
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every

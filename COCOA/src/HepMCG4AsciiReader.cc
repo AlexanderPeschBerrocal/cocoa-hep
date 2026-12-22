@@ -30,6 +30,8 @@
 
 #include "HepMCG4AsciiReader.hh"
 #include "HepMCG4AsciiReaderMessenger.hh"
+#include "Config_reader_var.hh"
+#include "Path_utils.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -126,7 +128,7 @@ bool ParseWeightNames(const std::string& line, std::vector<std::string>& names)
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 HepMCG4AsciiReader::HepMCG4AsciiReader()
-  :  filename("xxx.dat"), line_number(0), has_lookahead(false), verbose(0), i_first_event(0)
+  :  filename(kDefaultFileName), line_number(0), has_lookahead(false), verbose(0), i_first_event(0)
 {
   messenger= new HepMCG4AsciiReaderMessenger(this);
   
@@ -151,6 +153,13 @@ void HepMCG4AsciiReader::Initialize()
   line_number = 0;
   if (i_first_event < 0)
     throw std::runtime_error("HepMC first_event must be non-negative");
+  // The file Geant4 passes, also from a nested macro, must not be an output
+  // of the job (issue #309). COCOAMain checks the macro's open commands before
+  // the run; this catches any name it resolved differently.
+  for (const auto& [role, path] : Config_reader_var::GetInstance().job_outputs)
+    if (SameFile(filename, path))
+      throw std::runtime_error("HepMC input " + filename + " and " + role + " " + path +
+                               " are the same file; the output would replace the input");
   input.reset(new std::ifstream(filename));
   if (!*input)
     throw std::runtime_error("Cannot open HepMC input file: " + filename);

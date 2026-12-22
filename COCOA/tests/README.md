@@ -206,7 +206,9 @@ ROOT's `gRandom` was never seeded and every seed gave the same noise). The seeds
 noise. The recorded ROOT seed must follow the documented mapping, which must be
 one-to-one for run seeds 1 to 2³² − 1; seeds outside that range must give a
 warning. The validator must reject a ROOT seed that does not belong to the run
-seed, in any row, and accept files with the older mapping or without a ROOT seed.
+seed, in any row, a seed or version that is not an integer, a field without a value
+for every row, and a file with a `run_key` but no ROOT seed. It must accept files
+with the older mapping and files from before issue #31.
 
 The tracker-material suite (about 2 minutes) builds the detailed tracker of
 `config_minbias.json` and reads the exported geometry JSON. Without coolant
@@ -237,7 +239,7 @@ shards (tables repeated) and of a shard with the other geometry. The merger
 must also reject the first `hadd` as its only input and a file with fewer
 `High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
 field, and one that is invalid or differs in the second row of an input
-(issue #295), and files with different `RunInfo` fields (issue #257). Two shards with truth graph recording
+(issue #295), and files with different `RunInfo` fields or field types (issue #257). Two shards with truth graph recording
 on and off must merge and validate in either order (#331).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV

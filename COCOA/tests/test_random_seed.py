@@ -23,9 +23,10 @@ Issue #257:
   range (0, -5, 2^32), which give a warning;
 - the mapping can be inverted for run seeds 1 to 2^32 - 1, so no two of them
   share a ROOT seed (a million values, and the ends of the range);
-- the validator accepts files of both mapping versions and files without a
-  ROOT seed, and rejects a zero, wrong or missing ROOT seed and an unknown version,
-  in any RunInfo row.
+- the validator accepts files of both mapping versions and files from before
+  issue #31 (no ROOT seed, no run_key), and rejects a zero, wrong or missing
+  ROOT seed, an unknown version, a version or seed that is not stored as an
+  integer, and a field without a value for every row, in any RunInfo row.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -87,7 +88,13 @@ def check_validator(validate, path):
     right = validate.root_random_seed(101, 2)
     assert int(data.run_info["run_seed"][0]) == 101 and not failures() and not failures(rows=2)
     assert not failures(root_random_seed=2087099720, root_random_seed_version=None), "version 1"
-    assert not failures(root_random_seed=None, root_random_seed_version=None), "before issue #31"
+    # run_key is newer than the ROOT seed: only a file without both predates issue #31.
+    assert "root_random_seed missing" in failures(root_random_seed=None, root_random_seed_version=None)[0]
+    old = ("root_random_seed", "root_random_seed_version", "run_key")
+    before_31 = dataclasses.replace(data, a=data.a[[k for k in data.a.fields if k != "run_key"]], keys=[k for k in data.keys if k != "run_key"],
+                                    run_info={k: v for k, v in data.run_info.items() if k not in old})
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert not [f for f in validate.run_checks(before_31).failures if "root_random_seed" in f or "run_key" in f]
     for rows in (1, 2):
         for wrong in (0, 123, 2087099720):
             found = failures(rows, root_random_seed=wrong)
@@ -95,6 +102,30 @@ def check_validator(validate, path):
         assert f"unknown root_random_seed_version 3 in row {rows - 1}" in failures(rows, root_random_seed_version=3)[0]
     assert "123 instead of 2087099720" in failures(root_random_seed=123, root_random_seed_version=None)[0]
     assert "root_random_seed missing" in failures(root_random_seed=None)[0]
+    # Types are checked before any conversion, in every row; the other checks go on.
+    def with_columns(rows=2, **columns):
+        run_info = {**{k: np.repeat(v, rows) for k, v in data.run_info.items()}, **columns}
+        run_info["schema_version"] = run_info["schema_version"] + 1   # an unrelated failure
+        with contextlib.redirect_stdout(io.StringIO()):
+            found = validate.run_checks(dataclasses.replace(data, run_info=run_info)).failures
+        assert "RunInfo.schema_version == 2" in found, found
+        return "; ".join(found)
+    for name, values in (("root_random_seed_version", [2.0, 2.9]), ("root_random_seed_version", [2.0, float("nan")]),
+                         ("root_random_seed", [float(right), float("inf")]), ("run_seed", [101.0, float("nan")])):
+        found = with_columns(**{name: np.array(values)})
+        for row, value in enumerate(values):
+            assert f"{name} {value} in row {row} is float64, not an integer" in found, found
+    # A short branch: the missing row is named, complete rows are still checked.
+    seeds = np.array([right, 123], dtype=np.uint32)
+    for name in ("root_random_seed_version", "root_random_seed", "run_seed"):
+        columns = {"root_random_seed": seeds, name: (seeds if name == "root_random_seed" else data.run_info[name])[:1]}
+        assert f"(missing: {name} in row 1)" in with_columns(**columns), name
+    found = with_columns(rows=3, root_random_seed=np.array([right, 123, right], dtype=np.uint32),
+                         root_random_seed_version=np.array([2, 2], dtype=np.int32))
+    assert "(missing: root_random_seed_version in row 2)" in found and f"123 instead of {right} for run seed 101 in row 1" in found, found
+    assert "missing: root_random_seed in row 0, root_random_seed in row 1" in "; ".join(
+        validate.run_checks(dataclasses.replace(data, run_info={
+            **{k: np.repeat(v, 2) for k, v in data.run_info.items()}, "root_random_seed": seeds[:0]})).failures)
     print("PASS validator: ROOT seed checked against the run seed in every row, for both mapping versions (#257)", flush=True)
 
 

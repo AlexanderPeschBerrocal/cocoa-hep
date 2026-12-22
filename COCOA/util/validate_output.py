@@ -267,11 +267,17 @@ def root_random_seed(run_seed: int, version: int) -> int | None:
 
 
 def root_seed_problems(run_info: dict) -> list[str]:
-    """What is wrong with root_random_seed in each RunInfo row. Files without
+    """What is wrong with root_random_seed in each complete RunInfo row. Files without
     root_random_seed_version (issue #31 to #257) have version 1."""
     if "root_random_seed" not in run_info:
         return ["root_random_seed missing"]
-    problems = []
+    # Before any conversion: int() takes 2.9 for 2 and raises for NaN.
+    problems = [f"{name} {value} in row {row} is {run_info[name].dtype}, not an integer"
+                for name in ("run_seed", "root_random_seed", "root_random_seed_version")
+                if name in run_info and run_info[name].dtype.kind not in "iu"
+                for row, value in enumerate(run_info[name])]
+    if problems:
+        return problems
     versions = run_info.get("root_random_seed_version", np.ones(len(run_info["run_seed"]), dtype=int))
     for row, (seed, recorded, version) in enumerate(zip(run_info["run_seed"], run_info["root_random_seed"], versions)):
         expected = root_random_seed(int(seed), int(version))
@@ -280,6 +286,12 @@ def root_seed_problems(run_info: dict) -> list[str]:
         elif int(recorded) != expected:
             problems.append(f"{recorded} instead of {expected} for run seed {seed} in row {row}, version {version}")
     return problems
+
+
+def missing_rows(run_info: dict) -> list[str]:
+    """RunInfo fields with fewer entries than the tree has rows."""
+    n_rows = max(map(len, run_info.values()))
+    return [f"{name} in row {row}" for name, values in run_info.items() for row in range(len(values), n_rows)]
 
 
 def same_rows(x: ak.Array, y: ak.Array) -> bool:
@@ -368,6 +380,14 @@ def run_checks(d: Data) -> Checker:
     run_info, materials, volumes = d.run_info, d.materials, d.volumes
     if not (run_info and materials and volumes):
         return c
+    lost = missing_rows(run_info)
+    c.check(not lost, f"every RunInfo field has a value in every row (missing: {', '.join(lost)})")
+    if lost:
+        if any(len(values) == 0 for values in run_info.values()):
+            return c
+        # Reported; the last value stands in, so that the other checks can go on.
+        n_rows = max(map(len, run_info.values()))
+        run_info = {name: values[np.minimum(np.arange(n_rows), len(values) - 1)] for name, values in run_info.items()}
     n_runs = len(run_info["schema_version"])
     merged = n_runs > 1
     if merged:
@@ -408,8 +428,9 @@ def run_checks(d: Data) -> Checker:
     z_max = float(run_info["tracker_region_abs_z_max_mm"][0])
     print(f"  commit {run_info['cocoa_git_describe'][0]} (dirty={run_info['cocoa_git_dirty'][0]}), "
           f"seed {run_info['run_seed'][0]}, tracker region r < {r_max:.0f} mm, |z| < {z_max:.0f} mm")
-    if "root_random_seed" in run_info or "root_random_seed_version" in run_info:   # else from before issue #31
-        problems = root_seed_problems(run_info)
+    # Files from before issue #31 have none of these; run_key (#124) is newer than the ROOT seed.
+    if any(k in run_info for k in ("root_random_seed", "root_random_seed_version", "run_key")):
+        problems = root_seed_problems(d.run_info)
         c.check(not problems, f"RunInfo.root_random_seed belongs to run_seed ({'; '.join(problems)})")
 
     configs = [run_configuration(run_info, i) for i in range(n_runs)]
@@ -460,7 +481,7 @@ def run_checks(d: Data) -> Checker:
             if "event_id" in keys:
                 c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
             if "run_seed" in keys:
-                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == int(run_info["run_seed"][0]))), "run_seed equals RunInfo.run_seed in every event")
+                c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == run_info["run_seed"][0])), "run_seed equals RunInfo.run_seed in every event")
     removed = [k for k in keys if k.startswith(("primary_photon_", "nucl_int_")) or k in ("conv_el_primary_photon_idx", "conv_el_prod_x")]
     c.check(not removed, f"schema-1 branches removed (found: {removed[:3]})")
 

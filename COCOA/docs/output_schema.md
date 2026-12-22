@@ -379,7 +379,7 @@ different geometries they point to different volumes.
 python3 util/merge_outputs.py merged.root shard_*.root
 ```
 
-It merges only files with the same event trees, the same `RunInfo` fields and the same geometry
+It merges only files with the same event trees, the same `RunInfo` fields (names and types) and the same geometry
 (`geometry_fingerprint`, identical `Materials` and `Volumes`), all with
 `run_key`. In each input, `material_idx` and `volume_idx` must number the
 rows of their tables from zero without gaps or repeats. A plain `hadd`
@@ -762,7 +762,8 @@ Mapping of the former photon branches:
     run has `Do_superclustering`. `particle_calo_*`, `gen_*` and
     `run_key` may be absent (older files), but not in part;
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
-    `root_random_seed` is the one that belongs to `run_seed`;
+    every `RunInfo` field has a value in every row; `root_random_seed` is the one
+    that belongs to `run_seed`, and exists in every file with a `run_key`;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
     both or neither (files from before #171), and both if there is a `run_key`;
     the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in

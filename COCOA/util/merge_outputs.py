@@ -9,7 +9,7 @@ row, and with different geometries they point to different volumes (issue
 #124). This tool merges only what can share one index space:
 
 - every input has the same event trees (same branch names and types), RunInfo
-  (same fields), Materials and Volumes. High_Tree, if present, has one entry per Low_Tree
+  (same fields and types), Materials and Volumes. High_Tree, if present, has one entry per Low_Tree
   entry. The indices in each table number its rows from zero;
 - all RunInfo rows have the same geometry_fingerprint, and the Materials and
   Volumes tables of all inputs are identical; inputs with different geometries
@@ -41,7 +41,7 @@ import numpy as np
 import uproot
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_output import FINGERPRINT_FIELDS, fingerprint_problems
+from validate_output import FINGERPRINT_FIELDS, fingerprint_problems, missing_rows
 
 RUN_TABLES = ("Materials", "Volumes")
 # RunInfo fields that differ between the jobs of one sample by nature (macro_applied
@@ -100,6 +100,9 @@ def check(inputs: list[Path]) -> list[str]:
             if "run_key" not in run_info:
                 raise MergeError(f"{path}: RunInfo has no run_key (file written before issue #124); "
                                  "its events have no key that is unique across files")
+            lost = missing_rows(run_info)
+            if lost:
+                raise MergeError(f"{path}: RunInfo has no value for {', '.join(lost)}")
             # Every row: an input may itself be a merged file (issue #295).
             problems = [f"RunInfo.{field} {problem}" for field, problem in fingerprint_problems(run_info)]
             if problems:
@@ -115,7 +118,8 @@ def check(inputs: list[Path]) -> list[str]:
             if "High_Tree" in trees:
                 if "Low_Tree" not in trees or f["High_Tree"].num_entries != f["Low_Tree"].num_entries:
                     raise MergeError(f"{path}: High_Tree and Low_Tree must have the same number of entries")
-            current = dict(trees=trees, signatures={t: signature(f[t]) for t in trees}, run_info=run_info, tables=tables)
+            current = dict(trees=trees, signatures={t: signature(f[t]) for t in trees}, run_info=run_info, tables=tables,
+                           run_types=dict(signature(f["RunInfo"])))
             tree = "Out_Tree" if "Out_Tree" in trees else "Low_Tree"
             events = f[tree].arrays(["event_id", "run_seed", "run_key"], library="np")
         first = reference is None
@@ -125,6 +129,17 @@ def check(inputs: list[Path]) -> list[str]:
             if trees != reference["trees"] or current["signatures"] != reference["signatures"]:
                 raise MergeError(f"{path}: event trees differ from {reference['path']} "
                                  "(branch names or types; another Type_of_running or output option?)")
+            # ROOT fills a field that one file lacks with the value of the file
+            # before it, or drops it, and reads the bytes of a field with another
+            # type as the type of the first file (issue #257).
+            types, expected = current["run_types"], reference["run_types"]
+            unmatched = sorted(set(types) ^ set(expected))
+            if unmatched:
+                raise MergeError(f"{path}: RunInfo fields {', '.join(unmatched)} are not in both this file and "
+                                 f"{reference['path']} (written by different COCOA versions?)")
+            changed = [f"{k} is {types[k]} instead of {expected[k]}" for k in sorted(types) if types[k] != expected[k]]
+            if changed:
+                raise MergeError(f"{path}: RunInfo field types differ from {reference['path']}: {', '.join(changed)}")
         # Every row of every file, also within the first one (issue #295).
         for field in ("schema_version", *FINGERPRINT_FIELDS):
             expected = reference["run_info"][field][0]
@@ -134,12 +149,6 @@ def check(inputs: list[Path]) -> list[str]:
                                      f"{expected} in row 0 of {reference['path']}: "
                                      "files with different geometries cannot share Materials and Volumes")
         if not first:
-            # ROOT would fill a field that one file lacks with the value of the
-            # file before it, or drop it.
-            unmatched = sorted(set(run_info) ^ set(reference["run_info"]))
-            if unmatched:
-                raise MergeError(f"{path}: RunInfo fields {', '.join(unmatched)} are not in both this file and "
-                                 f"{reference['path']} (written by different COCOA versions?)")
             for name in RUN_TABLES:
                 if not same_table(tables[name], reference["tables"][name]):
                     raise MergeError(f"{path}: {name} differs from {reference['path']} although the "

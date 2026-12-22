@@ -22,7 +22,7 @@ Checks:
   util/validate_output.py passes;
 - "a" and "no_graph" merge and validate in either order;
 - the merger rejects a plain hadd, a file with a short High_Tree, and files
-  whose RunInfo fields differ (#257);
+  whose RunInfo fields or their types differ or that lack a value in a row (#257);
 - it rejects "a" with "varied" (another geometry fingerprint), "a" with
   "a_again" (the same run twice) and "a" given twice, and writes nothing;
 - util/validate_output.py rejects the plain hadd of "a" and "b" (Materials and
@@ -240,6 +240,39 @@ def main():
         assert result.returncode == 1 and "RunInfo fields root_random_seed_version are not in both" in result.stderr, result.stderr
         assert not target.exists()
     print("PASS merge rejects files with different RunInfo fields, in either order", flush=True)
+
+    # The same field with another type: ROOT read the double's bytes as an integer.
+    # And a branch with fewer entries than the tree.
+    def rewritten(name, path, field, leaf, values):
+        source = ROOT.TFile.Open(str(path))
+        target = ROOT.TFile.Open(str(output / name), "RECREATE")
+        for tree in ("Materials", "Volumes", "Out_Tree"):
+            source.Get(tree).CloneTree(-1).Write()
+        source.Get("RunInfo").SetBranchStatus(field, 0)
+        run_info = source.Get("RunInfo").CloneTree(-1)
+        value = array(leaf[0], [0])
+        branch = run_info.Branch(field, value, f"{field}/{leaf[1]}")
+        for value[0] in values:
+            branch.Fill()
+        run_info.Write()
+        target.Close()
+        source.Close()
+        return output / name
+    seed = int(read(files["b"])[0]["root_random_seed"][0])
+    as_double = rewritten("double_b.root", files["b"], "root_random_seed", "dD", [seed])
+    assert read(as_double)[0]["root_random_seed"].tolist() == [float(seed)]
+    for inputs in ((files["a"], as_double), (as_double, files["a"])):
+        target = output / "rejected_type.root"
+        result = subprocess.run(merge + [str(target), *map(str, inputs)], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 1 and "root_random_seed is " in result.stderr and "double" in result.stderr, result.stderr
+        assert not target.exists()
+    print(f"PASS merge rejects another RunInfo field type, in either order: {result.stderr.strip()}", flush=True)
+    short_version = rewritten("short_version.root", merged, "root_random_seed_version", "iI", [2])
+    assert len(read(short_version)[0]["root_random_seed_version"]) == 1
+    reject(short_version, "RunInfo has no value for root_random_seed_version in row 1")
+    result = subprocess.run(validate + [str(short_version)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 1 and "(missing: root_random_seed_version in row 1)" in result.stdout, result.stdout[-3000:] + result.stderr
+    print("PASS validator names the row without a root_random_seed_version", flush=True)
 
     # Only the entry counts matter here. Use the same event branches for
     # both trees and drop the second entry of High_Tree.

@@ -8,14 +8,16 @@ Regression check for code changes:
   candidate is reported.
 - Truth-graph edges (node_edge_start, node_edge_end, and any further common
   node_edge_* column as an edge attribute) are compared per event as
-  multisets (duplicates count), after checking that both files store them
+  multisets (duplicates count, NaN attributes are equal), after checking that
+  every attribute has one value per edge, that both files store them
   with the same types and that every endpoint is a valid node row. Against a
   schema-1 reference they are compared as sets, because schema 1 stored
   duplicates. --ignore must name both endpoints or neither (issue #159).
 - The run-level trees are compared: Materials and Volumes completely, RunInfo
   except for provenance that differs by nature (PROVENANCE: host, times,
   paths, git commit, command line). The configuration is compared without its
-  output paths. Fields new in the candidate are reported. Every RunInfo row is
+  output paths and read as COCOA reads it (comments allowed, true is not 1).
+  Fields new in the candidate are reported. Every RunInfo row is
   compared and the row counts must agree; a file with more than one row (e.g.
   merged with hadd) is reported, as its event and geometry indices are not
   checked (#124).
@@ -25,6 +27,10 @@ Regression check for code changes:
   the primary-photon legs of conv_el_*. Branches that schema 2 changes on
   purpose (LEGACY_REMAPPED) are then checked only through this mapping, and
   the branches schema 2 removed (LEGACY_REMOVED) are not reported as missing.
+  Every former primary photon must be linked to a photon.
+- Columns that are used together are checked first: a column with another
+  number of rows than its table, or a link that is not an integer or out of
+  range, is a named difference and only the checks that need it are skipped.
 
 Usage:
     python3 util/compare_outputs.py REFERENCE.root CANDIDATE.root [--tree Out_Tree] [--ignore NAME ...]
@@ -37,7 +43,6 @@ Exits with status 1 if a compared quantity differs, 2 for invalid input.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -48,7 +53,11 @@ import numpy as np
 import uproot
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_output import fingerprint_problems
+from validate_output import (fingerprint_problems, first_event, first_failure, link_type_problem, nesting_problem, parse_config,
+                             table_branches)
+
+# Tables whose columns are combined below; primary_photon only in schema 1.
+TABLES = ("node", "particle", "conv_vtx", "conv_el", "cell", "primary_photon")
 
 # Schema 1 photon branch -> schema 2 particle_* column (indexed by primary_photon_particle_idx).
 LEGACY_PHOTON_MAP = {
@@ -131,44 +140,146 @@ def leaf_dtype(array: ak.Array) -> str:
     return str(ak.flatten(array, axis=None).layout.dtype) if array.ndim > 1 else str(np.asarray(array).dtype)
 
 
-def edge_multisets(arrays: ak.Array, via_node_idx: bool = False, attributes: tuple = ()) -> tuple[list[Counter], int]:
+def edge_key(value):
+    """An edge attribute as part of a Counter key: every NaN is the same (issue #312), lists become tuples."""
+    if isinstance(value, list):
+        return tuple(edge_key(x) for x in value)
+    return "nan" if isinstance(value, float) and value != value else value
+
+
+def edge_multisets(arrays: ak.Array, n_nodes: list | None, node_idx: ak.Array | None = None,
+                   attributes: tuple = ()) -> tuple[list[Counter], int]:
     """Per event, the multiset of (start, end) edges, and the number of invalid endpoints.
 
     Schema 1 stored the endpoints as positions in the internal list of
-    interesting particles, schema 2 stores node_* rows. With via_node_idx, the
-    node rows are mapped through node_idx (the interesting-particle position of
-    each node row) into the schema-1 numbering. An endpoint outside the node
-    table (including -1) is counted as invalid and never mapped.
+    interesting particles, schema 2 stores node_* rows. With node_idx (the
+    interesting-particle position of each node row), the node rows are mapped
+    into the schema-1 numbering. An endpoint outside the n_nodes rows of the
+    node table (including -1) is counted as invalid and never mapped.
     """
     starts = ak.to_list(arrays["node_edge_start"])
     ends = ak.to_list(arrays["node_edge_end"])
     # Further edge columns (attributes of an edge) are part of its key.
     extra = [ak.to_list(arrays[k]) for k in attributes]
-    n_nodes = ak.to_list(ak.num(arrays["node_pdg_id"], axis=1)) if "node_pdg_id" in arrays.fields else [None] * len(starts)
-    node_idx = ak.to_list(arrays["node_idx"]) if via_node_idx else None
+    positions = ak.to_list(node_idx) if node_idx is not None else None
     result, invalid = [], 0
     for i, (s, e) in enumerate(zip(starts, ends)):
         edges = Counter()
         # Unequal start/end lengths: the unmatched endpoints are invalid.
         invalid += abs(len(s) - len(e))
         for j, (x, y) in enumerate(zip(s, e)):
-            if n_nodes[i] is not None and not (0 <= x < n_nodes[i] and 0 <= y < n_nodes[i]):
+            if n_nodes is not None and not (0 <= x < n_nodes[i] and 0 <= y < n_nodes[i]):
                 invalid += 1
                 continue
-            key = (node_idx[i][x], node_idx[i][y]) if via_node_idx else (x, y)
-            edges[key + tuple(column[i][j] for column in extra)] += 1
+            key = (positions[i][x], positions[i][y]) if positions else (x, y)
+            edges[key + tuple(edge_key(column[i][j]) for column in extra)] += 1
         result.append(edges)
     return result, invalid
 
 
-def normalized_config(text: str):
+class Side:
+    """The event tree of one file. sound() reports a column that cannot be used for the checks across columns
+    (edges, schema-1 mapping) as a named failure, once: absent, another number of rows than its table, or a link
+    that is not an integer or points outside its target table (issues #184, #275)."""
+
+    def __init__(self, name: str, arrays: ak.Array, failures: list) -> None:
+        self.name, self.arrays, self.failures = name, arrays, failures
+        self.links: dict = {}      # link column -> (rows per event of its target or None, lowest allowed value)
+        self.results: dict = {}
+
+    def rows(self, table: str) -> ak.Array | None:
+        """Rows per event of a table: what most of its columns agree on. None without any."""
+        counts = [ak.num(self.arrays[k], axis=1) for k in table_branches(self.arrays.fields, table) if self.arrays[k].ndim > 1]
+        if not counts:
+            return None
+        common = Counter(ak.to_numpy(n).tobytes() for n in counts).most_common(1)[0][0]
+        return next(n for n in counts if ak.to_numpy(n).tobytes() == common)
+
+    def sound(self, column: str) -> bool:
+        if column not in self.results:
+            self.results[column] = self.check(column)
+        return self.results[column]
+
+    def report(self, failure: str, text: str) -> bool:
+        print(f"  {text}")
+        if failure not in self.failures:
+            self.failures.append(failure)
+        return False
+
+    def check(self, column: str) -> bool:
+        if column not in self.arrays.fields:
+            return self.report(f"missing: {column}", f"missing in the {self.name}: {column}")
+        values = self.arrays[column]
+        table = next((t for t in TABLES if column in table_branches(self.arrays.fields, t)), None)
+        if (nesting := nesting_problem(values)):   # every column used here has one value per row
+            return self.report(f"shape: {column} ({self.name})", f"{column} ({self.name}) has {nesting}")
+        if table:
+            same = ak.num(values, axis=1) == self.rows(table)
+            if not ak.all(same):
+                return self.report(f"row count: {column} ({self.name})",
+                                   f"{column} ({self.name}) has another number of rows than {table}_*{first_event(same)}")
+        if column in self.links:
+            upper, lower = self.links[column]
+            stored = link_type_problem(values)
+            if stored:
+                return self.report(f"invalid link: {column} ({self.name})",
+                                   f"{column} ({self.name}) is stored as {stored}, not as integers")
+            inside = (values >= lower) & (values < upper) if upper is not None else values >= lower
+            if not ak.all(inside, axis=None):
+                return self.report(f"invalid link: {column} ({self.name})",
+                                   f"{column} ({self.name}) has links outside [{lower}, rows){first_failure(inside)}")
+        return True
+
+
+    def unusable_edge_columns(self, endpoints: tuple, ignore: set) -> set[str]:
+        """Reports and returns the node_edge_* columns that cannot be used."""
+        bad = set()
+        for k in endpoints:
+            values = self.arrays[k]
+            if (nesting := nesting_problem(values)):
+                self.report(f"shape: {k} ({self.name})", f"{k} ({self.name}) has {nesting}")
+            elif (stored := link_type_problem(values)):
+                self.report(f"invalid link: {k} ({self.name})", f"{k} ({self.name}) is stored as {stored}, not as integers")
+            else:
+                continue
+            bad.add(k)
+        # Unequal start and end counts are reported with the edges, so either gives the number of edges.
+        counted = next((k for k in endpoints if self.arrays[k].ndim > 1), None)
+        for k in self.arrays.fields:
+            if not k.startswith("node_edge_") or k in endpoints or k in ignore:
+                continue
+            values = self.arrays[k]
+            if values.ndim == 1:
+                self.report(f"shape: {k} ({self.name})", f"{k} ({self.name}) has one value per event")
+            elif counted is None:
+                pass   # not checkable, the endpoints are reported
+            else:
+                same = ak.num(values, axis=1) == ak.num(self.arrays[counted], axis=1)
+                if ak.all(same):
+                    continue
+                self.report(f"row count: {k} ({self.name})", f"{k} ({self.name}) does not have one value per edge{first_event(same)}")
+            bad.add(k)
+        return bad
+
+
+def normalized_config(text: str) -> dict | None:
+    """The configuration without its output paths, read as COCOA does (comments allowed); None if it is not an object."""
     try:
-        config = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return text
-    for key in CONFIG_PATH_KEYS:
-        config.pop(key, None)
-    return config
+        config = parse_config(text)
+    except ValueError:
+        return None
+    if not isinstance(config, dict):
+        return None
+    return {k: v for k, v in config.items() if k not in CONFIG_PATH_KEYS}
+
+
+def same_json(x, y) -> bool:
+    """Equal JSON values. true and 1 are different, as for COCOA's configuration reader; Python has True == 1 (issue #312)."""
+    if isinstance(x, dict) and isinstance(y, dict):
+        return x.keys() == y.keys() and all(same_json(x[k], y[k]) for k in x)
+    if isinstance(x, list) and isinstance(y, list):
+        return len(x) == len(y) and all(map(same_json, x, y))
+    return isinstance(x, bool) == isinstance(y, bool) and x == y
 
 
 def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = frozenset()) -> None:
@@ -183,7 +294,7 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
             failures.append(name)
             continue
         differing = [k for k in r if k not in n or r[k].dtype != n[k].dtype or len(r[k]) != len(n[k])
-                     or not np.array_equal(r[k], n[k])]
+                     or not np.array_equal(r[k], n[k], equal_nan=r[k].dtype.kind == "f")]
         differing += [k for k in n if k not in r]
         print(f"  {name}: {len(r[next(iter(r))]) if r else 0} rows, {'identical' if not differing else 'differs in ' + ', '.join(differing)}")
         failures += [f"{name}.{k}" for k in differing]
@@ -231,9 +342,17 @@ def compare_run_level(ref: Output, new: Output, failures: list, ignore: set = fr
         if r[k].dtype != n[k].dtype:
             same = False
         elif k == "config_json":
-            same = all(normalized_config(str(x)) == normalized_config(str(y)) for x, y in zip(r[k], n[k]))
+            same = True
+            configs = {side: [normalized_config(str(text)) for text in info[k]] for side, info in (("reference", r), ("candidate", n))}
+            for side, rows_of_side in configs.items():
+                for row, config in enumerate(rows_of_side):
+                    if config is None:
+                        print(f"  RunInfo.config_json is not a JSON object in row {row} of the {side}")
+                        failures.append(f"RunInfo.config_json is not a JSON object in row {row} ({side})")
+            for x, y in zip(*configs.values()):
+                same = same and (x is None or y is None or same_json(x, y))   # None: reported above
         else:
-            same = np.array_equal(r[k], n[k])
+            same = np.array_equal(r[k], n[k], equal_nan=r[k].dtype.kind == "f")
         if not same:
             differing.append(k)
     new_fields = sorted(set(n) - set(r))
@@ -250,6 +369,7 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
     failures: list[str] = []
     ref_keys, new_keys = set(ref.arrays.fields), set(new.arrays.fields)
     r, n = ref.arrays, new.arrays
+    reference, candidate = Side("reference", r, failures), Side("candidate", n, failures)
 
     if len(r) != len(n):
         print(f"Different number of events: {len(r)} vs {len(n)}")
@@ -297,6 +417,14 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
     if added:
         print(f"{len(added)} branches new in the candidate: {', '.join(added[:12])}" + (" ..." if len(added) > 12 else ""))
 
+    # The edge columns of each file on their own, also those that only one file
+    # has: endpoints are used as indices, an attribute has one value per edge
+    # (issue #275).
+    unusable: set[str] = set()
+    for side in (reference, candidate):
+        if any(k in ignore or k not in side.arrays.fields for k in endpoints):
+            continue
+        unusable |= side.unusable_edge_columns(endpoints, ignore)
     if edges:
         # Same types first: the multisets compare numerically equal integer and
         # floating values as equal keys (issue #159).
@@ -304,81 +432,71 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
         for k in edge_retyped:
             print(f"  type changed: {k} ({leaf_dtype(r[k])} -> {leaf_dtype(n[k])})")
         failures += edge_retyped
-        attributes = tuple(k for k in edges if k not in endpoints)
+        attributes = [k for k in edges if k not in endpoints and k not in unusable]
         if attributes:
             print(f"edge attributes compared with their edges: {', '.join(attributes)}")
         # Against a schema-1 reference, bring the candidate's node-row endpoints
         # into the schema-1 numbering first (node_idx is compared raw above).
-        normalize = legacy and "node_idx" in n.fields
-        ref_edges, ref_invalid = edge_multisets(r, attributes=attributes)
-        new_edges, new_invalid = edge_multisets(n, via_node_idx=normalize, attributes=attributes)
-        if legacy:
-            # Schema 1 stored duplicate edges (docs/output_schema.md); compare as sets.
-            ref_edges = [set(e) for e in ref_edges]
-            new_edges = [set(e) for e in new_edges]
-        same_edges = ref_edges == new_edges and ref_invalid == 0 and new_invalid == 0
-        n_ref = int(ak.sum(ak.num(r["node_edge_start"])))
-        n_new = int(ak.sum(ak.num(n["node_edge_start"])))
-        numbering = ", candidate mapped through node_idx" if normalize else ""
-        print(f"truth-graph edges identical ({'as sets' if legacy else 'as multisets'}): {same_edges} ({n_ref} vs {n_new} stored edges{numbering}; "
-              f"invalid endpoints {ref_invalid} vs {new_invalid})")
-        if not same_edges:
-            failures.append("node_edge_*")
+        normalize = legacy and "node_idx" in n.fields and "node_idx" not in ignore
+        if not unusable & set(endpoints) and (not normalize or candidate.sound("node_idx")):
+            def multisets(side, node_idx=None):
+                rows = side.rows("node")
+                return edge_multisets(side.arrays, None if rows is None else ak.to_list(rows), node_idx, tuple(attributes))
+            ref_edges, ref_invalid = multisets(reference)
+            new_edges, new_invalid = multisets(candidate, n["node_idx"] if normalize else None)
+            if legacy:
+                # Schema 1 stored duplicate edges (docs/output_schema.md); compare as sets.
+                ref_edges = [set(e) for e in ref_edges]
+                new_edges = [set(e) for e in new_edges]
+            stored = f"{int(ak.sum(ak.num(r['node_edge_start'])))} vs {int(ak.sum(ak.num(n['node_edge_start'])))} stored edges"
+            invalid = f"invalid endpoints {ref_invalid} vs {new_invalid}"
+            same_edges = ref_invalid == 0 and new_invalid == 0
+            if legacy and "node_idx" in ignore:
+                # The two schemas number the endpoints differently (issue #312).
+                print(f"truth-graph edges not compared: skipped, needs the ignored node_idx ({stored}; {invalid})")
+            else:
+                same_edges = same_edges and ref_edges == new_edges
+                numbering = ", candidate mapped through node_idx" if normalize else ""
+                print(f"truth-graph edges identical ({'as sets' if legacy else 'as multisets'}): {same_edges} ({stored}{numbering}; {invalid})")
+            if not same_edges:
+                failures.append("node_edge_*")
 
     compare_run_level(ref, new, failures, ignore)
 
     if legacy:
         print("Schema 1 -> 2 mapping")
 
+        # Links are checked before they are used as indices: a negative index
+        # would silently select the last row and could make a corrupt
+        # association compare equal, a too large one raised IndexError (issue
+        # #184). Only what a mapping needs is checked (issue #312).
+        n_particles = candidate.rows("particle")
+        reference.links = {"primary_photon_particle_idx": (n_particles, 0), "cell_conv_el_idx": (reference.rows("conv_el"), -1)}
+        candidate.links = {"conv_el_vtx_idx": (candidate.rows("conv_vtx"), 0), "conv_vtx_in_particle_idx": (n_particles, -1),
+                           "cell_conv_el_idx": (candidate.rows("conv_el"), -1), "node_final_state_idx": (n_particles, -1)}
+
         def usable(old_names, new_names):
-            """A mapping is checked unless one of its names is ignored. Missing columns are differences."""
+            """A mapping is checked unless one of its columns is ignored; an unsound column is a failure."""
             if (set(old_names) | set(new_names)) & ignore:
                 return False
-            absent = [k for k in old_names if k not in ref_keys] + [k for k in new_names if k not in new_keys]
-            if absent:
-                print(f"  missing for the schema-1 mapping: {', '.join(absent)}")
-                failures.extend(f"missing: {k}" for k in absent if f"missing: {k}" not in failures)
-                return False
-            return True
+            return all([side.sound(k) for side, names in ((reference, old_names), (candidate, new_names)) for k in names])
 
-        # Links are checked per event before they are used as indices: a
-        # negative index would silently select the last row and could make a
-        # corrupt association compare equal, a too large one raised IndexError
-        # (issue #184). A bad link is a named failure; the mappings that need
-        # it are skipped.
-        def rows_of(arrays, prefix, prefer=()):
-            names = [k for k in prefer if k in arrays.fields] + [k for k in arrays.fields if k.startswith(prefix)]
-            return ak.num(arrays[names[0]], axis=1) if names else None
-
-        def link_ok(arrays, name, side, upper, lower):
-            if name not in arrays.fields or upper is None:
-                return True
-            index = arrays[name]
-            ok = len(index) == 0 or bool(ak.all((index >= lower) & (index < upper), axis=None))
+        photon_link = "primary_photon_particle_idx"
+        if "particle_pdgid" in new_keys and usable([photon_link], ["particle_pdgid"]):
+            is_photon = n["particle_pdgid"][r[photon_link]] == 22
+            ok = bool(ak.all(is_photon))
+            print(f"  {photon_link} points to photons: {ok}{first_failure(is_photon)}")
             if not ok:
-                print(f"  {name} ({side}) has links outside [{lower}, rows) in some event")
-                failures.append(f"invalid link: {name} ({side})")
-            return ok
-
-        n_particles = rows_of(n, "particle_", ("particle_pdgid",))
-        n_vertices = rows_of(n, "conv_vtx_", ("conv_vtx_in_particle_idx",))
-        n_new_legs = rows_of(n, "conv_el_", ("conv_el_vtx_idx",))
-        n_ref_legs = rows_of(r, "conv_el_", ("conv_el_primary_photon_idx",))
-        photons_ok = link_ok(r, "primary_photon_particle_idx", "reference", n_particles, 0)
-        legs_ok = (link_ok(n, "conv_el_vtx_idx", "candidate", n_vertices, 0)
-                   & link_ok(n, "conv_vtx_in_particle_idx", "candidate", n_particles, -1))
-        cells_ok = (link_ok(r, "cell_conv_el_idx", "reference", n_ref_legs, -1)
-                    & link_ok(n, "cell_conv_el_idx", "candidate", n_new_legs, -1))
-
-        idx = r["primary_photon_particle_idx"] if photons_ok else None
+                failures.append(f"{photon_link}: not a photon")
         for old, column in LEGACY_PHOTON_MAP.items():
-            if not usable(["primary_photon_" + old], [column]) or idx is None:
+            if not usable(["primary_photon_" + old, photon_link], [column]):
                 continue
-            ok = equal(r["primary_photon_" + old], n[column][idx])
+            ok = equal(r["primary_photon_" + old], n[column][r[photon_link]])
             print(f"  primary_photon_{old} == {column}: {ok}")
             if not ok:
                 failures.append(f"primary_photon_{old}")
-        if usable(["primary_photon_converted"], ["particle_end_process_type", "particle_end_process_subtype"]) and idx is not None:
+        if usable(["primary_photon_converted", photon_link], ["particle_end_process_type", "particle_end_process_subtype"]):
+            idx = r[photon_link]
             converted = (n["particle_end_process_type"][idx] == 2) & (n["particle_end_process_subtype"][idx] == 14)
             ok = equal(r["primary_photon_converted"], ak.values_astype(converted, np.int32))
             print(f"  primary_photon_converted == ended by conversion: {ok}")
@@ -386,42 +504,44 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
                 failures.append("primary_photon_converted")
 
         leg_columns = ["conv_vtx_in_particle_idx", "conv_el_vtx_idx"]
-        primary_leg = None
-        if legs_ok and not [k for k in leg_columns if k not in new_keys]:
-            primary_leg = n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
+
+        def primary_leg():
+            """Candidate legs of primary photons; only for mappings whose usable() includes leg_columns."""
+            return n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]] >= 0
+
         for c in ("q", "px", "py", "pz"):
-            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns) or primary_leg is None:
+            if not usable(["conv_el_" + c], ["conv_el_" + c] + leg_columns):
                 continue
-            ok = equal(r["conv_el_" + c], n["conv_el_" + c][primary_leg])
+            ok = equal(r["conv_el_" + c], n["conv_el_" + c][primary_leg()])
             print(f"  conv_el_{c} == primary-photon legs: {ok}")
             if not ok:
                 failures.append(f"conv_el_{c} (legacy)")
-        if usable(["conv_el_primary_photon_idx"], leg_columns) and primary_leg is not None:
-            ok = equal(r["conv_el_primary_photon_idx"], n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg])
+        if usable(["conv_el_primary_photon_idx"], leg_columns):
+            ok = equal(r["conv_el_primary_photon_idx"], n["conv_vtx_in_particle_idx"][n["conv_el_vtx_idx"]][primary_leg()])
             print(f"  conv_el_primary_photon_idx == conv_vtx_in_particle_idx: {ok}")
             if not ok:
                 failures.append("conv_el_primary_photon_idx (legacy)")
         for c in "xyz":
-            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns) or primary_leg is None:
+            if not usable([f"conv_el_prod_{c}"], [f"conv_vtx_{c}"] + leg_columns):
                 continue
-            ok = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg])
+            ok = equal(r[f"conv_el_prod_{c}"], n[f"conv_vtx_{c}"][n["conv_el_vtx_idx"]][primary_leg()])
             print(f"  conv_el_prod_{c} == conv_vtx_{c}: {ok}")
             if not ok:
                 failures.append(f"conv_el_prod_{c} (legacy)")
 
-        if "cell_conv_el_idx" in r.fields and "cell_conv_el_idx" in n.fields and "cell_conv_el_idx" not in ignore and primary_leg is not None and cells_ok:
+        if "cell_conv_el_idx" in common and usable(["cell_conv_el_idx"], ["cell_conv_el_idx"] + leg_columns):
             # Schema-1 leg k is the k-th primary-photon leg in schema 2. The energy
             # attributed to primary-photon legs is unchanged, so a cell that had a
             # value keeps it unless the shower of a secondary-photon leg (absent in
             # schema 1) deposits more in the cell. It can neither become -1 nor
             # move to another primary-photon leg. A cell without a schema-1 value
             # can only gain a secondary-photon leg.
-            leg_rows = ak.local_index(n["conv_el_vtx_idx"])[primary_leg]
+            leg_rows = ak.local_index(n["conv_el_vtx_idx"])[primary_leg()]
             ref_cell = r["cell_conv_el_idx"]
             new_cell = n["cell_conv_el_idx"]
             ok = bool(ak.all(ak.num(ref_cell) == ak.num(new_cell)))
             n_had = kept = to_secondary = gained = gained_primary = 0
-            for is_primary, rows, rc, nc in zip(primary_leg, leg_rows, ref_cell, new_cell) if ok else ():
+            for is_primary, rows, rc, nc in zip(primary_leg(), leg_rows, ref_cell, new_cell) if ok else ():
                 is_primary, rows, rc, nc = np.asarray(is_primary), np.asarray(rows), np.asarray(rc), np.asarray(nc)
                 had = rc >= 0
                 n_had += int(had.sum())
@@ -450,7 +570,7 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
             if not ok:
                 failures.append("cell_conv_el_idx (legacy)")
 
-        if "node_final_state_idx" in r.fields and "node_final_state_idx" in n.fields and "node_final_state_idx" not in ignore:
+        if "node_final_state_idx" in common and usable(["node_final_state_idx"], ["node_final_state_idx", "node_pdg_id", "particle_pdgid"]):
             # Same nodes linked, each to a particle_* row of its own PDG ID. The
             # row itself may differ where schema 1 relied on the tracking order.
             # Schema 1 could store links outside the particle table when a
@@ -461,13 +581,11 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
             n_skipped = 0
             n_moved = -1
             if ok:
-                n_particles = ak.num(n["particle_pdgid"], axis=1)
                 broken = ak.any(ref_fs >= n_particles, axis=1)
                 n_skipped = int(ak.sum(broken))
                 ref_ok, new_ok = ref_fs[~broken], new_fs[~broken]
                 linked = new_ok >= 0
                 ok = (bool(ak.all((ref_ok >= 0) == linked))
-                      and bool(ak.all((new_fs >= -1) & (new_fs < n_particles)))
                       and bool(ak.all(n["node_pdg_id"][~broken][linked] == n["particle_pdgid"][~broken][new_ok[linked]])))
                 n_moved = int(ak.sum((ref_ok != new_ok) & linked)) if ok else -1
             print(f"  node_final_state_idx links the same nodes to particles of the same PDG ID: {ok} "
@@ -476,7 +594,7 @@ def compare(ref: Output, new: Output, ignore: set) -> list[str]:
             if not ok:
                 failures.append("node_final_state_idx (legacy)")
 
-        if "particle_isIso" in r.fields and "particle_isIso" in n.fields and "particle_isIso" not in ignore:
+        if "particle_isIso" in common and usable(["particle_isIso"], ["particle_isIso"]):
             # Intended change (atan2 fix); reported, not a failure.
             ok = bool(ak.all(ak.num(r["particle_isIso"]) == ak.num(n["particle_isIso"])))
             n_changed = int(ak.sum(r["particle_isIso"] != n["particle_isIso"])) if ok else -1

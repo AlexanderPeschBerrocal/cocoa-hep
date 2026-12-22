@@ -41,7 +41,14 @@ Then:
   ignored;
 - against a synthetic schema-1 reference, the comparator reports a named
   failure, without raising, for each out-of-range or negative link of the
-  schema-1 mapping, and accepts a valid secondary-photon leg (#184).
+  schema-1 mapping, and accepts a valid secondary-photon leg (#184);
+- every column with too few or too many rows, and every link stored as floats,
+  is a named failure of the validator, and unrelated checks go on (#275);
+- the comparator does the same for edge attributes and the columns of the
+  schema-1 mapping (#275), treats NaN edge attributes as equal, reads the
+  configuration as COCOA does with true different from 1, names a
+  configuration that is not an object, skips the checks of ignored links, and
+  reports a schema-1 primary photon that is not a photon (#312).
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -404,33 +411,171 @@ def check_fingerprint(validate, compare, data, sample):
     print("PASS validator and comparator name each missing geometry-fingerprint field, legacy files still match (#295)", flush=True)
 
 
-def check_lengths(validate, data, new_failures):
-    """Columns with too few rows: reported, no exception, independent checks go on (#272, #314)."""
-    broken = {}
-    for column in data.a.fields:
-        if data.a[column].ndim < 2:
-            continue
-        shortened = ak.with_field(data.a, data.a[column][:, :-1], column)
-        broken[column] = shortened
-    named = ("particle_q", "track_pdgid", "supercluster_track", "supercluster_conv_track")
-    assert set(named) <= set(broken)
+def call_damaged(case):
+    return damaged(case)
+
+
+def check_damaged_columns(validate, data, new_failures):
+    """Columns with too few or too many rows or another nesting, and links stored as floats: reported,
+    no exception, independent checks go on (#272, #275, #314)."""
+    a = data.a
+    columns = [k for k in a.fields if a[k].ndim > 1]
+    links = [k for k in columns if validate.is_link(k)]
+    assert {"track_parent_idx", "particle_track_idx", "node_edge_end", "conv_el_vtx_idx", "supercluster_track"} <= set(links)
+    assert not any("float" in validate.link_type_problem(a[k]) for k in links if validate.link_type_problem(a[k]))
+    changes = {
+        "short": lambda x: x[:, :-1],
+        "empty": lambda x: x[:, :0],
+        "long": lambda x: ak.concatenate([x, x[:, :1]], axis=1),
+        "float": lambda x: ak.values_astype(x, np.float32),
+        "empty float": lambda x: ak.values_astype(x[:, :0], np.float32),
+        "scalar": lambda x: ak.num(x, axis=1),
+        "nested": lambda x: ak.unflatten(x, np.ones(int(ak.sum(ak.num(x, axis=1))), dtype=int), axis=1),
+        "flat": lambda x: ak.flatten(x, axis=2),
+    }
+    for_nested = [k for k in columns if a[k].ndim > 2]
+    assert set(for_nested) == set(validate.NESTED_COLUMNS), for_nested
+    applies = {"float": links, "empty float": links, "nested": [k for k in columns if k not in for_nested], "flat": for_nested}
+    cases = [(change, k) for change in changes for k in applies.get(change, columns)]
     # An unrelated corruption in every one of them, except where it needs the column itself.
-    event = next(e for e, n in enumerate(ak.to_list(ak.num(data.a["cell_layer"], axis=1))) if n)
-    nucl = next(e for e, n in enumerate(ak.to_list(ak.num(data.a["nucl_dau_px"], axis=1))) if n)
-    silent = []
-    for column, shortened in broken.items():
-        failures = new_failures(set_value(shortened, "nucl_dau_px", float("nan"), nucl) if column != "nucl_dau_px"
-                                else set_value(shortened, "cell_layer", 99, event))
-        other = "nucl_dau_px finite" if column != "nucl_dau_px" else "cell_layer in [0, 6)"
-        assert other in failures, (column, failures)
+    event = next(e for e, n in enumerate(ak.to_list(ak.num(a["cell_layer"], axis=1))) if n)
+    nucl = next(e for e, n in enumerate(ak.to_list(ak.num(a["nucl_dau_px"], axis=1))) if n)
+    def other_failure(column):
+        return "nucl_dau_px finite" if column != "nucl_dau_px" else "cell_layer in [0, 6)"
+    global damaged   # inherited by the forked workers with the sample in memory
+    def damaged(case):
+        change, column = case
+        try:
+            d = ak.with_field(a, changes[change](a[column]), column)
+            return new_failures(set_value(d, "nucl_dau_px", float("nan"), nucl) if column != "nucl_dau_px"
+                                else set_value(d, "cell_layer", 99, event))
+        except Exception as error:
+            return {f"raised {type(error).__name__}: {error}"}
+    with multiprocessing.get_context("fork").Pool(16) as pool:
+        results = dict(zip(cases, pool.map(call_damaged, cases, chunksize=4)))
+    silent = set()
+    for (change, column), failures in results.items():
+        other = other_failure(column)
+        assert other in failures, (change, column, failures)
         if failures == {other}:
-            silent.append(column)
-        table = column.split("_")[0]
-        if column in named:
-            assert failures == {other, f"{table}_* branches have equal lengths (mismatch: ['{column}'])"}, (column, failures)
+            silent.add(column)
+        nesting = {"scalar": "one value per event", "nested": "2 instead of 1 list levels", "flat": "1 instead of 2 list levels"}
+        if change in nesting:
+            assert f"columns have one value or list per table row (not: {column} ({nesting[change]}))" in failures, (change, column, failures)
+        if change in ("float", "empty float"):
+            assert f"link columns are stored as integers (not: {column} (float32))" in failures, (column, failures)
     # The known defect #37 exempts the row count of this one.
-    assert set(silent) <= {"cell_pflow_object_idx"}, silent
-    print(f"PASS validator: {len(broken)} columns shortened one at a time: reported, independent checks go on (#272, #314)", flush=True)
+    assert silent <= {"cell_pflow_object_idx"}, silent
+    for column in ("particle_q", "track_pdgid", "supercluster_track", "supercluster_conv_track", "track_parent_idx", "particle_track_idx"):
+        table = column.split("_")[0]
+        assert results["short", column] == {"nucl_dau_px finite",
+                                            f"{table}_* branches have equal lengths (mismatch: ['{column}'])"}, results["short", column]
+    for change in ("short", "long"):
+        for column in ("particle_to_node_idx", "particle_to_node_weight"):
+            assert results[change, column] == {"nucl_dau_px finite", f"{column} has one row per particle (first at event 0)"}, results[change, column]
+    # No edges in any event: the stored type is checked all the same, integers and arrays without a type are valid.
+    for dtype, expected in ((np.int32, set()), (np.float32, {"link columns are stored as integers (not: node_edge_end (float32))"})):
+        no_edges = ak.with_field(a, a["node_edge_start"][:, :0], "node_edge_start")
+        no_edges = ak.with_field(no_edges, ak.values_astype(a["node_edge_end"][:, :0], dtype), "node_edge_end")
+        assert new_failures(no_edges) == expected, (dtype, new_failures(no_edges))
+    assert not new_failures(ak.with_field(no_edges, ak.Array([[]] * len(a)), "node_edge_end"))
+    # Same rows, but one weight too few in a row.
+    inner = [[list(row) for row in e] for e in ak.to_list(a["particle_to_node_weight"])]
+    event, row = next((e, i) for e, rows in enumerate(inner) for i, w in enumerate(rows) if w)
+    inner[event][row].pop()
+    assert new_failures(ak.with_field(a, ak.Array(inner), "particle_to_node_weight")) == {
+        f"particle_to_node_weight entries align with particle_to_node_idx (first at event {event}, row {row})"}
+    print(f"PASS validator: {len(columns)} columns with too few or too many rows or another nesting and {len(links)} links stored as floats, "
+          "one at a time: reported, independent checks go on (#272, #275, #314)", flush=True)
+
+
+def check_comparator(validate, compare, sample):
+    """Edge attributes, configurations and unusable columns in the comparator (#275, #312)."""
+    current = compare.load(str(sample), "Out_Tree")
+    def failures_of(ref, new, ignore=()):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return compare.compare(ref, new, set(ignore))
+    start, end = current.arrays["node_edge_start"], current.arrays["node_edge_end"]
+    assert ak.all(ak.num(start) >= 2), "every event needs two edges"
+    def weighted(values, reverse=False):
+        arrays = ak.with_field(current.arrays, values, "node_edge_weight")
+        if reverse:
+            for k in ("node_edge_start", "node_edge_end", "node_edge_weight"):
+                arrays = ak.with_field(arrays, arrays[k][:, ::-1], k)
+        return dataclasses.replace(current, arrays=arrays)
+    weight = ak.values_astype(ak.local_index(start) + 1, np.float32)
+    nan = weight * np.float32("nan")
+    mixed = ak.where(ak.local_index(start) == 0, np.float32("nan"), weight)
+    for values in (weight, nan, mixed):
+        assert failures_of(weighted(values), weighted(values)) == []
+        assert failures_of(weighted(values), weighted(values, reverse=True)) == []
+    assert failures_of(weighted(nan), weighted(mixed)) == failures_of(weighted(mixed), weighted(weight)) == ["node_edge_*"]
+    # The NaN of another edge, and one NaN more: multiplicity counts.
+    other = ak.where(ak.local_index(start) == 1, np.float32("nan"), ak.where(ak.local_index(start) == 0, np.float32(2), weight))
+    assert failures_of(weighted(mixed), weighted(other)) == ["node_edge_*"]
+    twice = {k: ak.concatenate([weighted(nan).arrays[k], weighted(nan).arrays[k][:, :1]], axis=1)
+             for k in ("node_edge_start", "node_edge_end", "node_edge_weight")}
+    doubled = weighted(nan)
+    for k, v in twice.items():
+        doubled.arrays = ak.with_field(doubled.arrays, v, k)
+    assert failures_of(weighted(nan), doubled) == ["node_edge_*"]
+    for wrong in (weight[:, :-1], weight[:, :0], ak.concatenate([weight, weight], axis=1)):
+        assert failures_of(weighted(weight), weighted(wrong)) == ["row count: node_edge_weight (candidate)"]
+        assert failures_of(weighted(wrong), weighted(weight)) == ["row count: node_edge_weight (reference)"]
+    # The endpoints are still compared without the unusable attribute.
+    moved = weighted(weight[:, :-1])
+    moved.arrays = ak.with_field(moved.arrays, end, "node_edge_start")
+    assert set(failures_of(weighted(weight), moved)) == {"row count: node_edge_weight (candidate)", "node_edge_*"}
+    as_float = dataclasses.replace(current, arrays=ak.with_field(current.arrays, ak.values_astype(end, np.float32), "node_edge_end"))
+    assert set(failures_of(current, as_float)) == {"node_edge_end", "invalid link: node_edge_end (candidate)"}
+    # Also a file against itself: float endpoints without any edge, and endpoints with one value per event.
+    def with_column(name, values):
+        return dataclasses.replace(current, arrays=ak.with_field(current.arrays, values, name))
+    def no_edges(dtype):
+        arrays = ak.with_field(current.arrays, start[:, :0], "node_edge_start")
+        return dataclasses.replace(current, arrays=ak.with_field(arrays, ak.values_astype(end[:, :0], dtype), "node_edge_end"))
+    assert failures_of(no_edges(np.int32), no_edges(np.int32)) == []
+    empty = no_edges(np.float32)
+    assert failures_of(empty, empty) == [f"invalid link: node_edge_end ({side})" for side in ("reference", "candidate")]
+    for endpoint in ("node_edge_start", "node_edge_end"):
+        scalar = with_column(endpoint, ak.num(end, axis=1))
+        assert failures_of(scalar, scalar) == [f"shape: {endpoint} ({side})" for side in ("reference", "candidate")]
+        assert f"shape: {endpoint} (candidate)" in failures_of(current, scalar)
+        assert failures_of(current, scalar, ["node_edge_start", "node_edge_end"]) == []
+    # An attribute that only one file has is checked against that file's edges.
+    assert failures_of(current, weighted(weight)) == []
+    assert failures_of(weighted(weight), current) == ["missing: node_edge_weight"]
+    for wrong, kind in ((weight[:, :0], "row count"), (weight[:, :-1], "row count"), (ak.num(weight, axis=1), "shape")):
+        assert failures_of(current, weighted(wrong)) == [f"{kind}: node_edge_weight (candidate)"]
+        assert failures_of(weighted(wrong), current) == ["missing: node_edge_weight", f"{kind}: node_edge_weight (reference)"]
+        assert failures_of(current, weighted(wrong), ["node_edge_weight"]) == []
+    print("PASS comparator: edge attributes with NaN, reordered edges, wrong lengths and float endpoints (#275, #312)", flush=True)
+
+    rows = {k: np.repeat(v, 2) for k, v in current.run_level["RunInfo"].items()}
+    def with_config(text):
+        config_json = rows["config_json"].copy()
+        config_json[1] = text
+        return dataclasses.replace(current, run_level={**current.run_level, "RunInfo": {**rows, "config_json": config_json}})
+    original = str(rows["config_json"][0])
+    config = validate.parse_config(original)
+    assert config["Save_truth_particle_graph"] is True and "//" in original
+    plain = json.dumps(config)
+    nested = copy.deepcopy(config)
+    nested["Particle_flow"]["flags"] = [{"x": True}]
+    numbered = copy.deepcopy(nested)
+    numbered["Particle_flow"]["flags"] = [{"x": 1}]
+    for reference_text, text in ((original, original), (original, plain), (plain, json.dumps({**config, "Output_file_path": "elsewhere"})),
+                                 (original, json.dumps({**config, "Output_file_path": "elsewhere"}))):
+        assert failures_of(with_config(reference_text), with_config(text)) == [], text
+    for reference_text, change in ((plain, {**config, "Save_truth_particle_graph": 1}), (plain, {**config, "Save_truth_particle_graph": False}),
+                                   (original, {**config, "Save_truth_particle_graph": 1}), (json.dumps(nested), numbered)):
+        assert failures_of(with_config(reference_text), with_config(json.dumps(change))) == ["RunInfo.config_json"], change
+    for text in ("[]", "null", "1", "", "{"):
+        message = "RunInfo.config_json is not a JSON object in row 1"
+        assert failures_of(with_config(plain), with_config(text)) == [f"{message} (candidate)"], text
+        assert failures_of(with_config(text), with_config(plain)) == [f"{message} (reference)"], text
+        assert failures_of(with_config(text), with_config(plain), ["config_json"]) == []
+    print("PASS comparator: configurations read as COCOA does, true is not 1, non-objects named with row and side (#312)", flush=True)
 
 
 def check_supercluster_table(validate, data):
@@ -622,7 +767,7 @@ def main():
                                                                "particle_to_node_idx"),
         "NaN particle_eta": lambda d: set_value(d, "particle_eta", float("nan"), first("particle_eta")),
         "node_phi out of range": lambda d: set_value(d, "node_phi", 4.0, first("node_phi")),
-        "cell_topo_idx out of range": lambda d: set_value(d, "cell_topo_idx", 99999.0, first("cell_topo_idx")),
+        "cell_topo_idx out of range": lambda d: set_value(d, "cell_topo_idx", 99999, first("cell_topo_idx")),
     }
     # Particle <-> track ownership (#185). The sample must contain tracks of
     # particles and of conversion legs (track_parent_idx >= len(particle_*)).
@@ -835,7 +980,8 @@ def main():
     check_tracks(validate, data, new_failures)
     check_rows(validate, data, new_failures)
     check_fingerprint(validate, compare, data, sample)
-    check_lengths(validate, data, new_failures)
+    check_damaged_columns(validate, data, new_failures)
+    check_comparator(validate, compare, sample)
     check_supercluster_table(validate, data)
     check_high_granularity(validate, high_sample)
 
@@ -947,10 +1093,57 @@ def main():
         "cell_conv_el_idx 5 (reference)": ({"cell_conv_el_idx": [[-1, 5]]}, {}, ["invalid link: cell_conv_el_idx (reference)"]),
         "primary_photon_particle_idx -1": ({"primary_photon_particle_idx": [[-1]]}, {}, ["invalid link: primary_photon_particle_idx (reference)"]),
     }
-    for name, (ref_change, new_change, expected) in legacy_cases.items():
+    # Link types, row counts, the identity of the photon and ignored links (#275, #312).
+    empty = ak.Array([[0]])[:, :0]
+    muon, photon = {"particle_pdgid": [[13]]}, {"particle_pdgid": [[22]]}
+    legacy_cases.update({
+        "fractional photon link": ({"primary_photon_particle_idx": [[0.5]]}, {}, ["invalid link: primary_photon_particle_idx (reference)"]),
+        "conv_el_vtx_idx stored as float": ({}, {"conv_el_vtx_idx": [[0.0, 0.0]]}, ["invalid link: conv_el_vtx_idx (candidate)"]),
+        "cell_conv_el_idx stored as float": ({}, {"cell_conv_el_idx": [[-1.0, 0.0]]}, ["invalid link: cell_conv_el_idx (candidate)"]),
+        "short particle_e": ({}, {**photon, "particle_e": empty}, ["row count: particle_e (candidate)"]),
+        "short conv_vtx_x": ({}, {"conv_vtx_x": empty}, ["row count: conv_vtx_x (candidate)"]),
+        "short primary_photon_energy": ({"primary_photon_energy": empty}, {}, ["row count: primary_photon_energy (reference)"]),
+        "short conv_el_vtx_idx": ({}, {"conv_el_vtx_idx": [[0]]}, ["row count: conv_el_vtx_idx (candidate)"]),
+        "primary photon is a photon": (photon, photon, []),
+        "primary photon is a muon": (muon, muon, ["primary_photon_particle_idx: not a photon"]),
+        "short conv_vtx_x and a muon": (muon, {**muon, "conv_vtx_x": empty},
+                                        ["primary_photon_particle_idx: not a photon", "row count: conv_vtx_x (candidate)"]),
+        "invalid cell_conv_el_idx, ignored": ({}, {"cell_conv_el_idx": [[8, 0]]}, [], ["cell_conv_el_idx"]),
+        "invalid cell_conv_el_idx, not ignored": ({}, {"cell_conv_el_idx": [[8, 0]]}, ["invalid link: cell_conv_el_idx (candidate)"]),
+        "muon, link ignored": (muon, muon, [], ["primary_photon_particle_idx"]),
+        "invalid photon link, ignored": ({"primary_photon_particle_idx": [[7]]}, {}, [], ["primary_photon_particle_idx"]),
+        # The legs still need conv_el_vtx_idx if only the cells are ignored.
+        "invalid leg link, cells ignored": ({}, {"conv_el_vtx_idx": [[9, 0]]}, ["invalid link: conv_el_vtx_idx (candidate)"], ["cell_conv_el_idx"]),
+        "invalid leg link, ignored": ({}, {"conv_el_vtx_idx": [[9, 0]]}, [], ["conv_el_vtx_idx"]),
+        "graph and final-state links": (dict(photon, node_pdg_id=[[22, 22]], node_idx=[[0, 1]], node_final_state_idx=[[-1, 0]], node_edge_start=[[3]], node_edge_end=[[4]]),
+                                        dict(photon, node_pdg_id=[[22, 22]], node_idx=[[0, 1]], node_final_state_idx=[[-1, 9]], node_edge_start=[[0]], node_edge_end=[[1]]),
+                                        ["node_edge_*", "invalid link: node_final_state_idx (candidate)"]),
+        "short node_idx": (dict(photon, node_pdg_id=[[22, 22]], node_isfinal=[[0, 1]], node_idx=[[0, 1]], node_edge_start=[[0]], node_edge_end=[[1]]),
+                           dict(photon, node_pdg_id=[[22, 22]], node_isfinal=[[0, 1]], node_idx=[[0]], node_edge_start=[[0]], node_edge_end=[[1]]),
+                           ["node_idx", "row count: node_idx (candidate)"]),
+    })
+    # Schema 1 numbers the endpoints by node_idx: without it the edges are not compared, whatever it holds.
+    graph = dict(photon, node_pdg_id=[[22, 22]], node_isfinal=[[0, 1]], node_idx=[[0, 1]], node_edge_start=[[0]], node_edge_end=[[1]])
+    absent = {k: v for k, v in graph.items() if k != "node_idx"}
+    for name, changed in (("same", graph), ("reordered", {**graph, "node_idx": [[1, 0]]}), ("shortened", {**graph, "node_idx": [[0]]}),
+                          ("absent", absent), ("scalar", {**graph, "node_idx": [2]})):
+        legacy_cases[f"{name} node_idx, ignored"] = (graph, changed, [], ["node_idx"])
+    legacy_cases.update({
+        "same node_idx": (graph, graph, []),
+        "reordered node_idx": (graph, {**graph, "node_idx": [[1, 0]]}, ["node_idx", "node_edge_*"]),
+        "absent node_idx": (graph, absent, ["missing: node_idx"]),
+        "invalid endpoint, node_idx ignored": (graph, {**graph, "node_edge_end": [[5]]}, ["node_edge_*"], ["node_idx"]),
+        "scalar conv_el_vtx_idx": ({}, {"conv_el_vtx_idx": [0]}, ["shape: conv_el_vtx_idx (candidate)"]),
+        "scalar photon link": ({"primary_photon_particle_idx": [0]}, {}, ["shape: primary_photon_particle_idx (reference)"]),
+        "nested particle_e": ({}, {"particle_e": [[[1]]]}, ["shape: particle_e (candidate)"]),
+        "empty float cell_conv_el_idx": ({"cell_conv_el_idx": ak.Array([[0]])[:, :0]}, {"cell_conv_el_idx": ak.values_astype(ak.Array([[0]])[:, :0], np.float32)},
+                                         ["invalid link: cell_conv_el_idx (candidate)"]),
+        "empty cell_conv_el_idx": ({"cell_conv_el_idx": ak.Array([[0]])[:, :0]}, {"cell_conv_el_idx": ak.Array([[0]])[:, :0]}, []),
+    })
+    for name, (ref_change, new_change, expected, *ignored) in legacy_cases.items():
         try:
             failures = compare.compare(compare.Output("ref", ak.Array({**old_ref, **ref_change}), {}),
-                                       compare.Output("new", ak.Array({**new_ref, **new_change}), {}), set())
+                                       compare.Output("new", ak.Array({**new_ref, **new_change}), {}), set(*ignored))
         except Exception as error:
             raise AssertionError(f"comparator raised on {name}: {type(error).__name__}: {error}") from error
         assert failures == expected, f"comparator on {name}: {failures}, expected {expected}"

@@ -97,6 +97,17 @@ OPTIONAL_GROUPS = (
 # Tables of Low_Tree that High_Tree points to.
 COMPANION_TABLES = ("particle", "conv_el", "track", "cell")
 
+# Columns that hold row numbers of a table, by the end of their name. They are
+# used as indices, so they must be stored as integers (issue #275). topo_idx is
+# a label, and particle_to_node_idx, cell_parent_list and supercluster_topos are
+# vector<vector<float>>: those are only checked, never used as an index.
+LINK_ENDINGS = ("_idx", "_jetIndex", "_edge_start", "_edge_end", "_cell_edge", "supercluster_track", "supercluster_conv_track")
+FLOAT_LINKS = ("topo_idx", "particle_to_node_idx")
+# Columns with a list per row; every other column of a table has one value per row.
+NESTED_COLUMNS = ("cell_parent_list", "cell_parent_energy", "supercluster_topos", "particle_to_node_idx", "particle_to_node_weight")
+
+ALL_TABLES = TRUTH_TABLES + ("cell", "track", "topo", "pflow", "supercluster") + tuple(f"{j}_jet" for j in JETS)
+
 MD5_HEX = re.compile(r"[0-9a-f]{32}")
 FINGERPRINT_FIELDS = ("geometry_fingerprint", "geometry_fingerprint_version", "geometry_fingerprint_v1")
 
@@ -130,16 +141,16 @@ class MissingColumn(Exception):
 
 
 class Columns:
-    """The event tree; reading an absent column raises MissingColumn, and so does one whose
-    row counts differ from those of its table: it cannot be combined with the other columns."""
+    """The event tree; reading an absent column raises MissingColumn, and so does an unusable one:
+    its nesting or row counts differ from those of its table, or it is a link that is not stored as integers."""
 
     def __init__(self, a: ak.Array, keys: list[str]) -> None:
         self.a, self.keys, self.read = a, set(keys), set()
-        self.mismatched: set[str] = set()
+        self.unusable: set[str] = set()
 
     def __getitem__(self, column: str) -> ak.Array:
         self.read.add(column)
-        if column not in self.keys or column in self.mismatched:
+        if column not in self.keys or column in self.unusable:
             raise MissingColumn(column)
         return self.a[column]
 
@@ -150,7 +161,7 @@ class Checker:
         self.failures: list[str] = []
         self.known: list[str] = []
         self.passed = 0
-        self.missing: set[str] = set()       # columns reported as missing or of the wrong length
+        self.missing: set[str] = set()       # columns reported as missing or unusable
         self.columns: Columns | None = None  # what the checks read (for the tests)
 
     @contextmanager
@@ -226,8 +237,11 @@ def table_branches(keys: list[str], table: str) -> list[str]:
 
 def table_rows(tree, table: str) -> ak.Array | None:
     """Rows of a table per event, from the first of its columns in the tree; None without any."""
-    branches = table_branches(tree.keys(), table)
-    return ak.num(tree[branches[0]].array(library="ak"), axis=1) if branches else None
+    for branch in table_branches(tree.keys(), table):
+        column = tree[branch].array(library="ak")
+        if column.ndim > 1:   # else malformed, reported when its own tree is checked
+            return ak.num(column, axis=1)
+    return None
 
 
 def valid_index(index: ak.Array, target_length, lower: int = -1) -> bool:
@@ -297,6 +311,30 @@ def missing_rows(run_info: dict) -> list[str]:
 def same_rows(x: ak.Array, y: ak.Array) -> bool:
     """Both have the same number of rows in every event."""
     return np.array_equal(ak.to_numpy(ak.num(x, axis=1)), ak.to_numpy(ak.num(y, axis=1)))
+
+
+def first_event(ok) -> str:
+    """' (first at event E)' for the first False of one boolean per event, else ''."""
+    bad = np.flatnonzero(~np.asarray(ok, dtype=bool))
+    return f" (first at event {bad[0]})" if len(bad) else ""
+
+
+def is_link(column: str) -> bool:
+    return column.endswith(LINK_ENDINGS) and column not in FLOAT_LINKS
+
+
+def link_type_problem(column: ak.Array) -> str | None:
+    """The type of a link column that cannot be used as an index, or None. Also used by compare_outputs.py."""
+    # The stored type also counts without any value; only an array made in memory can have none (unknown).
+    leaves = ak.flatten(column, axis=None).layout
+    return None if leaves.is_unknown or np.dtype(leaves.dtype).kind in "iu" else str(leaves.dtype)
+
+
+def nesting_problem(column: ak.Array, nested: bool = False) -> str | None:
+    """How the nesting differs from one value (or, if nested, one list) per row of a table, or None."""
+    if column.ndim == 1:
+        return "one value per event"
+    return None if column.ndim == 2 + nested else f"{column.ndim - 1} instead of {1 + nested} list levels"
 
 
 def first_failure(ok: ak.Array) -> str:
@@ -485,9 +523,14 @@ def run_checks(d: Data) -> Checker:
     removed = [k for k in keys if k.startswith(("primary_photon_", "nucl_int_")) or k in ("conv_el_primary_photon_idx", "conv_el_prod_x")]
     c.check(not removed, f"schema-1 branches removed (found: {removed[:3]})")
 
+    wrong_nesting = {k: problem for k in keys if is_link(k) or any(k.startswith(t + "_") for t in ALL_TABLES)
+                     if (problem := nesting_problem(d.a[k], k in NESTED_COLUMNS))}
+    c.check(not wrong_nesting, "columns have one value or list per table row (not: "
+            + ", ".join(f"{k} ({problem})" for k, problem in wrong_nesting.items()) + ")")
+    a.unusable.update(wrong_nesting)
+    c.missing.update(wrong_nesting)
     length = {}
-    tables = TRUTH_TABLES + ("cell", "track", "topo", "pflow", "supercluster") + tuple(f"{j}_jet" for j in JETS)
-    for table in tables:
+    for table in ALL_TABLES:
         branches = table_branches(keys, table)
         if table.endswith("_jet"):
             branches = [b for b in branches if b != f"{table}_constituents_jetIndex"]
@@ -497,15 +540,23 @@ def run_checks(d: Data) -> Checker:
             if table in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau") and d.tree != "High_Tree":
                 c.check(False, f"table {table}_* present")
             continue
+        branches = [b for b in branches if b not in wrong_nesting]
+        if not branches:
+            continue
         counts = {b: ak.to_numpy(ak.num(d.a[b], axis=1)) for b in branches}
         # The row counts most columns agree on, so that one bad column does not
         # take the table with it. Checks that need a bad column are skipped.
         reference = Counter(n.tobytes() for n in counts.values()).most_common(1)[0][0]
         mismatched = [b for b, n in counts.items() if n.tobytes() != reference]
-        a.mismatched.update(mismatched)
+        a.unusable.update(mismatched)
         c.missing.update(mismatched)
         c.check(not mismatched, f"{table}_* branches have equal lengths (mismatch: {mismatched[:3]})")
         length[table] = ak.num(d.a[next(b for b in branches if b not in mismatched)], axis=1)
+    wrong_type = {k: t for k in keys if is_link(k) and (t := link_type_problem(d.a[k]))}
+    c.check(not wrong_type, "link columns are stored as integers (not: "
+            + ", ".join(f"{k} ({t})" for k, t in wrong_type.items()) + ")")
+    a.unusable.update(wrong_type)
+    c.missing.update(wrong_type)
     if standard:
         # Written in every Standard run, if only with empty rows.
         for table in ("cell", "track") if d.tree == "High_Tree" else ("cell", "track", "topo"):
@@ -548,15 +599,16 @@ def run_checks(d: Data) -> Checker:
 
     if "cell" in length:
         if "cell_pflow_object_idx" in keys:
-            c.check(np.array_equal(ak.to_numpy(ak.num(a["cell_pflow_object_idx"], axis=1)), ak.to_numpy(length["cell"])),
-                    "cell_pflow_object_idx has one row per cell")
+            with c.block():
+                c.check(np.array_equal(ak.to_numpy(ak.num(a["cell_pflow_object_idx"], axis=1)), ak.to_numpy(length["cell"])),
+                        "cell_pflow_object_idx has one row per cell")
         if "cell_parent_list" in keys and "cell_parent_energy" in keys:   # else reported below
             with c.block():
                 c.check(bool(ak.all(ak.num(a["cell_parent_energy"], axis=2) == ak.num(a["cell_parent_list"], axis=2))),
                         "cell_parent_energy entries align with cell_parent_list")
     if "track" in length:
         layers = [k for k in keys if k.startswith("track_") and "_layer_" in k]
-        ok = all(np.array_equal(ak.to_numpy(ak.num(a[k], axis=1)), ak.to_numpy(length["track"])) for k in layers)
+        ok = all(np.array_equal(ak.to_numpy(ak.num(a[k], axis=1)), ak.to_numpy(length["track"])) for k in layers if k not in wrong_nesting)
         c.check(ok, "track_{x,y,z}_layer_* have one row per track", "track_{x,y,z}_layer_* have one row per track")
         # One x, y, z column per calorimeter layer of this tree (#296).
         n_track_layers = layer_count(configs[0], d.tree)
@@ -566,23 +618,27 @@ def run_checks(d: Data) -> Checker:
         lost = [k for k in (f"track_{axis}_layer_{i}" for i in range(n_track_layers) for axis in "xyz") if k not in keys]
         c.check(not lost, f"track_{{x,y,z}}_layer_<i> present for the {n_track_layers} calorimeter layers (missing: {', '.join(lost)})")
     if "supercluster" in length and "supercluster_topos" in keys:
-        topos_ok = np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"]))
-        c.check(topos_ok, "supercluster_topos has one row per supercluster")
-        if topos_ok and "supercluster_N" in keys:
-            with c.block():
+        with c.block():
+            topos_ok = np.array_equal(ak.to_numpy(ak.num(a["supercluster_topos"], axis=1)), ak.to_numpy(length["supercluster"]))
+            c.check(topos_ok, "supercluster_topos has one row per supercluster")
+            if topos_ok and "supercluster_N" in keys:
                 same = ak.num(a["supercluster_topos"], axis=2) == a["supercluster_N"]
                 c.check(bool(ak.all(same)), "supercluster_N is the number of supercluster_topos entries" + first_failure(same))
     if "particle_to_node_idx" in keys and "particle_to_node_weight" in keys and "particle" in length:
-        c.check(np.array_equal(ak.to_numpy(ak.num(a["particle_to_node_idx"], axis=1)), ak.to_numpy(length["particle"])),
-                "particle_to_node_idx has one row per particle")
-        c.check(same_rows(a["particle_to_node_idx"], a["particle_to_node_weight"])
-                and bool(ak.all(ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2))),
-                "particle_to_node_weight entries align with particle_to_node_idx")
+        for column in ("particle_to_node_idx", "particle_to_node_weight"):
+            with c.block():
+                one_each = ak.num(a[column], axis=1) == length["particle"]
+                c.check(bool(ak.all(one_each)), f"{column} has one row per particle" + first_event(one_each))
+        with c.block():
+            if same_rows(a["particle_to_node_idx"], a["particle_to_node_weight"]):   # else reported above
+                aligned = ak.num(a["particle_to_node_idx"], axis=2) == ak.num(a["particle_to_node_weight"], axis=2)
+                c.check(bool(ak.all(aligned)), "particle_to_node_weight entries align with particle_to_node_idx" + first_failure(aligned))
     for jet, constituents in JETS.items():
         branch = f"{jet}_jet_constituents_jetIndex"
         if branch in keys and constituents in length:
-            c.check(np.array_equal(ak.to_numpy(ak.num(a[branch], axis=1)), ak.to_numpy(length[constituents])),
-                    f"{branch} has one row per {constituents}_* row")
+            with c.block():
+                c.check(np.array_equal(ak.to_numpy(ak.num(a[branch], axis=1)), ak.to_numpy(length[constituents])),
+                        f"{branch} has one row per {constituents}_* row")
     for start, end in (("node_edge_start", "node_edge_end"), ("cell_to_cell_edge_start", "cell_to_cell_edge_end"),
                        ("track_to_cell_edge_start", "track_to_cell_edge_end"),
                        ("low_cell_to_high_cell_edge", "high_cell_to_low_cell_edge"),
@@ -591,8 +647,8 @@ def run_checks(d: Data) -> Checker:
         if start in keys or end in keys:
             c.check(start in keys and end in keys, f"{start} and {end} both present (or both absent)")
         if start in keys and end in keys and start != "particle_to_node_idx":
-            c.check(np.array_equal(ak.to_numpy(ak.num(a[start], axis=1)), ak.to_numpy(ak.num(a[end], axis=1))),
-                    f"{start} and {end} have equal lengths")
+            with c.block():
+                c.check(same_rows(a[start], a[end]), f"{start} and {end} have equal lengths")
 
     # Columns read below (REQUIRED_COLUMNS, issues #160, #296, #311).
     present = set(length) | {table for _, table in other}
@@ -630,7 +686,8 @@ def run_checks(d: Data) -> Checker:
             if config is None:
                 print("  note: truth graph not checked against the run (configuration undetermined)" + label)
             elif not config.get("Save_truth_particle_graph", False):
-                no_graph = all(bool(ak.all(ak.num(d.a[k][events], axis=1) == 0)) for k in keys if k.startswith("node_"))
+                no_graph = all(bool(ak.all(ak.num(d.a[k][events], axis=1) == 0)) for k in keys
+                               if k.startswith("node_") and k not in wrong_nesting)
                 with c.block():
                     c.check(no_graph and bool(ak.all(a["particle_truth_node_idx"][events] == -1)),
                             "no truth graph without Save_truth_particle_graph (node_* empty, particle_truth_node_idx -1)" + label)
@@ -793,12 +850,14 @@ def run_checks(d: Data) -> Checker:
         with c.block():
             c.check(valid_index(a["particle_to_node_idx"], rows("cell") + graph_tracks(), 0),
                     "particle_to_node_idx -> graph nodes (cells, then tracks)")
-        weights = a["particle_to_node_weight"]
-        c.check(bool(ak.all(weights >= 0)) and bool(ak.all(weights <= 1 + 1e-6)), "particle_to_node_weight in [0, 1]")
+        with c.block():
+            weights = a["particle_to_node_weight"]
+            c.check(bool(ak.all(weights >= 0)) and bool(ak.all(weights <= 1 + 1e-6)), "particle_to_node_weight in [0, 1]")
     for jet, constituents in JETS.items():
         branch = f"{jet}_jet_constituents_jetIndex"
         if branch in keys and f"{jet}_jet" in length:
-            c.check(valid_index(a[branch], length[f"{jet}_jet"]), f"{branch} -> {jet}_jet_*")
+            with c.block():
+                c.check(valid_index(a[branch], length[f"{jet}_jet"]), f"{branch} -> {jet}_jet_*")
     if "supercluster" in length:
         if "topo" in length:
             with c.block():

@@ -223,12 +223,22 @@ HepMC event. Neutrinos can be nodes without a `particle_*` row.
 |---|---|---|
 | `node_idx` | int | Position of the node in the internal list of interesting particles; equals the row number (not a link). |
 | `node_pdg_id` | int | PDG ID. |
-| `node_pt`, `node_eta`, `node_phi`, `node_m` | float | Generator kinematics (MeV). η is NaN for particles along the beam axis. |
+| `node_pt`, `node_eta`, `node_phi` | float | Generator kinematics (MeV). η is NaN for particles along the beam axis. |
+| `node_m` | float | Signed invariant mass of the generator four-momentum (MeV): √(E² − p²), and −√(p² − E²) if E < p. It is not the mass used in the simulation: see below. |
 | `node_isfinal` | int | Generator status code. |
 | `node_final_state_idx` | int | Row in `particle_*` if the node was passed to Geant4, else -1. |
 | `node_prodx`, `_prody`, `_prodz` | float | Production vertex; NaN if none (incoming beams). |
 | `node_decx`, `_decy`, `_decz` | float | Decay vertex; NaN if none (final-state particles). |
 | `node_edge_start`, `node_edge_end` | int | Parent → child edges between `node_*` rows. Each edge appears once. |
+
+`node_m` is negative for spacelike four-momenta. That is physical for incoming or
+exchanged partons, and rounding for photons and other light particles: E and p of a
+100 GeV photon that differ by a relative 5·10⁻⁷, which COCOA accepts, give
+`node_m` = ±100 MeV. Geant4 does not use this value. It gets the momentum and the
+generated mass of the HepMC record (the last mass set by the generator; 0 for a
+rounding-level negative one, issue #349), so such a photon is simulated with mass 0
+and `particle_e` = |p|. Do not use `node_m` as the mass of a `particle_*` row
+(issue #225).
 
 ## Reconstruction-level tables (unchanged)
 

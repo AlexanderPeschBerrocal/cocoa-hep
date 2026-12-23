@@ -16,6 +16,10 @@ Checks:
   four photons whose total lies between two floats; a particle with inconsistent
   energy, momentum and mass stops the run with its barcode although the pT
   cut would drop it, as does a sum beyond the float range;
+- masses: photons with a rounding-level negative mass are simulated (issue
+  #349), a clearly negative mass and a 200 GeV pion with the mass of a muon stop
+  the run also if a cut would drop them (issue #224), and node_m is the signed
+  invariant mass while Geant4 gets the generated one (issue #225);
 - angular cut (issue #223): photons just inside, on and outside dR_cut in phi
   and eta, across phi = pi, and with dR_cut = 1e-10;
 - util/validate_output.py passes (0 <= gen_*_dropped <= gen_*_final).
@@ -101,7 +105,8 @@ def main():
         print(f"PASS {name}: output validated", flush=True)
         with uproot.open(folder / "events.root", handler=LOCAL) as f:
             return f["Out_Tree"].arrays(["particle_pdgid", "particle_pt", "gen_n_final", "gen_e_final",
-                                         "gen_n_dropped", "gen_e_dropped"], library="ak")
+                                         "gen_n_dropped", "gen_e_dropped",
+                                         "particle_e", "node_pdg_id", "node_m"], library="ak")
 
     # --- Cut policy: the promoted ancestor is not cut ---------------------------
     hepmc = output / "k0l.hmc"
@@ -159,6 +164,22 @@ def main():
         values = set(ak.to_list(a[column]))
         assert len(values) == 1 and abs(values.pop() - 1000003.03125) <= 0.03125, (column, a[column])
     print(f"PASS energy sums: identical in all {len(orders)} orders of four photons", flush=True)
+
+    # --- Masses (issues #349, #224, #225) --------------------------------------------
+    momentum = (6118.7374982759, 5153.7414979015, 2000.0)   # of issue #349
+    a = generated("negative_mass", [(22, momentum, 8246.2112512353, -1.220703125e-4)], pt_min=0.0)
+    assert ak.to_list(a["particle_pdgid"]) == [[22]] and abs(a["particle_e"][0][0] - 8246.2112512353) < 1e-3, a
+    generated("clearly_negative_mass", [muon, (22, 100.0, 100.0, -1.0)], error=inconsistent + "2: negative mass")
+    pion = math.hypot(2e5, 139.57039)
+    generated("boosted_pion", [muon, (211, 2e5, pion, 105.658)], pt_min=1e6,
+              error=inconsistent + "2: generated mass 105.658000 MeV, but the energy fits the mass of pi+")
+    a = generated("boosted_pion_control", [muon, (211, 2e5, pion, 139.57039)], pt_min=1e6)
+    assert ak.to_list(a["gen_n_dropped"]) == [2], a["gen_n_dropped"]
+    a = generated("signed_node_mass", *[[photon(1e5, 1e5 + d)] for d in (-0.05, 0.05, 0.0)], pt_min=0.0)
+    node_m = [event.node_m[list(event.node_pdg_id).index(22)] for event in a]
+    assert np.allclose(node_m, [-100, 100, 0], atol=0.01), node_m
+    assert np.allclose(ak.to_numpy(a["particle_e"][:, 0]), 1e5, rtol=1e-7), a["particle_e"]
+    print("PASS masses: rounding-level negative mass accepted, wrong masses rejected, node_m signed", flush=True)
 
     # --- Angular cut (issue #223) -------------------------------------------------
     def direction(eta, phi):

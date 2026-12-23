@@ -16,6 +16,8 @@ struct Track_limits
     double time_kill_ekin = 0;
     long calorimeter_entry_kills = 0;  // Kill_particles_entering_calorimeter
     double calorimeter_entry_kill_ekin = 0;
+    long calorimeter_start_kills = 0;  // same option: tracks that start in a calorimeter cell (issue #222)
+    double calorimeter_start_kill_ekin = 0;
     // Not a kill: deposits in a calorimeter cell volume that map to no cell
     // and are therefore lost (issue #103), and their energy (MeV, after the
     // sampling-fraction correction).

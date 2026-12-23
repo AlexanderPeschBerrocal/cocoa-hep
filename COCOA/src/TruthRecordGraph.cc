@@ -6,8 +6,10 @@
 #include <unordered_map>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 
 namespace {
 // Protect public helpers even when called outside the event-conversion path.
@@ -93,7 +95,25 @@ void TruthRecordGraph::clear()
 	edge_start.clear();
 	edge_end.clear();
 	gen_n_final = gen_n_dropped = 0;
+	m_final_energies.clear();
+	m_dropped_energies.clear();
 	gen_e_final = gen_e_dropped = 0;
+}
+
+void TruthRecordGraph::SumGeneratedEnergies()
+{
+	const auto sum = [](std::vector<double> &energies) {
+		std::sort(energies.begin(), energies.end());
+		return std::accumulate(energies.begin(), energies.end(), 0.);
+	};
+	const double e_final = sum(m_final_energies);
+	// The dropped particles are a subset, so their sum is not larger.
+	const double e_dropped = sum(m_dropped_energies);
+	if (e_final > std::numeric_limits<float>::max())
+		throw std::runtime_error("HepMC energy sum (gen_e_final) out of range: " + std::to_string(gen_n_final) +
+		                         " particles");
+	gen_e_final = static_cast<float>(e_final);
+	gen_e_dropped = static_cast<float>(e_dropped);
 }
 
 bool TruthRecordGraph::isCharmHadron(int pdgid)

@@ -38,9 +38,23 @@ public:
     void fill_truth_graph();
     // Generator final-state particles (no neutrinos) inside |eta| <= eta_max,
     // and those removed by the pT, energy or dR cut before Geant4 (gen_*
-    // branches, issue #47).
-    void CountGenerated(double energy) { ++gen_n_final; gen_e_final += energy; }
-    void CountDropped(double energy) { ++gen_n_dropped; gen_e_dropped += energy; }
+    // branches, issue #47). The energies (>= 0) are collected and summed by
+    // SumGeneratedEnergies() once the event is complete.
+    void CountGenerated(double energy)
+    {
+        ++gen_n_final;
+        m_final_energies.push_back(energy);
+    }
+    void CountDropped(double energy)
+    {
+        ++gen_n_dropped;
+        m_dropped_energies.push_back(energy);
+    }
+    // Fills gen_e_final and gen_e_dropped. The energies are added in ascending
+    // order in double precision and converted to float once, so the sums do not
+    // depend on the order of the particles in the event (issue #218). Throws if
+    // the total exceeds the float range.
+    void SumGeneratedEnergies();
     void set_tree_branches(TTree *outTree);
     // Converts node_final_state_idx from generator indices into particle_* row
     // indices and returns, per particle_* row, its node row (-1 if none).
@@ -92,6 +106,7 @@ private:
     std::vector<int> edge_start, edge_end;
     std::vector<int> final_idx;
     int gen_n_final = 0, gen_n_dropped = 0;
+    std::vector<double> m_final_energies, m_dropped_energies;
     float gen_e_final = 0, gen_e_dropped = 0;
 };
 #endif // __TRUTHRECORDGRAPH_H__

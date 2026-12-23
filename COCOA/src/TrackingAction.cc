@@ -57,6 +57,9 @@ using namespace std;
 #include "PrimaryParticleInformation.hh"
 #include "Truth_record_data.hh"
 #include "Track_profiler.hh"
+#include "Track_limits.hh"
+#include "Config_reader_var.hh"
+#include "G4SystemOfUnits.hh"
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
 TrackingAction::TrackingAction()
@@ -156,6 +159,32 @@ void TrackingAction::PreUserTrackingAction(const G4Track*aTrack)
 			conv_leg = conv_el_row;
 	}
 	trajectories.SetFamily(trackID, primary, conv_leg);
+
+	// Kill_particles_entering_calorimeter: a track that starts in a calorimeter
+	// cell (a primary with a production vertex there) enters nothing. It is
+	// stopped before its first step, so that it neither interacts nor deposits
+	// energy, and is counted separately (issue #222). Geantinos are exempt, as
+	// from every calorimeter cut (issue #200).
+	if (Config_reader_var::GetInstance().kill_particles_entering_calorimeter &&
+	    aTrack->GetDefinition()->GetParticleType() != "geantino" &&
+	    Truth_record_data::IsCalorimeterCell(aTrack->GetVolume()))
+	{
+		G4Track *track = fpTrackingManager->GetTrack();
+		track->SetTrackStatus(fStopAndKill);
+		Track_limits &limits = Track_limits::Get();
+		++limits.calorimeter_start_kills;
+		limits.calorimeter_start_kill_ekin += track->GetKineticEnergy() / MeV;
+		TrackProfiler::Kill(track, "calorimeter_start");
+		// Its point in the calorimeter is where it starts.
+		if (aTrack->GetParentID() == 0 && primary >= 0)
+		{
+			const G4ThreeVector &position = aTrack->GetPosition();
+			FullTrajectoryInfo &info = trajectories.fAllTrajectoryInfo[primary];
+			info.caloExtrapolMaxEkin = track->GetKineticEnergy();
+			info.caloExtrapolEta = position.getEta();
+			info.caloExtrapolPhi = GetPhi(position.x(), position.y());
+		}
+	}
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......

@@ -590,18 +590,18 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     config_var.jet_parameter.ptmin = configs["Jet_parameters"]["ptmin"].asDouble();
     config_var.jet_parameter.radius = configs["Jet_parameters"]["radius"].asDouble();
 
-    config_var.fiducial_cuts.pt_min = configs["Fiducial_cuts"].get( "pt_min_gev", 1.0 ).asFloat();
-    config_var.fiducial_cuts.e_min = configs["Fiducial_cuts"].get( "e_min_gev", 0.0 ).asFloat();
-    config_var.fiducial_cuts.eta_max = configs["Fiducial_cuts"].get( "eta_max", 3.0 ).asFloat();
-    config_var.fiducial_cuts.dR_cut = configs["Fiducial_cuts"].get( "dR_cut", -1.0 ).asFloat();
+    config_var.fiducial_cuts.pt_min = configs["Fiducial_cuts"].get( "pt_min_gev", 1.0 ).asDouble();
+    config_var.fiducial_cuts.e_min = configs["Fiducial_cuts"].get( "e_min_gev", 0.0 ).asDouble();
+    config_var.fiducial_cuts.eta_max = configs["Fiducial_cuts"].get( "eta_max", 3.0 ).asDouble();
+    config_var.fiducial_cuts.dR_cut = configs["Fiducial_cuts"].get( "dR_cut", -1.0 ).asDouble();
 
     const Json::Value &truth_record = configs["Truth_record"];
     Truth_record_var &truth = config_var.truth_record;
     truth.record_secondary_conversions = truth_record.get( "Record_secondary_conversions", truth.record_secondary_conversions ).asBool();
-    truth.conversion_secondary_photon_e_min = truth_record.get( "Conversion_secondary_photon_e_min_mev", truth.conversion_secondary_photon_e_min ).asFloat();
+    truth.conversion_secondary_photon_e_min = truth_record.get( "Conversion_secondary_photon_e_min_mev", truth.conversion_secondary_photon_e_min ).asDouble();
     truth.record_secondary_nuclear_interactions = truth_record.get( "Record_secondary_nuclear_interactions", truth.record_secondary_nuclear_interactions ).asBool();
-    truth.nuclear_secondary_hadron_ekin_min = truth_record.get( "Nuclear_secondary_hadron_ekin_min_mev", truth.nuclear_secondary_hadron_ekin_min ).asFloat();
-    truth.nuclear_daughter_ekin_min = truth_record.get( "Nuclear_daughter_ekin_min_mev", truth.nuclear_daughter_ekin_min ).asFloat();
+    truth.nuclear_secondary_hadron_ekin_min = truth_record.get( "Nuclear_secondary_hadron_ekin_min_mev", truth.nuclear_secondary_hadron_ekin_min ).asDouble();
+    truth.nuclear_daughter_ekin_min = truth_record.get( "Nuclear_daughter_ekin_min_mev", truth.nuclear_daughter_ekin_min ).asDouble();
 
     if (config_var.Type_of_running != "Standard")
     {

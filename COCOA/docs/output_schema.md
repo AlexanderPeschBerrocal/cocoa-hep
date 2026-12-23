@@ -41,7 +41,7 @@ and are only listed briefly.
 | `event_id` | int | Geant4 event ID within the run (0, 1, ...). It starts at 0 in every job, also for a HepMC shard read from `first_event` on. |
 | `run_seed` | int64 | Random seed of the run (`--seed`, or the time-based default). |
 | `run_key` | int64 | Identity of the run's inputs, the same as `RunInfo.run_key`. Together with `event_id` it identifies an event across files: see [Event keys and merging files](#event-keys-and-merging-files). Missing in files made before issue #124. |
-| `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. |
+| `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. The energies are summed in double precision, in ascending order, and stored as float, so the sums do not depend on the order of the particles; a sum beyond the float range stops the run. A particle whose energy, momentum and generated mass do not agree stops the run with status 1, also if a cut would remove it (issue #218). |
 | `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but are rejected for a production vertex outside the world are not counted. |
 
 ## `particle_*`: Geant4 primary particles
@@ -80,7 +80,7 @@ has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
 | `particle_end_x`, `_y`, `_z` | float | Position where the track ended (end of its last step). |
 | `particle_end_e` | float | Total energy at the start of the last step. For a photon this is the energy at its final interaction (e.g. the conversion). |
 | `particle_end_px`, `_py`, `_pz` | float | Momentum at the start of the last step. |
-| `particle_end_process_type`, `particle_end_process_subtype` | int | Process that ended the track. Transportation (1, 91) means the particle left the world. |
+| `particle_end_process_type`, `particle_end_process_subtype` | int | Process that ended the track. Transportation (1, 91) means the particle left the world. −1: stopped before its first step (`Kill_particles_entering_calorimeter`, a particle that starts in the calorimeter). |
 | `particle_end_in_tracker` | int | 1 if the track ended inside the tracker region. |
 | `particle_end_material_idx` | int | Row in `Materials` of the material where the track ended. |
 | `particle_end_volume_idx` | int | Row in `Volumes` of the logical volume where the track ended. |
@@ -318,18 +318,19 @@ A file written by COCOA has one entry; a file merged with
 | `geometry_fingerprint_v1` | string | The fingerprint of the same geometry with the version-1 algorithm, to match files written before #171 (it equals their `geometry_fingerprint`). `util/compare_outputs.py` uses it automatically when one of the two files predates version 2. |
 | `tracker_region_r_max_mm`, `tracker_region_abs_z_max_mm` | float | Extent of the tracker region. |
 | `calorimeter_max_abs_eta` | float | Pseudorapidity reach of the calorimeter (`Max_eta_of_endcap_region`). |
-| `truth_record_secondary_conversions`, `truth_record_conversion_secondary_photon_e_min_mev` | int, float | Effective conversion recording settings. |
-| `truth_record_secondary_nuclear`, `truth_record_nuclear_secondary_hadron_ekin_min_mev`, `truth_record_nuclear_daughter_ekin_min_mev` | int, float, float | Effective nuclear-interaction recording settings. |
-| `fiducial_pt_min_gev`, `fiducial_e_min_gev`, `fiducial_eta_max`, `fiducial_dr_cut` | float | Effective generator-level fiducial cuts. |
+| `truth_record_secondary_conversions`, `truth_record_conversion_secondary_photon_e_min_mev` | int, double | Effective conversion recording settings. |
+| `truth_record_secondary_nuclear`, `truth_record_nuclear_secondary_hadron_ekin_min_mev`, `truth_record_nuclear_daughter_ekin_min_mev` | int, double, double | Effective nuclear-interaction recording settings. |
+| `fiducial_pt_min_gev`, `fiducial_e_min_gev`, `fiducial_eta_max`, `fiducial_dr_cut` | double | Effective generator-level fiducial cuts, as applied. These, the truth-record thresholds and the calorimeter cuts below were float before issue #223, so that a tiny cut was recorded as 0 and a huge one as infinity. ΔR is computed in double precision too; a particle at exactly `dR_cut` is kept. |
 | `magnetic_field_tesla` | float | Solenoid field. |
 | `max_charged_track_length_in_field_mm` | double | `Geometry_definition.Max_charged_track_length_in_field_mm` (default 1000000, i.e. 1 km; 0 = no limit): a charged track is killed once its path inside the field volume exceeds this length. This stops low-momentum loopers, which otherwise circle for tens of kilometres in the vacuum of the tracker. Curling tracks that end physically (decay, capture, absorption) stay below a few hundred metres in minimum-bias events. The value used by the transport, in double precision (float before issue #194, which could record distinct limits as the same value and a tiny positive limit as 0). |
-| `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, float | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill. |
-| `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, float | The same for the 100000-step limit, which applies to every track. |
+| `n_tracks_killed_field_length`, `killed_field_length_ekin_mev` | int64, double | Number of tracks killed by that limit in the run, and their summed kinetic energy at the kill (this and the other `killed_*_ekin_mev` were float before issue #222). |
+| `n_tracks_killed_step_limit`, `killed_step_limit_ekin_mev` | int64, double | The same for the 100000-step limit, which applies to every track. |
 | `calorimeter_cell_volumes` | int | `Geometry_definition.Calorimeter_cell_volumes`: 1 (default) if every calorimeter cell is its own placed volume, 0 for one volume per η ring. See [Calorimeter geometry and transport cuts](#calorimeter-geometry-and-transport-cuts). |
-| `calorimeter_neutron_ekin_cut_mev`, `calorimeter_time_cut_ns`, `kill_particles_entering_calorimeter` | float, float, int | The calorimeter transport cuts (0 = off). |
-| `n_tracks_killed_neutron_ekin`, `killed_neutron_ekin_ekin_mev` | int64, float | Neutrons killed outside the tracker region below `Calorimeter_neutron_ekin_cut_mev`, and their summed kinetic energy at the kill. |
-| `n_tracks_killed_time`, `killed_time_ekin_mev` | int64, float | The same for tracks killed outside the tracker region after `Calorimeter_time_cut_ns`. |
-| `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, float | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`). |
+| `calorimeter_neutron_ekin_cut_mev`, `calorimeter_time_cut_ns`, `kill_particles_entering_calorimeter` | double, double, int | The calorimeter transport cuts (0 = off). |
+| `n_tracks_killed_neutron_ekin`, `killed_neutron_ekin_ekin_mev` | int64, double | Neutrons killed outside the tracker region below `Calorimeter_neutron_ekin_cut_mev`, and their summed kinetic energy at the kill. |
+| `n_tracks_killed_time`, `killed_time_ekin_mev` | int64, double | The same for tracks killed outside the tracker region after `Calorimeter_time_cut_ns`. |
+| `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, double | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`): the step crosses from outside into a calorimeter cell. |
+| `n_tracks_killed_calorimeter_start`, `killed_calorimeter_start_ekin_mev` | int64, double | With the same option, particles that start inside a calorimeter cell and are stopped before their first step. Files without these fields count them, with their first step made, in `n_tracks_killed_calorimeter_entry` (issue #222). |
 | `n_calo_deposits_outside_cells`, `calo_deposits_outside_cells_mev` | int64, double | Energy deposits (Geant4 steps) in a calorimeter cell volume that map to no readout cell and are lost, and their energy after the sampling-fraction correction. Expected 0; before issue #103 steps starting on the \|η\| = 3 boundary of the endcap (and at η = +3 or φ = 2π exactly) were lost this way. Missing in older files. |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 when COCOA builds no backing (no inner detector, or a tracker imported with `Tracker_gdml`, whatever the imported volumes are called, issue #202). |
@@ -529,8 +530,14 @@ state (`particle_calo_*`, `conv_el_calo_*`, `nucl_dau_calo_*`). Such a primary
 ends in the calorimeter volume it entered (`particle_end_in_tracker` 0,
 `particle_end_*` at the calorimeter face, `particle_end_process_type` 1), and
 `particle_eta/phi_extrap_calo` give its entry point. No electronic noise is
-added, so the calorimeter tables hold only real deposits; these come from the
-rare primaries that start inside the endcap calorimeter (issue #48). This is
+added, so the calorimeter tables are empty. A primary that
+starts in a calorimeter cell is stopped before its first step: it
+ends where it starts (`particle_end_process_type` −1, `particle_track_length`
+0, `particle_calo_reached` 0), and `RunInfo` counts it separately in
+`n_tracks_killed_calorimeter_start`, not as an entry (issue #222). Since issue
+#48 generator particles produced beyond the tracker region are replaced by
+their ancestors, so this happens only for a vertex on the calorimeter face
+itself. This is
 meant for samples used only for tracker
 truth: together with `Calorimeter_cell_volumes: false`, a 30-event
 minimum-bias job takes 7 instead of 137 s, mostly start-up.

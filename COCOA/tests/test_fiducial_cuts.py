@@ -11,10 +11,18 @@ Checks:
   counted in gen_n_dropped / gen_e_dropped;
 - minimum bias with config_minbias.json (pt_min_gev = 0.5): gen_n_final > 0 and
   a large dropped fraction; with all cuts opened nothing is dropped;
+- energy sums (issue #218): gen_e_final and gen_e_dropped do not depend on the
+  order of a hard photon and 2000 soft ones, nor on any of the 24 orders of
+  four photons whose total lies between two floats; a particle with inconsistent
+  energy, momentum and mass stops the run with its barcode although the pT
+  cut would drop it, as does a sum beyond the float range;
+- angular cut (issue #223): photons just inside, on and outside dR_cut in phi
+  and eta, across phi = pi, and with dR_cut = 1e-10;
 - util/validate_output.py passes (0 <= gen_*_dropped <= gen_*_final).
 """
 
 import copy
+import itertools
 import json
 import math
 from pathlib import Path
@@ -63,7 +71,7 @@ def main():
     for system in ("ECAL", "HCAL"):
         base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [8, 8, 8]
 
-    def run(name, macro_text, cuts=None, n_events=None):
+    def run(name, macro_text, cuts=None, n_events=None, error=None):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -81,6 +89,11 @@ def main():
             command += ["-n", str(n_events)]
         with (folder / "run.log").open("w") as log:
             result = subprocess.run(command, cwd=folder, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+        if error:
+            text = (folder / "run.log").read_text(errors="replace")
+            assert result.returncode == 1 and error in text, f"{name}: exit {result.returncode}, expected 1 and {error!r}; see {folder}"
+            print(f"PASS {name}: rejected ({error})", flush=True)
+            return None
         assert result.returncode == 0, f"{name}: exit {result.returncode}; see {folder}"
         with (folder / "validation.log").open("w") as log:
             subprocess.run([sys.executable, str(cocoa / "util/validate_output.py"), str(folder / "events.root")],
@@ -102,6 +115,75 @@ def main():
     assert abs(float(a["gen_e_dropped"][0]) - backward) < 1e-3, (float(a["gen_e_dropped"][0]), backward)
     print(f"PASS cut policy: K0L with pT 990 MeV promoted with pt_min_gev = 1 (forward photon {forward:.0f} MeV); "
           f"backward photon ({backward:.1f} MeV) counted as dropped", flush=True)
+
+    # --- Energy sums (issue #218) ------------------------------------------------
+    muon = (13, 1000.0, math.hypot(1000.0, 105.6583755), 105.6583755)
+    photon = lambda p, e: (22, p, e, 0.0)
+    def generated(name, *events, pt_min=0.5, dr_cut=-1, error=None):
+        """Particles (pdg, px or (px, py, pz), E, mass[, status]) from the origin, one list per event; barcodes from 1."""
+        path = output / f"{name}.hmc"
+        with path.open("w") as f:
+            f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
+            for i, particles in enumerate(events):
+                f.write(f"E {i} -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\nU MEV MM\nV -1 0 0 0 0 0 0 {len(particles)} 0\n")
+                for barcode, (pdg, p, energy, mass, *status) in enumerate(particles, 1):
+                    px, py, pz = p if isinstance(p, tuple) else (p, 0.0, 0.0)
+                    f.write(f"P {barcode} {pdg} {px:.16e} {py:.16e} {pz:.16e} {energy:.16e} {mass:.16e} "
+                            f"{status[0] if status else 1} 0 0 0 0\n")
+            f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+        return run(name, f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {path}\n/run/beamOn {len(events)}\n",
+                   cuts={"pt_min_gev": pt_min, "e_min_gev": 0.0, "eta_max": 4.0, "dR_cut": dr_cut}, error=error)
+
+    inconsistent = "Inconsistent HepMC energy/momentum/generated mass for particle "
+    for name, photons, error in (
+            ("negative_energy", [photon(200, 200), photon(100, -100)], inconsistent + "3"),
+            ("excess_energy", [photon(100, 99999)], inconsistent + "2"),
+            ("huge_energy", [photon(100, 1e40)], inconsistent + "2")):
+        generated(name, [muon, *photons], error=error)
+    generated("sum_out_of_range", [muon, photon(3e38, 3e38), photon(3e38, 3e38)], pt_min=1e39,
+              error="HepMC energy sum (gen_e_final) out of range")
+    a = generated("control", [muon, photon(200, 200), photon(100, 100)])
+    assert abs(float(a["gen_e_dropped"][0]) - 300) < 1e-4 and abs(float(a["gen_e_final"][0]) - 300 - muon[2]) < 1e-3, a
+    hard, soft = [photon(1e6, 1e6)], [photon(0.02, 0.02)] * 2000
+    a = generated("order", hard + soft, soft + hard, pt_min=2000.0)
+    for column in ("gen_e_final", "gen_e_dropped"):
+        assert ak.to_list(a[column]) == [1000040.0, 1000040.0], (column, a[column])
+        assert a[column].type.content.primitive == "float32", a[column].type
+    assert ak.to_list(a["gen_n_dropped"]) == [2001, 2001], a["gen_n_dropped"]
+    print("PASS energy sums: 1000040 MeV in both orders of a hard photon and 2000 soft ones", flush=True)
+    # The total is close to the middle between two floats, so that the last bit
+    # of the double sum decides the stored value.
+    orders = [[photon(e, e) for e in order] for order in itertools.permutations([1e6, 0.001, 0.001, 3.02925])]
+    a = generated("permutations", *orders, pt_min=2000.0)
+    for column in ("gen_e_final", "gen_e_dropped"):
+        values = set(ak.to_list(a[column]))
+        assert len(values) == 1 and abs(values.pop() - 1000003.03125) <= 0.03125, (column, a[column])
+    print(f"PASS energy sums: identical in all {len(orders)} orders of four photons", flush=True)
+
+    # --- Angular cut (issue #223) -------------------------------------------------
+    def direction(eta, phi):
+        return (1000 * math.cos(phi), 1000 * math.sin(phi), 1000 * math.sinh(eta))
+    def pair(d_eta, d_phi, phi_reference=0.0):
+        """A status-23 reference and a photon at the given separation."""
+        p = direction(d_eta, phi_reference + d_phi)
+        reference = direction(0.0, phi_reference)
+        return [(22, reference, math.hypot(*reference), 0.0, 23), (22, p, math.hypot(*p), 0.0)]
+    x, y, _ = direction(0.0, 0.1)
+    assert math.atan2(y, x) == 0.1   # exactly on the cut
+    cases = [(pair(0, 0.09), 0), (pair(0, 0.099999999), 0), (pair(0, 0.1), 0), (pair(0, 0.10000001), 1),
+             (pair(0, -0.099999999), 0), (pair(0, -0.10000001), 1),
+             (pair(0.099999999, 0), 0), (pair(-0.10000001, 0), 1),
+             (pair(0.06, 0.0799999), 0), (pair(0.06, 0.0800001), 1),
+             (pair(0, 0.099999999, 3.1), 0), (pair(0, 0.10000001, 3.1), 1),     # across phi = pi
+             (pair(0, -0.099999999, -3.1), 0), (pair(0, -0.10000001, -3.1), 1)]
+    a = generated("angular_cut", *[event for event, _ in cases], pt_min=0.0, dr_cut=0.1)
+    assert ak.to_list(a["gen_n_final"]) == [1] * len(cases), a["gen_n_final"]
+    assert ak.to_list(a["gen_n_dropped"]) == [dropped for _, dropped in cases], a["gen_n_dropped"]
+    assert ak.to_list(ak.num(a["particle_pt"])) == [1 - dropped for _, dropped in cases], a["particle_pt"]
+    small = [(pair(0, 5e-11), 0), (pair(0, 2e-10), 1), (pair(0, 1e-9), 1), (pair(0, 1e-8), 1), (pair(1e-9, 0), 1)]
+    a = generated("angular_cut_small", *[event for event, _ in small], pt_min=0.0, dr_cut=1e-10)
+    assert ak.to_list(a["gen_n_dropped"]) == [dropped for _, dropped in small], a["gen_n_dropped"]
+    print("PASS angular cut: photons inside and on dR_cut kept, outside dropped", flush=True)
 
     # --- Minimum bias -----------------------------------------------------------
     minbias = (cocoa / "macro/Pythia8/minimum_bias.in").read_text()

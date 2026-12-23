@@ -471,7 +471,18 @@ void Truth_record_data::EndPrimaryTrack(const G4Track *track, FullTrajectoryInfo
     primary.fTrackLength = track->GetTrackLength();
 
     const G4Step *step = track->GetStep();
-    if (step)
+    if (track->GetCurrentStepNumber() == 0)
+    {
+        // Stopped before its first step (Kill_particles_entering_calorimeter,
+        // issue #222): it ends where and as it started, by no process.
+        const G4LogicalVolume *lv = track->GetVolume() ? track->GetVolume()->GetLogicalVolume() : nullptr;
+        primary.fEndEnergy = track->GetTotalEnergy();
+        primary.fEndMomentum = track->GetMomentum();
+        primary.fEndInTracker = InTracker(lv) ? 1 : 0;
+        primary.fEndMaterialIdx = lv ? static_cast<int>(lv->GetMaterial()->GetIndex()) : -1;
+        primary.fEndVolumeIdx = VolumeIndex(lv);
+    }
+    else if (step)
     {
         const G4StepPoint *pre = step->GetPreStepPoint();
         const G4StepPoint *post = step->GetPostStepPoint();

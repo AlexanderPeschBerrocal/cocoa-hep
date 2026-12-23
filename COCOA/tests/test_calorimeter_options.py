@@ -17,6 +17,16 @@ Checks:
   killed tracks. With the calorimeter kill the calorimeter tables are empty
   (no noise either), and the pion ends outside the tracker with its
   calorimeter extrapolation at the entry point.
+- Tracks that start inside the calorimeter (issue #222), with
+  Kill_particles_entering_calorimeter: ten 100 keV neutrons and a muon that
+  start on the inner face of the barrel ECAL and move outwards are stopped
+  where they start and counted in n_tracks_killed_calorimeter_start. A muon
+  from the origin, and one from the same face that moves inwards and crosses
+  the tracker, are counted in n_tracks_killed_calorimeter_entry. There is no
+  deposit. (Vertices beyond the face are outside the tracker region, where
+  the generator interface accepts no particle without an ancestor inside.)
+- Thresholds are recorded as applied (issue #223): 1e-50, 1e40 and ordinary
+  values of the calorimeter, fiducial and truth-record thresholds.
 - Invalid values (negative cut, non-boolean switch) stop the run with status 1.
 """
 
@@ -54,6 +64,17 @@ def write_hepmc(path):
                     "HepMC::IO_GenEvent-END_EVENT_LISTING\n")
 
 
+def write_particles(path, events):
+    """One particle (pdg, p, mass, vertex) per event, MeV and mm."""
+    with path.open("w") as f:
+        f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
+        for i, (pdg, p, mass, (x, y, z)) in enumerate(events):
+            energy = math.sqrt(sum(c * c for c in p) + mass * mass)
+            f.write(f"E {i} -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\nU MEV MM\nV -1 0 {x} {y} {z} 0 0 1 0\n"
+                    f"P 10001 {pdg} {p[0]:.16e} {p[1]:.16e} {p[2]:.16e} {energy:.16e} {mass} 1 0 0 0 0\n")
+        f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -63,7 +84,7 @@ def main():
     hepmc = output / "pion.hmc"
     write_hepmc(hepmc)
 
-    def run(name, config_file, geometry, macro_text, expected=0, message=None):
+    def run(name, config_file, geometry, macro_text, expected=0, message=None, sections=None):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -71,6 +92,8 @@ def main():
         config = json.loads((cocoa / "config" / config_file).read_text())
         config["Geometry_definition"].update(geometry)
         config["Fiducial_cuts"]["pt_min_gev"] = 0.0
+        for section, values in (sections or {}).items():
+            config[section].update(values)
         config["Save_geometry_json"] = config["Save_geometry_gdml"] = False
         config["Output_file_path"] = str(folder / "unused.root")
         (folder / "config.json").write_text(json.dumps(config))
@@ -155,6 +178,79 @@ def main():
     print(f"PASS tracker_only: {info['n_tracks_killed_calorimeter_entry']} particles killed at the "
           "calorimeter face, calorimeter-face truth unchanged, end state and calorimeter extrapolation at the "
           "face, no cells or clusters", flush=True)
+
+    # --- Tracks that start inside the calorimeter (issue #222).
+    small = {"Calorimeter_cell_volumes": False, "SamplingFraction_ECAL": 1.0, "SamplingFraction_HCAL": 1.0}
+    neutron = (2112, (13.708504079730947, 0, 0), 939.56542052, (1500, 0, 100))
+    muon = lambda px, x, z: (13, (px, 300, 1000), 105.6583755, (x, 0, z))
+    starting = [neutron] * 10 + [muon(4000, 1500, 100)]
+    events = starting + [muon(4000, 0, 0), muon(-4000, 1500, 100)]
+    starts = output / "starts.hmc"
+    write_particles(starts, events)
+    path = run("starts_in_calorimeter", "config_minbias.json", {**small, "Kill_particles_entering_calorimeter": True},
+               f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {starts}\n/run/beamOn {len(events)}\n",
+               sections={"Fiducial_cuts": {"eta_max": 4.0}})
+    with uproot.open(path, handler=LOCAL) as f:
+        info = {key: value[0] for key, value in f["RunInfo"].arrays(library="np").items()}
+        volumes = f["Volumes"]["name"].array(library="np")
+        a = f["Out_Tree"].arrays(filter_name=["particle_*", "cell_e", "topo_e"])
+    assert info["n_tracks_killed_calorimeter_start"] == 11, info
+    # The muons from the origin and inwards from the face; more only for secondaries.
+    assert info["n_tracks_killed_calorimeter_entry"] >= 2, info
+    muon_ekin = math.sqrt(4000**2 + 300**2 + 1000**2 + 105.6583755**2) - 105.6583755
+    assert abs(info["killed_calorimeter_start_ekin_mev"] - (muon_ekin + 10 * 0.1)) < 1e-2, info
+    assert ak.sum(ak.num(a.cell_e)) == 0 and ak.sum(ak.num(a.topo_e)) == 0, "deposits of stopped tracks"
+    for event, (pdg, p, mass, vertex) in enumerate(starting):
+        row = {column: a[column][event][0] for column in a.fields if column.startswith("particle_")}
+        assert (row["particle_calo_reached"], row["particle_end_in_tracker"], row["particle_track_length"],
+                row["particle_end_process_type"], row["particle_end_process_subtype"]) == (0, 0, 0, -1, -1), row
+        assert all(abs(row[f"particle_end_{axis}"] - v) < 1e-3 for axis, v in zip("xyz", vertex)), row
+        assert all(abs(row[f"particle_end_p{axis}"] - v) < 1e-2 for axis, v in zip("xyz", p)), row
+        assert abs(row["particle_end_e"] - math.sqrt(sum(c * c for c in p) + mass**2)) < 1e-2, row
+        assert volumes[row["particle_end_volume_idx"]].startswith("ECAL"), row
+        assert abs(row["particle_eta_extrap_calo"] - math.asinh(vertex[2] / math.hypot(*vertex[:2]))) < 1e-5, row
+    for event, length in ((len(starting), 1500), (len(starting) + 1, 2900)):
+        last = a[event]
+        assert last.particle_calo_reached[0] == 1 and last.particle_end_process_type[0] == 1, last.tolist()
+        assert last.particle_track_length[0] > length, last.tolist()
+    print("PASS starts_in_calorimeter: 11 tracks stopped where they start, 2 muons killed on entry, no deposits", flush=True)
+
+    # The summed energy of the run does not overflow (a float holds 3.4e38).
+    huge = output / "huge.hmc"
+    write_particles(huge, [(22, (2e38, 0, 0), 0.0, (1500, 0, 100))] * 2)
+    path = run("starts_in_calorimeter_huge", "config_minbias.json",
+               {**small, "Kill_particles_entering_calorimeter": True},
+               f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {huge}\n/run/beamOn 2\n")
+    with uproot.open(path, handler=LOCAL) as f:
+        info = {key: value[0] for key, value in f["RunInfo"].arrays(library="np").items()}
+    assert info["n_tracks_killed_calorimeter_start"] == 2, info
+    assert abs(info["killed_calorimeter_start_ekin_mev"] / 4e38 - 1) < 1e-9, info
+    for field in ("field_length", "step_limit", "neutron_ekin", "time", "calorimeter_entry", "calorimeter_start"):
+        assert info[f"killed_{field}_ekin_mev"].dtype == np.float64, field
+    print("PASS starts_in_calorimeter_huge: 4e38 MeV summed in double precision", flush=True)
+
+    # --- Thresholds are recorded as applied (issue #223).
+    muons = output / "muons.hmc"
+    write_particles(muons, [muon(4000, 0, 0)])
+    macro = f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {muons}\n/run/beamOn 1\n"
+    for name, value, n_primaries in (("tiny", 1e-50, 1), ("huge", 1e40, 0), ("ordinary", 0.1, 1), ("off", 0.0, 1)):
+        path = run(f"thresholds_{name}", "config_minbias.json",
+                   {**small, "Calorimeter_neutron_ekin_cut_mev": value, "Calorimeter_time_cut_ns": value}, macro,
+                   sections={"Fiducial_cuts": {"pt_min_gev": value, "e_min_gev": value, "eta_max": 4.0},
+                             "Truth_record": {"Conversion_secondary_photon_e_min_mev": value,
+                                              "Nuclear_secondary_hadron_ekin_min_mev": value,
+                                              "Nuclear_daughter_ekin_min_mev": value}})
+        with uproot.open(path, handler=LOCAL) as f:
+            info = {key: array[0] for key, array in f["RunInfo"].arrays(library="np").items()}
+            n = int(ak.num(f["Out_Tree"]["particle_e"].array())[0])
+        for field in ("calorimeter_neutron_ekin_cut_mev", "calorimeter_time_cut_ns", "fiducial_pt_min_gev",
+                      "fiducial_e_min_gev", "truth_record_conversion_secondary_photon_e_min_mev",
+                      "truth_record_nuclear_secondary_hadron_ekin_min_mev", "truth_record_nuclear_daughter_ekin_min_mev"):
+            assert info[field] == value and info[field].dtype == np.float64, (name, field, info[field])
+        assert info["fiducial_eta_max"] == 4.0 and info["fiducial_dr_cut"] == -1.0, info
+        assert n == n_primaries, (name, n)
+        assert (info["n_tracks_killed_time"] > 0) == (name in ("tiny", "ordinary")), (name, info["n_tracks_killed_time"])
+    print("PASS thresholds: 1e-50, 1e40, 0.1 and 0 recorded in double precision as applied", flush=True)
 
     # --- Invalid values.
     run("negative_cut", "config_minbias.json", {"Calorimeter_time_cut_ns": -5}, pion,

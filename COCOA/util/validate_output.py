@@ -94,6 +94,8 @@ OPTIONAL_GROUPS = (
     tuple(f"particle_calo_{k}" for k in ("reached", "e", "x", "y", "z")),
     tuple(f"gen_{k}" for k in ("n_final", "e_final", "n_dropped", "e_dropped")),
     tuple(f"particle_calo_{k}" for k in ("px", "py", "pz")),
+    ("gen_n_lost", "gen_e_lost"),
+    ("gen_event_number", "gen_weights", "gen_cross_section_pb", "gen_cross_section_error_pb"),
 )
 # Tables of Low_Tree that High_Tree points to.
 COMPANION_TABLES = ("particle", "conv_el", "track", "cell")
@@ -394,6 +396,15 @@ def limit_problems(run_info: dict, configs: list[dict | None], limit: tuple) -> 
     return problems
 
 
+def weight_names(run_info: dict, row: int) -> list[str] | None:
+    """The names in RunInfo.gen_weight_names, or None if they are not a JSON list of strings."""
+    try:
+        names = json.loads(str(run_info["gen_weight_names"][row]))
+    except ValueError:
+        return None
+    return names if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
+
+
 def missing_rows(run_info: dict) -> list[str]:
     """RunInfo fields with fewer entries than the tree has rows."""
     n_rows = max(map(len, run_info.values()))
@@ -624,10 +635,30 @@ def run_checks(d: Data) -> Checker:
                 c.check(np.array_equal(ak.to_numpy(a["event_id"]), np.arange(n_events)), "event_id is 0..N-1")
             if "run_seed" in keys:
                 c.check(bool(np.all(ak.to_numpy(a["run_seed"]) == run_info["run_seed"][0])), "run_seed equals RunInfo.run_seed in every event")
+        if "gen_weights" in keys or "gen_weight_names" in run_info:
+            # Weights of the generator event, named once per run (#112).
+            # Another nesting is reported below.
+            nested = "gen_weights" in keys and nesting_problem(d.a["gen_weights"]) is None
+            c.check("gen_weights" in keys and "gen_weight_names" in run_info,
+                    "gen_weights and RunInfo.gen_weight_names are both present")
+            if "gen_weight_names" in run_info:
+                names = [weight_names(run_info, i) for i in range(n_runs)]
+                c.check(None not in names, "RunInfo.gen_weight_names is a JSON list of names")
+                if nested and None not in names:
+                    expected = np.array([len(n) for n in names])[event_run]
+                    ok = ak.to_numpy(ak.num(d.a["gen_weights"], axis=1)) == expected
+                    c.check(bool(np.all(ok)), "gen_weights has one value per name in RunInfo.gen_weight_names" + first_event(ok))
+            if nested:
+                ok = ak.to_numpy(ak.all(np.isfinite(d.a["gen_weights"]), axis=1))
+                c.check(bool(np.all(ok)), "gen_weights finite" + first_event(ok))
+            if "gen_cross_section_pb" in keys and "gen_cross_section_error_pb" in keys:
+                value, error = (ak.to_numpy(d.a[f"gen_cross_section_{k}"]) for k in ("pb", "error_pb"))
+                ok = (np.isfinite(value) & np.isfinite(error)) | (np.isnan(value) & np.isnan(error))
+                c.check(bool(np.all(ok)), "gen_cross_section_pb and its error are finite, or both NaN" + first_event(ok))
     removed = [k for k in keys if k.startswith(("primary_photon_", "nucl_int_")) or k in ("conv_el_primary_photon_idx", "conv_el_prod_x")]
     c.check(not removed, f"schema-1 branches removed (found: {removed[:3]})")
 
-    wrong_nesting = {k: problem for k in keys if is_link(k) or any(k.startswith(t + "_") for t in ALL_TABLES)
+    wrong_nesting = {k: problem for k in keys if is_link(k) or k == "gen_weights" or any(k.startswith(t + "_") for t in ALL_TABLES)
                      if (problem := nesting_problem(d.a[k], k in NESTED_COLUMNS))}
     c.check(not wrong_nesting, "columns have one value or list per table row (not: "
             + ", ".join(f"{k} ({problem})" for k, problem in wrong_nesting.items()) + ")")
@@ -1044,6 +1075,24 @@ def run_checks(d: Data) -> Checker:
             n_final, e_final, n_dropped, e_dropped = (ak.to_numpy(a[k]) for k in gen)
             c.check(bool(np.all((n_dropped >= 0) & (n_dropped <= n_final))), "0 <= gen_n_dropped <= gen_n_final")
             c.check(bool(np.all((e_dropped >= 0) & (e_dropped <= e_final * (1 + 1e-6) + 1e-3))), "0 <= gen_e_dropped <= gen_e_final")
+    if "gen_n_lost" in keys or "n_generator_particles_lost" in run_info:
+        # Particles that passed the cuts, but had nothing to start (#61).
+        c.check("gen_n_lost" in keys and "n_generator_particles_lost" in run_info and
+                "generator_particles_lost_e_mev" in run_info, "gen_n_lost and its RunInfo totals are both present")
+        with c.block():
+            n_final, n_dropped, n_lost = (ak.to_numpy(a[f"gen_n_{k}"]).astype(np.int64) for k in ("final", "dropped", "lost"))
+            e_final, e_lost = (ak.to_numpy(a[f"gen_e_{k}"]).astype(float) for k in ("final", "lost"))
+            c.check(bool(np.all((n_lost >= 0) & (n_dropped + n_lost <= n_final))),
+                    "gen_n_lost >= 0 and gen_n_dropped + gen_n_lost <= gen_n_final")
+            c.check(bool(np.all((e_lost >= 0) & (e_lost <= e_final * (1 + 1e-6) + 1e-3) & ((e_lost == 0) | (n_lost > 0)))),
+                    "0 <= gen_e_lost <= gen_e_final, and 0 without lost particles")
+            if "n_generator_particles_lost" in run_info and "generator_particles_lost_e_mev" in run_info:
+                totals = [(int(n_lost[event_run == i].sum()), float(e_lost[event_run == i].sum())) for i in range(n_runs)]
+                c.check(all(int(n) == total for n, (total, _) in zip(run_info["n_generator_particles_lost"], totals)),
+                        "RunInfo.n_generator_particles_lost is the sum of gen_n_lost")
+                c.check(all(abs(float(e) - total) <= 1e-6 * total + 1e-3
+                            for e, (_, total) in zip(run_info["generator_particles_lost_e_mev"], totals)),
+                        "RunInfo.generator_particles_lost_e_mev is the sum of gen_e_lost")
     for column in ("particle_pt", "particle_phi", "particle_e"):
         with c.block():
             c.check(bool(ak.all(np.isfinite(a[column]))), f"{column} finite")

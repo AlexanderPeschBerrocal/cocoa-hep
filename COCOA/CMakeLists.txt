@@ -257,7 +257,8 @@ if(COCOA_BUILD_HEPMC_TESTS)
   foreach(_case units ancestor shared_ancestor world_boundary grouping
                 ancestor_boundary ancestor_multiple_parents ancestor_without_origin
                 angular_order overlapping_family generated_mass mass_limits ascii_input ascii_records vertex_finiteness ancestry_graph
-                endcap_boundary late_multi_parent shared_ancestry)
+                endcap_boundary late_multi_parent shared_ancestry
+                unknown_species lost_particles neutrino_ancestor generator_weights)
     add_test(NAME hepmc_${_case} COMMAND test_hepmc_conversion ${_case})
     set_tests_properties(hepmc_${_case} PROPERTIES TIMEOUT 30)
   endforeach()

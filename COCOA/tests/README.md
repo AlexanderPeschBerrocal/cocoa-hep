@@ -32,6 +32,7 @@ python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
+python COCOA/tests/test_generator_input.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_cms_dump_script.py
 python COCOA/tests/test_gdml_viewers.py
@@ -54,6 +55,13 @@ zeros before the first digit) must be rejected with their key and literal, also
 in lists, inline variations and variation files, after comments or a byte-order
 mark; zeros in any form and representable tiny values are read (issue #289: such
 a number became 0, which switches a limit off).
+
+The generator-input suite (about 20 seconds) runs the same cases through the
+executable: late decays of unknown particles, an unknown final-state particle, an
+orphan particle, weighted and unweighted HepMC files, Pythia with biased phase
+space and the particle gun. It also merges two weighted files, and checks
+that the validator accepts all outputs and reports corrupted `gen_*` values
+(issues #61, #112).
 
 The run-failure suite (about 15 seconds) checks that failed runs exit with
 status 1 and a `COCOA: fatal error` message: an output path in a missing or
@@ -600,6 +608,12 @@ following U record (missing newline) is rejected; empty lines and lines of
 blanks or tabs are ignored before and inside an event; and only a version line
 as HepMC writes it (`HepMC::Version 2.06.11`) separates events, so that
 `HepMC::VersionBogus` is an unexpected line (issue #265).
+`unknown_species` checks that an ancestor unknown to Geant4 is replaced by its
+decay products, the first in the chain that Geant4 can transport and decay, and
+that an unknown final-state particle is an error; `lost_particles` that particles
+without a start are skipped and counted; `neutrino_ancestor` that a neutrino
+selects the ancestor of a late decay (issue #61). `generator_weights` checks
+weights, their names, event numbers and cross sections (issue #112).
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
 Pythia-specific cases exercise invalid settings, failed initialization,
 failed pp generation and exhausted single-particle retries.

@@ -314,6 +314,13 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
           Fail(event_id + " has unsupported units '" + line + "'" + where +
                " (supported: U MEV|GEV MM|CM)");
       }
+      if (line[0] == 'C') {
+        // Written to the output (gen_cross_section_pb); HepMC2 reads text as 0.
+        const std::vector<std::string> values = Tokens(line);
+        if (values.size() != 3 || !IsWeight(values[1]) || !IsWeight(values[2]))
+          Fail(event_id + " has a malformed C record" + where +
+               ": it must give the cross section and its error in pb, both finite numbers");
+      }
       record += line + "\n";
       continue;
     }

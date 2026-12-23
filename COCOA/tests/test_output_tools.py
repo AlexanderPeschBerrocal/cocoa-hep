@@ -125,7 +125,7 @@ def write_hepmc(path, n_events, seed):
             photon1 = boost(rest, pi0)
             photon2 = boost(np.array([half, *(-rest[1:])]), pi0)
             decay = 0.1 * pi0[1:] / math.sqrt(np.dot(pi0[1:], pi0[1:]))
-            f.write(f"E {event} -1 -1.0 -1.0 -1.0 0 0 2 0 0 0 0\nU MEV MM\n")
+            f.write(f"E {event} -1 -1.0 -1.0 -1.0 0 0 2 0 0 0 1 1.0\nU MEV MM\n")
             f.write("V -1 0 0 0 0 0 0 4 0\n")
             f.write(line(1, 111, pi0, 2, -2))
             f.write(line(2, 211, four_vector(masses[211], 10000.0, *direction()), 1))
@@ -203,8 +203,15 @@ def check_columns(validate, data, new_failures):
     failures = new_failures(a[[k for k in a.fields if k not in layers]])
     assert any(all(k in f for k in layers) for f in failures), failures
     assert "track_{x,y,z}_layer_* have one row per track" in new_failures(ak.with_field(a, a["track_x_layer_0"][:, :0], "track_x_layer_0"))
-    # Files from before #345, #118 and #47 have none of these columns.
-    for prefix in ("particle_calo_p", "particle_calo_", "gen_"):
+    # Files from before #345, #118 and #47 have none of these columns. The last
+    # do not have the RunInfo fields of #61 and #112 either: alone, they are a failure.
+    old_info = {k: v for k, v in data.run_info.items() if k != "gen_weight_names" and "generator_particles_lost" not in k}
+    old = a[[k for k in a.fields if not k.startswith("gen_")]]
+    with contextlib.redirect_stdout(io.StringIO()):
+        accepted = validate.run_checks(dataclasses.replace(data, a=old, keys=list(old.fields), run_info=old_info)).failures
+        reference = validate.run_checks(data).failures
+    assert set(accepted) <= set(reference) and new_failures(old), accepted
+    for prefix in ("particle_calo_p", "particle_calo_"):
         assert not new_failures(a[[k for k in a.fields if not k.startswith(prefix)]]), prefix
     # COCOA's default mode is Standard: the same tables are required without the key.
     config = validate.run_configuration(data.run_info)
@@ -302,7 +309,7 @@ def check_graph(validate, data, new_failures):
     for k in nodes:
         empty = ak.with_field(empty, a[k][:, :0], k)
     no_particles = a[[k for k in a.fields if k not in nodes]]
-    for k in [k for k in a.fields if a[k].ndim > 1 and k not in nodes]:
+    for k in [k for k in a.fields if a[k].ndim > 1 and k not in (*nodes, "gen_weights")]:
         no_particles = ak.with_field(no_particles, a[k][:, :0], k)
     present, disabled, link = "table node_* present", "no truth graph without", "particle_truth_node_idx -> node_*"
     # name -> (arrays, RunInfo changes, expected failure or None)

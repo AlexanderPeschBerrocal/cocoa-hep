@@ -7,7 +7,10 @@
 #include "Config_reader_var.hh"
 #include "TTree.h"
 #include <cmath>
+#include <limits>
+#include <map>
 #include <set>
+#include <string>
 #include <vector>
 #include <stdio.h>
 #include <iostream>
@@ -50,12 +53,37 @@ public:
         ++gen_n_dropped;
         m_dropped_energies.push_back(energy);
     }
-    // Fills gen_e_final and gen_e_dropped. The energies are added in ascending
+    // A particle that passes the cuts, but for which Geant4 gets nothing to
+    // start: no ancestor with a known origin in the tracker region, a start
+    // outside the world, or only a neutrino (issue #61).
+    void CountLost(double energy)
+    {
+        ++gen_n_lost;
+        m_lost_energies.push_back(energy);
+    }
+    // Weights, event number and cross section of the generator event (issue
+    // #112). Throws if the weight names differ from those of the first event of
+    // the run: they are written once, to RunInfo.gen_weight_names.
+    void SetGeneratorEvent(const HepMC::GenEvent &event);
+    // Run-level sums, reset at the start of the run and written to RunInfo.
+    struct RunSummary
+    {
+        bool has_weight_names = false;
+        std::vector<std::string> weight_names;
+        long long n_lost = 0;
+        double e_lost = 0;
+        std::set<int> replaced_species;   // PDG IDs that Geant4 cannot start
+    };
+    RunSummary run_summary;
+    // Fills gen_e_final, gen_e_dropped and gen_e_lost. The energies are added in ascending
     // order in double precision and converted to float once, so the sums do not
     // depend on the order of the particles in the event (issue #218). Throws if
     // the total exceeds the float range.
     void SumGeneratedEnergies();
     void set_tree_branches(TTree *outTree);
+    // gen_event_number, gen_weights and gen_cross_section*, written in every
+    // running mode.
+    void set_generator_branches(TTree *outTree);
     // Converts node_final_state_idx from generator indices into particle_* row
     // indices and returns, per particle_* row, its node row (-1 if none).
     // particle_generator_idx holds the generator index of every particle_* row.
@@ -77,7 +105,13 @@ public:
     // produced inside it, on every parent branch (issue #48). Branches that
     // end without such an ancestor (beams, unknown origins) are skipped;
     // empty if no branch has one.
-    std::vector<HepMC::GenParticle *> simulated_ancestors(HepMC::GenParticle *particle);
+    // An ancestor (or particle) that Geant4 does not know is not returned:
+    // Geant4 would drop it without a message (issue #61). Its decay products
+    // are returned instead, the first ones towards particle that Geant4 can
+    // transport and decay, wherever they are produced. If particle itself is
+    // unknown and nothing can be started for it, *unknown is set to it.
+    std::vector<HepMC::GenParticle *> simulated_ancestors(HepMC::GenParticle *particle,
+                                                          const HepMC::GenParticle **unknown = nullptr);
     bool produced_inside(const HepMC::GenParticle *particle) const;
     float prod_radius(HepMC::GenParticle *particle);
 
@@ -90,8 +124,11 @@ public:
 private:
     // The traversals skip particles reached before on another path, so shared
     // ancestry costs linear rather than exponential time (issue #48).
-    void collect_ancestors(HepMC::GenParticle *particle, std::vector<HepMC::GenParticle *> &found,
-                           std::set<const HepMC::GenParticle *> &visited);
+    // Returns true if an ancestor that Geant4 does not know has to be replaced
+    // by particle or its decay products; visited holds this result for every
+    // particle handled.
+    bool collect_ancestors(HepMC::GenParticle *particle, std::vector<HepMC::GenParticle *> &found,
+                           std::map<const HepMC::GenParticle *, bool> &visited);
     void add_all_moving_parents(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to,
                                 std::set<const HepMC::GenParticle *> &visited);
     bool is_parent_of(HepMC::GenParticle *parent, HepMC::GenParticle *potential_child,
@@ -105,8 +142,12 @@ private:
     std::vector<int> node_isfinal;
     std::vector<int> edge_start, edge_end;
     std::vector<int> final_idx;
-    int gen_n_final = 0, gen_n_dropped = 0;
-    std::vector<double> m_final_energies, m_dropped_energies;
-    float gen_e_final = 0, gen_e_dropped = 0;
+    int gen_n_final = 0, gen_n_dropped = 0, gen_n_lost = 0;
+    std::vector<double> m_final_energies, m_dropped_energies, m_lost_energies;
+    float gen_e_final = 0, gen_e_dropped = 0, gen_e_lost = 0;
+    int gen_event_number = -1;
+    std::vector<double> gen_weights;
+    double gen_cross_section = std::numeric_limits<double>::quiet_NaN();
+    double gen_cross_section_error = std::numeric_limits<double>::quiet_NaN();
 };
 #endif // __TRUTHRECORDGRAPH_H__

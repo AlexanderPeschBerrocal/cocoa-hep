@@ -42,7 +42,14 @@ and are only listed briefly.
 | `run_seed` | int64 | Random seed of the run (`--seed`, or the time-based default). |
 | `run_key` | int64 | Identity of the run's inputs, the same as `RunInfo.run_key`. Together with `event_id` it identifies an event across files: see [Event keys and merging files](#event-keys-and-merging-files). Missing in files made before issue #124. |
 | `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. The energies are summed in double precision, in ascending order, and stored as float, so the sums do not depend on the order of the particles; a sum beyond the float range stops the run. A particle whose energy, momentum and generated mass do not agree stops the run with status 1, also if a cut would remove it (issue #218). |
-| `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but are rejected for a production vertex outside the world are not counted. |
+| `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but cannot be started are counted in `gen_n_lost`. |
+| `gen_n_lost`, `gen_e_lost` | int, float | Of `gen_n_final`, the particles that pass all cuts but for which nothing is simulated (issue #61): produced outside the tracker region without an ancestor produced inside it (e.g. an orphan particle), started outside the world, or with only a neutrino to start. Before, the first kind stopped the run and the others were not counted. The run totals are in `RunInfo`, and the log has a warning. |
+| `gen_event_number` | int | Event number in the HepMC file, or Pythia's; -1 for particle-gun events. Unlike `event_id` it identifies the event in the input (issue #112). |
+| `gen_weights` | vector\<double\> | Weights of the generator event, in the order of `RunInfo.gen_weight_names`; empty if the event has none. COCOA stores them but applies them nowhere: histograms of weighted samples must be filled with them. Not to be confused with the graph weights `*_weight` (issue #112). |
+| `gen_cross_section_pb`, `gen_cross_section_error_pb` | double | Cross section in pb and its uncertainty as given with the event (HepMC2 C record, or Pythia's running estimate, for which the last event is the most precise); NaN if the event has none. |
+
+`gen_event_number`, `gen_weights` and `gen_cross_section*` are written in every
+`Type_of_running`, the other `gen_*` branches only in `Standard`.
 
 ## `particle_*`: Geant4 primary particles
 
@@ -63,6 +70,23 @@ the configured cuts: for example, a K⁰L with pT = 0.99 GeV decaying at r = 1.5
 into a photon pair enters the table with `pt_min_gev = 1` if one of its photons
 has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
 `gen_e_dropped` record what the cuts removed.
+
+A neutrino that passes the cuts does select the ancestor of a late decay. In
+K⁺ → μ⁺ν beyond the calorimeter radius with a 63 MeV muon and a 1.9 GeV neutrino,
+the K⁺ is simulated, because it crossed the detector, although the only counted
+final-state particle, the muon, is in `gen_n_dropped`. The `gen_*` counters
+describe visible final-state particles, not the rows of `particle_*`:
+`gen_n_final - gen_n_dropped - gen_n_lost` is not the number of rows.
+
+Geant4 cannot start every species (issue #61). If an ancestor chosen above is
+unknown to it, e.g. a neutralino decaying at r = 2 m, its decay products are
+started instead, where the generator produced them, also inside the calorimeter:
+the first ones in the chain that Geant4 can transport and decay, otherwise the
+final-state particles. The log names each such species once; the unknown particle
+itself leaves no hits, but is in `node_*`. A final-state particle of an unknown species
+that passes the cuts stops the run with status 1 (this includes stable invisible
+particles such as a neutralino). Before, these particles were missing from the
+output without a message.
 
 | Branch | Type | Description |
 |---|---|---|
@@ -364,6 +388,8 @@ A file written by COCOA has one entry; a file merged with
 | `n_tracks_killed_time`, `killed_time_ekin_mev` | int64, double | The same for tracks killed outside the tracker region after `Calorimeter_time_cut_ns`. |
 | `n_tracks_killed_calorimeter_entry`, `killed_calorimeter_entry_ekin_mev` | int64, double | The same for particles killed on entering the calorimeter (`Kill_particles_entering_calorimeter`): the step crosses from outside into a calorimeter cell. |
 | `n_tracks_killed_calorimeter_start`, `killed_calorimeter_start_ekin_mev` | int64, double | With the same option, particles that start inside a calorimeter cell and are stopped before their first step. Files without these fields count them, with their first step made, in `n_tracks_killed_calorimeter_entry` (issue #222). |
+| `gen_weight_names` | string | Names of the values in `gen_weights` as a JSON list, e.g. `["nominal","scale_up"]`; `[]` without weights. HepMC2 names unnamed weights "0", "1", ... An event with other names than the first event stops the run (issue #112). |
+| `n_generator_particles_lost`, `generator_particles_lost_e_mev` | int64, double | Sums of `gen_n_lost` and of the lost energies over the run (issue #61). |
 | `n_calo_deposits_outside_cells`, `calo_deposits_outside_cells_mev` | int64, double | Energy deposits (Geant4 steps) in a calorimeter cell volume that map to no readout cell and are lost, and their energy after the sampling-fraction correction. Expected 0; before issue #103 steps starting on the \|η\| = 3 boundary of the endcap (and at η = +3 or φ = 2π exactly) were lost this way. Missing in older files. |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 when COCOA builds no backing (no inner detector, or a tracker imported with `Tracker_gdml`, whatever the imported volumes are called, issue #202). |

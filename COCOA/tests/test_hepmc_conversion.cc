@@ -7,6 +7,9 @@
 #include "G4MuonMinus.hh"
 #include "G4LogicalVolume.hh"
 #include "G4MesonConstructor.hh"
+#include "G4LeptonConstructor.hh"
+#include "G4BaryonConstructor.hh"
+#include "G4ShortLivedConstructor.hh"
 #include "G4NistManager.hh"
 #include "G4PVPlacement.hh"
 #include "G4PhysicalConstants.hh"
@@ -570,8 +573,10 @@ void mass_limits(Converter& converter, TruthRecordGraph& graph)
             require(convert(211, p, std::hypot(p, mass) * (1. + relative), mass) == mass, "mass confirmed by the energy");
     require(convert(13, 1.e7, 1.e7, 0.) == 0., "massless muon");
     // A species that Geant4 does not know has no nominal mass to compare with,
-    // also if the energy misses the generated one by more than the rounding.
-    close(convert(9900022, p, std::hypot(p, 100.) * (1. + 1.e-7), 100.), 100., "unknown species");
+    // also if the energy misses the generated one by more than the rounding: it
+    // passes the mass check and is rejected because it cannot be transported.
+    rejected(9900022, p, std::hypot(p, 100.) * (1. + 1.e-7), 100., "cannot transport its species (PDG ID 9900022)");
+    rejected(9900022, p, p, 100000., inconsistent);
 }
 
 void ascii_input()
@@ -729,6 +734,9 @@ void ascii_records(Converter& converter, TruthRecordGraph& graph)
     // Optional records out of order, repeated, or after the first vertex.
     rejected(photon("U MEV MM\n", "N 1 \"0\"\n"), "repeated or misplaced N record at line 5");
     rejected(photon("U MEV MM\n", "C 1.0 0.1\nC 1.0 0.1\n"), "repeated or misplaced C record at line 6");
+    // Cross sections are written to the output (#112); HepMC2 read text as 0.
+    for (const char* bad : {"C\n", "C 1.0\n", "C 1.0 x\n", "C nan 0.1\n", "C 1.0 inf\n", "C 1.0 0.1 2\n", "C 1.0pb 0.1\n"})
+        rejected(photon("U MEV MM\n", bad), "event 0 (line 3) has a malformed C record at line 5");
     rejected(photon("U MEV MM\n", "", "C 1.0 0.1\n"), "C record after its first vertex at line 6");
     // #263: weight names and weights that disagree made HepMC2 stall, in both
     // directions; a declared weight without its value, or values beyond the
@@ -1139,6 +1147,269 @@ void shared_ancestry(Converter& converter, TruthRecordGraph& graph)
         std::cout << mode << ": " << levels << " split/rejoin levels in " << seconds << " s\n";
     }
 }
+
+// PDG code and production x of every primary, in order.
+using Primaries = std::vector<std::pair<int, double>>;
+Primaries primaries(const G4Event& event)
+{
+    Primaries result;
+    for (int i = 0; i < event.GetNumberOfPrimaryVertex(); ++i)
+        for (auto* primary = event.GetPrimaryVertex(i)->GetPrimary(); primary; primary = primary->GetNext())
+            result.push_back({primary->GetPDGcode(), event.GetPrimaryVertex(i)->GetX0()});
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+// A chain of decays: each particle leaves a vertex at x and enters the next
+// one; the last particles are the final state.
+struct Decay { double x; std::vector<std::pair<int, double>> out; };
+void build(HepMC::GenEvent& event, const std::vector<Decay>& chain)
+{
+    HepMC::GenParticle* parent = nullptr;
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        auto* production = vertex(event, chain[i].x);
+        if (parent) production->add_particle_in(parent);
+        for (std::size_t j = 0; j < chain[i].out.size(); ++j) {
+            const bool decays = j == 0 && i + 1 < chain.size();
+            auto* next = particle(chain[i].out[j].first, decays ? 2 : 1, chain[i].out[j].second);
+            production->add_particle_out(next);
+            if (j == 0) parent = next;
+        }
+    }
+}
+
+// Issue #61: a species that Geant4 cannot start is replaced by its decay
+// products; a final-state particle of such a species stops the run.
+void unknown_species(Converter& converter, TruthRecordGraph& graph)
+{
+    constexpr int chi = 1000022, heavy = 9900015;
+    const auto convert = [&](const std::vector<Decay>& chain) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        input.set_event_number(17);
+        build(input, chain);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        const Primaries result = primaries(output);
+        require(result.size() == graph.m_final_state_particles.size(), "truth has every primary");
+        std::vector<int> truth, emitted;
+        for (const auto* p : graph.m_final_state_particles) truth.push_back(p->pdg_id());
+        for (const auto& p : result) emitted.push_back(p.first);
+        std::sort(truth.begin(), truth.end());
+        require(truth == emitted, "truth species");
+        return result;
+    };
+    const auto expect = [&](const std::string& what, const std::vector<Decay>& chain, const Primaries& expected) {
+        const Primaries result = convert(chain);
+        std::string text;
+        for (const auto& p : result) text += " " + std::to_string(p.first) + "@" + std::to_string(p.second);
+        require(result == expected, what + ": started" + text);
+    };
+    // The example of the issue; before, the photons were missing.
+    expect("late photons", {{0., {{chi, 20000.}}}, {2000., {{22, 12000.}, {22, 8000.}}}}, {{22, 2000.}, {22, 2000.}});
+    expect("photon below the cut", {{0., {{chi, 20000.}}}, {2000., {{22, 12000.}, {22, 100.}}}}, {{22, 2000.}});
+    expect("decay in the tracker", {{0., {{chi, 20000.}}}, {100., {{22, 12000.}}}}, {{22, 100.}});
+    // The first product that Geant4 can transport and decay is started, once.
+    expect("late K0S", {{0., {{heavy, 20000.}}}, {1800., {{310, 19000.}}}, {1900., {{211, 9000.}, {-211, 9000.}}}},
+           {{310, 1800.}});
+    expect("late pion", {{0., {{heavy, 20000.}}}, {1800., {{211, 19000.}}}, {1900., {{-13, 9000.}, {14, 9000.}}}},
+           {{211, 1800.}});
+    // Resonances and B mesons (no decay channels in Geant4) are followed further.
+    expect("late rho", {{0., {{heavy, 20000.}}}, {1800., {{113, 19000.}}}, {1800., {{211, 9000.}, {-211, 9000.}}}},
+           {{-211, 1800.}, {211, 1800.}});
+    expect("late B0", {{0., {{heavy, 20000.}}}, {1800., {{511, 19000.}}}, {1801., {{211, 9000.}, {-211, 9000.}}}},
+           {{-211, 1801.}, {211, 1801.}});
+    expect("two unknown", {{0., {{heavy, 20000.}}}, {1700., {{chi, 19000.}}}, {1800., {{22, 9000.}}}}, {{22, 1800.}});
+    expect("known before unknown", {{0., {{130, 20000.}}}, {1700., {{chi, 19000.}}}, {1800., {{22, 9000.}}}}, {{130, 0.}});
+    expect("unknown final state of a known ancestor", {{0., {{130, 20000.}}}, {1700., {{chi, 19000.}}}}, {{130, 0.}});
+    // A neutrino is known and never started.
+    expect("late neutrino", {{0., {{heavy, 20000.}}}, {1700., {{14, 9000.}, {22, 9000.}}}}, {{22, 1700.}});
+    // Nothing to start: before, the particle was missing without a message.
+    for (const std::vector<Decay>& chain : std::vector<std::vector<Decay>>{
+             {{0., {{heavy, 5000.}}}}, {{0., {{22, 5000.}, {heavy, 5000.}}}}, {{0., {{-heavy, 5000.}}}},
+             {{0., {{chi, 9000.}}}, {2000., {{heavy, 5000.}}}}, {{0., {{1, 5000.}}}}})
+        expect_error([&] { convert(chain); }, "HepMC event 17: final-state particle");
+    expect_error([&] { convert({{0., {{-heavy, 5000.}}}}); }, "cannot transport its species (PDG ID -9900015)");
+    expect("cut away", {{0., {{22, 5000.}, {heavy, 100.}}}}, {{22, 0.}});
+    // The replaced species are remembered (warning once per run).
+    require(graph.run_summary.replaced_species == std::set<int>{chi, heavy}, "replaced species");
+
+    // Late vertex of a known and an unknown particle, in both orders: the known
+    // one is started; starting the products too would simulate them twice.
+    for (const bool swap : {false, true}) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        auto* known = particle(130, 2, 9000.);
+        auto* unknown = particle(chi, 2, 9000.);
+        vertex(input, 0.)->add_particle_out(known);
+        vertex(input, 10.)->add_particle_out(unknown);
+        auto* late = vertex(input, 1800.);
+        late->add_particle_in(swap ? unknown : known);
+        late->add_particle_in(swap ? known : unknown);
+        late->add_particle_out(particle(22, 1, 8000.));
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(primaries(output) == Primaries{{130, 0.}}, "known and unknown parents");
+    }
+    // Two products that rejoin: the second path uses the result of the first.
+    graph.clear();
+    HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+    auto* source = particle(chi, 2, 20000.);
+    vertex(input, 0.)->add_particle_out(source);
+    auto* shared = particle(heavy, 2, 20000.);
+    auto* first = vertex(input, 1600.);
+    first->add_particle_in(source);
+    first->add_particle_out(shared);
+    auto* split = vertex(input, 1700.);
+    split->add_particle_in(shared);
+    auto* joined = vertex(input, 1800.);
+    for (int i = 0; i < 2; ++i) {
+        auto* branch = particle(heavy, 2, 9000.);
+        split->add_particle_out(branch);
+        joined->add_particle_in(branch);
+    }
+    joined->add_particle_out(particle(22, 1, 9000.));
+    joined->add_particle_out(particle(22, 1, 8000.));
+    G4Event output;
+    converter.HepMC2G4(&input, &output);
+    require(primaries(output) == Primaries{{22, 1800.}, {22, 1800.}}, "products after a rejoined chain");
+}
+
+struct Counters { int n_final, n_dropped, n_lost, event_number; float e_final, e_dropped, e_lost;
+                  std::vector<double> weights; double cross_section, error; };
+Counters counters(TruthRecordGraph& graph)
+{
+    TTree tree("counters", "counters");
+    tree.SetDirectory(nullptr);
+    graph.set_tree_branches(&tree);
+    graph.set_generator_branches(&tree);
+    tree.Fill();
+    Counters c{};
+    std::vector<double>* weights = nullptr;
+    tree.SetBranchAddress("gen_n_final", &c.n_final);
+    tree.SetBranchAddress("gen_n_dropped", &c.n_dropped);
+    tree.SetBranchAddress("gen_n_lost", &c.n_lost);
+    tree.SetBranchAddress("gen_e_final", &c.e_final);
+    tree.SetBranchAddress("gen_e_dropped", &c.e_dropped);
+    tree.SetBranchAddress("gen_e_lost", &c.e_lost);
+    tree.SetBranchAddress("gen_event_number", &c.event_number);
+    tree.SetBranchAddress("gen_weights", &weights);
+    tree.SetBranchAddress("gen_cross_section_pb", &c.cross_section);
+    tree.SetBranchAddress("gen_cross_section_error_pb", &c.error);
+    tree.GetEntry(0);
+    c.weights = *weights;
+    tree.ResetBranchAddresses();
+    return c;
+}
+
+// Issue #61: a particle without a start is skipped and counted. Before, it
+// stopped the run, or was missing without a count outside the world.
+void lost_particles(Converter& converter, TruthRecordGraph& graph)
+{
+    graph.run_summary = {};
+    const auto convert = [&](const std::string& what, const std::vector<std::vector<Decay>>& chains, int n_final,
+                             int n_dropped, int n_lost, double e_lost, const Primaries& expected) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        for (const auto& chain : chains) build(input, chain);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        const Counters c = counters(graph);
+        require(primaries(output) == expected, what + ": primaries");
+        require(c.n_final == n_final && c.n_dropped == n_dropped && c.n_lost == n_lost,
+                what + ": counts " + std::to_string(c.n_final) + " " + std::to_string(c.n_dropped) + " " + std::to_string(c.n_lost));
+        close(c.e_lost, e_lost, what + ": lost energy");
+    };
+    const std::vector<Decay> good = {{0., {{22, 5000.}}}};
+    const Primaries photon = {{22, 0.}};
+    convert("nothing lost", {good}, 1, 0, 0, 0., photon);
+    // The orphan Z of the issue, and an orphan final-state photon.
+    convert("orphan Z", {{{1600., {{23, 9000.}}}, {1600., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    convert("orphan photon", {good, {{1600., {{22, 7000.}}}}}, 2, 0, 1, 7000., photon);
+    convert("two orphans", {{{1600., {{22, 7000.}, {22, 3000.}, {22, 100.}}}}}, 3, 1, 2, 10000., {});
+    convert("orphan neutrino", {{{1600., {{14, 7000.}}}}, good}, 1, 0, 0, 0., photon);
+    // An unknown orphan is lost, not an error: its species does not matter.
+    convert("unknown orphan", {{{1600., {{9900015, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    // Only a neutrino could be started: a muon from a neutrino interaction.
+    convert("muon of a neutrino", {{{0., {{14, 9000.}}}, {1600., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    // Decay products of an unknown particle outside the world (5000 mm).
+    convert("decay outside the world", {{{0., {{1000022, 9000.}}}, {6000., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    require(graph.run_summary.n_lost == 7, "run total: " + std::to_string(graph.run_summary.n_lost));
+    close(graph.run_summary.e_lost, 45000., "run energy total");
+    // Outside the world, started directly.
+    const float radius = graph.m_max_radius;
+    graph.m_max_radius = 10000.;
+    convert("outside the world", {{{6000., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    graph.m_max_radius = radius;
+}
+
+// K+ -> mu+ nu beyond the calorimeter radius (comment in #47): only the neutrino
+// passes the pT cut. The K+ crossed the detector, so it is started; the counters
+// describe visible final-state particles only.
+void neutrino_ancestor(Converter& converter, TruthRecordGraph& graph)
+{
+    const auto convert = [&](double pt_min) {
+        graph.clear();
+        Config_reader_var::GetInstance().fiducial_cuts.pt_min = pt_min;
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        build(input, {{0., {{321, 2000.}}}, {1700., {{-13, 63.}, {14, 1937.}}}});
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        const Counters c = counters(graph);
+        require(c.n_final == 1 && c.n_dropped == 1 && c.n_lost == 0, "counters ignore the neutrino");
+        return primaries(output);
+    };
+    require(convert(1.) == Primaries{{321, 0.}}, "K+ started for its neutrino");
+    require(convert(2.).empty(), "no K+ if the neutrino fails the cut");
+}
+
+// Issue #112: weights, event number and cross section of the generator event.
+void generator_weights(Converter& converter, TruthRecordGraph& graph)
+{
+    using Weights = std::vector<std::pair<std::string, double>>;
+    const auto convert = [&](int number, const Weights& weights, bool cross_section = false) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::GEV, HepMC::Units::MM);
+        input.set_event_number(number);
+        for (const auto& w : weights) {
+            if (w.first.empty()) input.weights().push_back(w.second);
+            else input.weights()[w.first] = w.second;
+        }
+        if (cross_section) {
+            HepMC::GenCrossSection value;
+            value.set_cross_section(100., 2.);
+            input.set_cross_section(value);
+        }
+        build(input, {{0., {{22, 50.}}}});
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        return counters(graph);
+    };
+    const auto names = [&] { return graph.run_summary.weight_names; };
+    graph.run_summary = {};
+    Counters c = convert(701, {{"nominal", 1.}, {"scale_up", 2.}}, true);
+    require(c.event_number == 701 && c.weights == std::vector<double>{1., 2.} && c.cross_section == 100. && c.error == 2.,
+            "first weighted event");
+    c = convert(1703, {{"nominal", -0.5}, {"scale_up", 1.e-300}});
+    require(c.event_number == 1703 && c.weights == std::vector<double>{-0.5, 1.e-300}, "signed weight in double precision");
+    require(std::isnan(c.cross_section) && std::isnan(c.error), "no cross section left from the event before");
+    require(names() == std::vector<std::string>{"nominal", "scale_up"}, "weight names");
+    // Other names, order or number of weights: the values could not be assigned.
+    for (const Weights& other : std::vector<Weights>{{{"scale_up", 2.}, {"nominal", 1.}}, {{"nominal", 1.}}, {},
+                                                     {{"nominal", 1.}, {"scale_down", 2.}}, {{"", 1.}, {"", 2.}},
+                                                     {{"nominal", 1.}, {"scale_up", 2.}, {"x", 3.}}})
+        expect_error([&] { convert(5, other); }, "HepMC event 5 has " + std::to_string(other.size()) + " weights");
+    // Without names HepMC numbers the weights; without weights there are none.
+    graph.run_summary = {};
+    require(convert(0, {{"", 0.25}, {"", 4.}}).weights == std::vector<double>{0.25, 4.} &&
+            names() == std::vector<std::string>{"0", "1"}, "weights without names");
+    graph.run_summary = {};
+    require(convert(0, {}).weights.empty() && names().empty(), "no weights");
+    expect_error([&] { convert(1, {{"nominal", 1.}}); }, "but the first event of the run has 0 weights");
+    graph.clear();
+    c = counters(graph);
+    require(c.event_number == -1 && c.weights.empty() && std::isnan(c.cross_section), "values without a generator event");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -1152,6 +1423,9 @@ int main(int argc, char** argv)
         config.Save_truth_particle_graph = true;
         G4Gamma::Definition();
         G4MesonConstructor().ConstructParticle();
+        G4LeptonConstructor().ConstructParticle();
+        G4BaryonConstructor().ConstructParticle();
+        G4ShortLivedConstructor().ConstructParticle();
         G4ParticleTable::GetParticleTable()->SetReadiness(true);
         auto* material = G4NistManager::Instance()->FindOrBuildMaterial("G4_Galactic");
         auto* logical = new G4LogicalVolume(new G4Box("world", 5000., 5000., 5000.),
@@ -1181,6 +1455,10 @@ int main(int argc, char** argv)
         else if (name == "endcap_boundary") endcap_boundary(converter, graph);
         else if (name == "late_multi_parent") late_multi_parent(converter, graph);
         else if (name == "shared_ancestry") shared_ancestry(converter, graph);
+        else if (name == "unknown_species") unknown_species(converter, graph);
+        else if (name == "lost_particles") lost_particles(converter, graph);
+        else if (name == "neutrino_ancestor") neutrino_ancestor(converter, graph);
+        else if (name == "generator_weights") generator_weights(converter, graph);
         else throw std::runtime_error("unknown test case: " + name);
         graph.clear();
         std::cout << "PASS " << name << '\n';

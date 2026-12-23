@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 class Generator : public HepMCG4Pythia8Interface {
@@ -33,6 +34,30 @@ void command(const std::string& text)
 {
     if (G4UImanager::GetUIpointer()->ApplyCommand(text) != 0)
         throw std::runtime_error("test setup command failed: " + text);
+}
+
+// 20 GeV single particles; unstable ones are kept, to see what was requested.
+void configure(Generator& generator, int pdg, double min_eta, double max_eta)
+{
+    generator.CallPythiaReadString("Print:quiet = on");
+    generator.CallPythiaReadString("111:mayDecay = off");
+    command("/generator/pythia8/QuarkGluon " + std::to_string(pdg));
+    command("/generator/pythia8/minEnergy 20");
+    command("/generator/pythia8/maxEnergy 20");
+    command("/generator/pythia8/minEta " + std::to_string(min_eta));
+    command("/generator/pythia8/maxEta " + std::to_string(max_eta));
+}
+
+struct Particle { int pdg; double energy, eta, phi; };
+
+std::vector<Particle> final_particles(Generator& generator)
+{
+    std::unique_ptr<HepMC::GenEvent> event(generator.GenerateHepMCEvent());
+    std::vector<Particle> found;
+    for (auto it = event->particles_begin(); it != event->particles_end(); ++it)
+        if ((*it)->status() == 1)
+            found.push_back({(*it)->pdg_id(), (*it)->momentum().e(), (*it)->momentum().eta(), (*it)->momentum().phi()});
+    return found;
 }
 }
 
@@ -114,6 +139,43 @@ int main(int argc, char** argv)
             std::unique_ptr<HepMC::GenEvent> event(generator.GenerateHepMCEvent());
             if (!event || event->particles_size() == 0)
                 throw std::runtime_error("valid single-particle configuration must generate an event");
+        } else if (name == "eta_range") {
+            // Issue #113: species outside a short list, e.g. every antiparticle,
+            // were generated at -eta half of the time.
+            for (const int pdg : {11, -11, -13, 211, -211, 22, 2212, 321, 111})
+                for (const auto& range : {std::pair<double, double>{0.5, 0.8}, {-2., -1.5}}) {
+                    configure(generator, pdg, range.first, range.second);
+                    for (int i = 0; i < 5; ++i) {
+                        const auto particles = final_particles(generator);
+                        if (particles.size() != 1 || particles[0].pdg != pdg)
+                            throw std::runtime_error("not one particle of PDG code " + std::to_string(pdg));
+                        if (particles[0].eta < range.first - 1.e-9 || particles[0].eta > range.second + 1.e-9)
+                            throw std::runtime_error("PDG code " + std::to_string(pdg) + " at eta " + std::to_string(particles[0].eta));
+                        if (std::abs(particles[0].energy - 20000.) > 1.e-3)
+                            throw std::runtime_error("PDG code " + std::to_string(pdg) + ": wrong energy");
+                    }
+                }
+        } else if (name == "species_modes") {
+            // Issue #113 (#115): two running modes replaced other species by a
+            // pi+ pi0 pair. The pair is now a mode of its own, in every running mode.
+            for (const char* mode : {"Standard", "Detector_Response", "TopoClustering_debug"}) {
+                Config_reader_var::GetInstance().Type_of_running = mode;
+                for (const int pdg : {2212, 111, -11, 22}) {
+                    configure(generator, pdg, 0.3, 0.3);
+                    const auto particles = final_particles(generator);
+                    if (particles.size() != 1 || particles[0].pdg != pdg)
+                        throw std::runtime_error(std::string(mode) + " replaced PDG code " + std::to_string(pdg));
+                }
+                configure(generator, 211111, 0.3, 0.3);
+                const auto pair = final_particles(generator);
+                if (pair.size() != 2 || pair[0].pdg != 211 || pair[1].pdg != 111)
+                    throw std::runtime_error(std::string(mode) + ": 211111 is not a pi+ pi0 pair");
+                if (std::abs(std::cos(pair[0].phi - pair[1].phi) + 1.) > 1.e-9)
+                    throw std::runtime_error("pion pair not back to back in phi");
+                for (const auto& pion : pair)
+                    if (std::abs(pion.eta - 0.3) > 1.e-9 || std::abs(pion.energy - 20000.) > 1.e-3)
+                        throw std::runtime_error("pion pair: wrong eta or energy");
+            }
         } else throw std::runtime_error("unknown test case: " + name);
         std::cout << "PASS " << name << '\n';
     } catch (const std::exception& error) {

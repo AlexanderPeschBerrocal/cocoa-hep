@@ -200,8 +200,8 @@ def check_columns(validate, data, new_failures):
     failures = new_failures(a[[k for k in a.fields if k not in layers]])
     assert any(all(k in f for k in layers) for f in failures), failures
     assert "track_{x,y,z}_layer_* have one row per track" in new_failures(ak.with_field(a, a["track_x_layer_0"][:, :0], "track_x_layer_0"))
-    # Files from before #118 and #47 have none of these columns.
-    for prefix in ("particle_calo_", "gen_"):
+    # Files from before #345, #118 and #47 have none of these columns.
+    for prefix in ("particle_calo_p", "particle_calo_", "gen_"):
         assert not new_failures(a[[k for k in a.fields if not k.startswith(prefix)]]), prefix
     # COCOA's default mode is Standard: the same tables are required without the key.
     config = validate.run_configuration(data.run_info)
@@ -844,6 +844,10 @@ def main():
         d = set_value(d, "particle_end_process_type", 2, pe, pi)       # electromagnetic,
         d = set_value(d, "particle_end_process_subtype", 12, pe, pi)   # photoelectric absorption
         return set_value(d, "particle_end_e", 0.3 * e_photon, pe, pi)
+    def inwards(d):
+        for axis in "xyz":
+            d = ak.with_field(d, -d[f"particle_calo_p{axis}"], f"particle_calo_p{axis}")
+        return d
     node_event = first("node_idx")
     def nodes_reordered(d):
         values = ak.to_list(d["node_idx"])
@@ -899,7 +903,18 @@ def main():
         "calorimeter entry on the barrel beyond z_max (#177)": legs_at(r_max, z_max + 100.0),
         "unscattered photon loses energy before the calorimeter (#176)": lambda d: set_value(d, "particle_calo_e", 0.5 * e_photon, pe, pi),
         "truth graph of one event lost (#196)": graph_lost,
+        "momentum at the calorimeter of another energy (#345)": lambda d: ak.with_field(d, 0.5 * d["particle_calo_pz"], "particle_calo_pz"),
+        "momentum at the calorimeter pointing inwards (#345)": lambda d: inwards(d),
+        "momentum at the calorimeter NaN although reached (#345)": lambda d: set_value(d, "particle_calo_px", float("nan"), pe, pi),
+        "momentum at the calorimeter although not reached (#345)": lambda d: set_value(d, "particle_calo_reached", 0, pe, pi),
     })
+    # Energy at the calorimeter face of every table (#215, #345).
+    for table in ("particle", "conv_el", "nucl_dau"):
+        rows = [(e, i) for e, row in enumerate(ak.to_list(a[f"{table}_calo_reached"])) for i, v in enumerate(row) if v == 1]
+        assert rows, f"sample has no {table} row that reached the calorimeter"
+        for value in (-1.0, 0.0, -np.inf, np.inf, np.nan):
+            corruptions[f"{table}_calo_e = {value} although reached (#215)"] = (
+                lambda d, table=table, value=value, row=rows[0]: set_value(d, f"{table}_calo_e", value, *row))
     # Valid variations the validator must accept.
     controls = {
         "triplet e+ e- e- (#178)": leg_appended(-1),

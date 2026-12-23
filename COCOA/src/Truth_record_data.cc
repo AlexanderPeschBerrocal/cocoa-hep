@@ -434,6 +434,7 @@ void Truth_record_data::Step(const G4Step *step)
             m_calo_reached = 1;
             m_calo_e = post->GetTotalEnergy();
             m_calo_position = post->GetPosition();
+            m_calo_momentum = post->GetMomentum();
         }
         m_left_tracker = true;
     }
@@ -517,6 +518,7 @@ void Truth_record_data::EndPrimaryTrack(const G4Track *track, FullTrajectoryInfo
         {
             primary.fCaloEnergy = m_calo_e;
             primary.fCaloPosition = m_calo_position;
+            primary.fCaloMomentum = m_calo_momentum;
         }
     }
 }

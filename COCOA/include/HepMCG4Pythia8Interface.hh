@@ -44,7 +44,6 @@ class HepMCG4Pythia8Messenger;
 class HepMCG4Pythia8Interface : public HepMCG4Interface
 {
 protected:
-	Config_reader_var &config_var = Config_reader_var::GetInstance(); 
 	G4int verbose;
 	HepMC::Pythia8ToHepMC ToHepMC;
 	Pythia8::Pythia pythia;

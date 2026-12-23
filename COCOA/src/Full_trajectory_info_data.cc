@@ -117,6 +117,9 @@ void Full_trajectory_info_data::fill_var(){
         particle_calo_x.push_back(trajectory.fCaloPosition.x());
         particle_calo_y.push_back(trajectory.fCaloPosition.y());
         particle_calo_z.push_back(trajectory.fCaloPosition.z());
+        particle_calo_px.push_back(trajectory.fCaloMomentum.x());
+        particle_calo_py.push_back(trajectory.fCaloMomentum.y());
+        particle_calo_pz.push_back(trajectory.fCaloMomentum.z());
 
         caloExtrapolEta.push_back(trajectory.caloExtrapolEta);
         caloExtrapolPhi.push_back(trajectory.caloExtrapolPhi);
@@ -157,6 +160,7 @@ void Full_trajectory_info_data::clear()
                     &particle_end_px, &particle_end_py, &particle_end_pz,
                     &particle_track_length, &particle_x0_tracker, &particle_lambda_tracker,
                     &particle_calo_e, &particle_calo_x, &particle_calo_y, &particle_calo_z,
+                    &particle_calo_px, &particle_calo_py, &particle_calo_pz,
                     &caloExtrapolEta, &caloExtrapolPhi, &idExtrapolEta, &idExtrapolPhi,
                     &particle_dep_energy})
         v->clear();
@@ -205,6 +209,9 @@ void Full_trajectory_info_data::set_tree_branches(TTree *outTree)
     outTree->Branch("particle_calo_x",              "vector<float>", &particle_calo_x);
     outTree->Branch("particle_calo_y",              "vector<float>", &particle_calo_y);
     outTree->Branch("particle_calo_z",              "vector<float>", &particle_calo_z);
+    outTree->Branch("particle_calo_px",             "vector<float>", &particle_calo_px);
+    outTree->Branch("particle_calo_py",             "vector<float>", &particle_calo_py);
+    outTree->Branch("particle_calo_pz",             "vector<float>", &particle_calo_pz);
 }
 
 void Full_trajectory_info_data::SetParticleDepEnergy( const std::vector<float> &_particle_dep_energies) {

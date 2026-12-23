@@ -88,6 +88,7 @@ has pT > 1 GeV. Neutrinos are never passed to Geant4. `gen_n_dropped` and
 | `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its first exit from the region. A track that re-enters the region adds nothing. |
 | `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region, up to the first exit from the region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
 | `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region or leave through the \|η\| > `calorimeter_max_abs_eta` opening have 0. The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
+| `particle_calo_px`, `_py`, `_pz` | float | Momentum at the same point, i.e. the direction in which the primary enters the calorimeter; NaN if `particle_calo_reached` is 0. The magnetic field ends at r ≈ 1167 mm (standard tracker), inside the calorimeter radius. Missing in files made before issue #345. |
 
 ## `conv_vtx_*`: photon conversions
 
@@ -251,6 +252,28 @@ upward noise fluctuations were clustered, about +0.4σ per clustered cell, or
 With `Do_superclustering` enabled, conversion legs are also passed to the track
 emulation. Their tracks have `track_parent_idx ≥ len(particle_*)`; the leg's row
 in `conv_el_*` is `track_parent_idx - len(particle_*)`.
+
+## Single-particle gun (`/generator/pythia8/QuarkGluon`)
+
+`/generator/select pythia8` with a PDG code in `/generator/pythia8/QuarkGluon`
+generates one particle per event from the origin, with φ uniform in 2π, the
+total energy (GeV) uniform in [`minEnergy`, `maxEnergy`] and η uniform in
+[`minEta`, `maxEta`]. The η range is used with its sign; before issue #113
+every species other than 11, 13, 22, 130 and 211 (e.g. all antiparticles and
+the π⁰) was generated at −η half of the time. Special codes are
+`22122212` for pp collisions, `2` and `21` for a uū or gluon pair, and
+`211111` for a π⁺ and a π⁰ back to back in φ, each with the drawn energy and η.
+The running modes `Detector_Response` and `TopoClustering_debug` used to
+generate that pair instead of any species that is not in the list above; now
+every mode generates the requested particle.
+
+`macro/Pythia8/Electron_isotropic.in` shoots electrons (50 GeV, |η| < 2.5;
+example values). Their relative energy at the calorimeter face,
+`particle_calo_e / particle_e` for `particle_calo_reached` = 1, follows
+exp(−X/X₀) of the material in front to leading order (`index 0` of a
+[geantino scan](#geantino-material-scan-type_of_running-detector_geantino)).
+With `Kill_particles_entering_calorimeter: true` the showers are not simulated,
+which does not change these columns. The `Fiducial_cuts` also apply to the gun.
 
 ## Geantino material scan (`Type_of_running: Detector_Geantino`)
 

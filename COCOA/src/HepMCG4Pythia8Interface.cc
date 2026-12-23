@@ -283,21 +283,19 @@ HepMC::GenEvent *HepMCG4Pythia8Interface::GenerateHepMCEvent()
 			{
 				fillParticle(id, ee, eta, phi, 23, event, pdt, false);
 			}
-			else //* Any particle with colour singlet
+			else //* Any other colour singlet (also antiparticles), or the pion pair
 			{
-				int sign = 0;
-				if (CLHEP::RandFlat::shoot(0.0, 1.0) > 0.5) sign = 1;
-				else sign = -1;
-				eta = sign * eta;
-				if (config_var.Type_of_running == "TopoClustering_debug" || config_var.Type_of_running == "Detector_Response")
+				if (id == 211111)
 				{
+					// pi+ and pi0, back to back in phi, each with the drawn
+					// energy and eta. Only on request: two running modes used
+					// to replace every other species by it (issue #113).
 					fillParticle(211, ee, eta, phi, 24, event, pdt, false);
 					fillParticle(111, ee, eta, phi + M_PI, 23, event, pdt, false);
 				}
 				else
 				{
 					fillParticle(id, ee, eta, phi, 2, event, pdt, false);
-					// fillParticle(-id, ee, -eta, phi, 2, event, pdt, false);
 				}
 			}
 			count += 1;

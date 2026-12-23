@@ -184,6 +184,9 @@ with `config_minbias.json` a large fraction of the generator particles must be
 counted as dropped, with all cuts opened none. The energy sums must not depend
 on the order of the particles, and a particle with inconsistent energy,
 momentum and mass must stop the run also if a cut would drop it (issue #218).
+With `dR_cut` set, photons just inside and exactly on the cut must be kept and
+photons just outside dropped, in φ, η and across φ = π, also for a cut of 1e-10
+(issue #223).
 
 The tracker-backing suite (about 2 minutes) checks the paper-1 geometry of
 `config_minbias.json`: no ID-support iron, and 39 backing volumes (9 barrel

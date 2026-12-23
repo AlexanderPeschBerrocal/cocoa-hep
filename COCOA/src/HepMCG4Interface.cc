@@ -45,7 +45,6 @@
 #include <map>
 #include <memory>
 #include <algorithm>
-#include <limits>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -216,9 +215,6 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 				// Also particles that the cuts remove enter the sums (issue #218).
 				CheckFourMomentum(**vpitr);
 				m_truthrecordgraph.CountGenerated(energy);
-				if (m_truthrecordgraph.GeneratedEnergy() > std::numeric_limits<float>::max())
-					throw std::runtime_error("HepMC energy sum (gen_e_final) out of range at particle " +
-					                         std::to_string((*vpitr)->barcode()));
 			}
 			if ((*vpitr)->momentum().perp() < 1000.*config_json_var.fiducial_cuts.pt_min)
 			{
@@ -234,12 +230,11 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			// Cut away everything separated from the primary eta,phi by more than dR (used for single-jet data)
 			if(config_json_var.fiducial_cuts.dR_cut > 0)
 			{
-				float eta_cut = (*vpitr)->momentum().eta();
-				float phi_cut = (*vpitr)->momentum().phi();
-				float dphi = acos(cos(phi_cut-phi_primary));
-				float deta = eta_cut-eta_primary;
-				float dR = sqrt(dphi*dphi+deta*deta);
-				if(dR > config_json_var.fiducial_cuts.dR_cut)
+				// Double precision, like dR_cut: a float dR just below or at the cut
+				// can round to above it (issue #223). acos(cos(dphi)) is 0 below ~1e-8.
+				const double deta = (*vpitr)->momentum().eta() - eta_primary;
+				const double dphi = std::remainder((*vpitr)->momentum().phi() - phi_primary, twopi);
+				if(std::hypot(deta, dphi) > config_json_var.fiducial_cuts.dR_cut)
 				{
 					if (counted) m_truthrecordgraph.CountDropped(energy);
 					continue;
@@ -289,6 +284,8 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			}
 		}
 	}
+
+	m_truthrecordgraph.SumGeneratedEnergies();
 
 	for (const auto& selection : selected_vertices)
 	{

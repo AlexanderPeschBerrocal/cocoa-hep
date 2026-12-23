@@ -215,6 +215,20 @@ def main():
         assert last.particle_track_length[0] > length, last.tolist()
     print("PASS starts_in_calorimeter: 11 tracks stopped where they start, 2 muons killed on entry, no deposits", flush=True)
 
+    # The summed energy of the run does not overflow (a float holds 3.4e38).
+    huge = output / "huge.hmc"
+    write_particles(huge, [(22, (2e38, 0, 0), 0.0, (1500, 0, 100))] * 2)
+    path = run("starts_in_calorimeter_huge", "config_minbias.json",
+               {**small, "Kill_particles_entering_calorimeter": True},
+               f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {huge}\n/run/beamOn 2\n")
+    with uproot.open(path, handler=LOCAL) as f:
+        info = {key: value[0] for key, value in f["RunInfo"].arrays(library="np").items()}
+    assert info["n_tracks_killed_calorimeter_start"] == 2, info
+    assert abs(info["killed_calorimeter_start_ekin_mev"] / 4e38 - 1) < 1e-9, info
+    for field in ("field_length", "step_limit", "neutron_ekin", "time", "calorimeter_entry", "calorimeter_start"):
+        assert info[f"killed_{field}_ekin_mev"].dtype == np.float64, field
+    print("PASS starts_in_calorimeter_huge: 4e38 MeV summed in double precision", flush=True)
+
     # --- Thresholds are recorded as applied (issue #223).
     muons = output / "muons.hmc"
     write_particles(muons, [muon(4000, 0, 0)])

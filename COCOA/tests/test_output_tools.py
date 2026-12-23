@@ -42,6 +42,9 @@ Then:
 - against a synthetic schema-1 reference, the comparator reports a named
   failure, without raising, for each out-of-range or negative link of the
   schema-1 mapping, and accepts a valid secondary-photon leg (#184);
+- transport limits that are negative, not finite, off although they killed
+  tracks, or different from the configured value or the default are failures;
+  limits stored as float are compared in float precision (#289);
 - every column with too few or too many rows, and every link stored as floats,
   is a named failure of the validator, and unrelated checks go on (#275);
 - the comparator does the same for edge attributes and the columns of the
@@ -211,6 +214,78 @@ def check_columns(validate, data, new_failures):
         for table in ("cell", "track", "topo"):
             assert f"table {table}_* present" in new_failures(a[[k for k in a.fields if not k.startswith(table + "_")]], **change), (table, change)
     print("PASS validator reports missing track coordinates and tables, and accepts files from before #118 and #47 (#296)", flush=True)
+
+
+def check_limits(validate, data, new_failures):
+    """Transport limits in RunInfo (#289): values, kill counts and the configuration."""
+    def failures(field, value, killed=None, configured=..., dtype=np.float64, count=None, config_text=None):
+        """New failures with RunInfo.field = value and `killed` tracks; configured: the value in config_json
+        (... = as in the sample, None = key omitted)."""
+        key, count = next((limit[1], count or limit[3][0]) for limit in validate.TRANSPORT_LIMITS if limit[0] == field)
+        with np.errstate(over="ignore", under="ignore"):
+            changed = {field: np.array([value]).astype(dtype)}
+        if killed is not None:
+            changed[count] = np.array([killed])
+        if configured is not ...:
+            config = validate.run_configuration(data.run_info)
+            config["Geometry_definition"].pop(key, None)
+            if configured is not None:
+                config["Geometry_definition"][key] = configured
+            changed["config_json"] = np.array([json.dumps(config)], dtype=object)
+        if config_text is not None:
+            changed["config_json"] = np.array([config_text], dtype=object)
+        return {f for f in new_failures(data.a, **changed) if f"RunInfo.{field} valid" in f}
+
+    f32 = np.float32
+    for field, key, default, counts in validate.TRANSPORT_LIMITS[:3]:
+        bad = {
+            "negative": dict(value=-1.0, configured=-1.0), "NaN": dict(value=np.nan, configured=None),
+            "inf": dict(value=np.inf, configured=1e6), "-inf": dict(value=-np.inf, configured=1e6),
+            "off with kills": dict(value=0.0, killed=3, configured=0),
+            "off with kills, configured tiny": dict(value=0.0, killed=3, configured=1e-50),
+            "off, configured tiny": dict(value=0.0, killed=0, configured=1e-50),
+            "not the configured value": dict(value=1000.0, killed=0, configured=1000.0000001),
+            "not the default": dict(value=default + 1, killed=0, configured=None),
+            "negative count": dict(value=1000.0, killed=-1, configured=1000),
+            "fractional count": dict(value=1000.0, killed=1.5, configured=1000),
+            "off with kills, no configuration": dict(value=0.0, killed=1, config_text="{"),
+            "float: negative": dict(value=-1.0, configured=-1.0, dtype=f32), "float: NaN": dict(value=np.nan, configured=None, dtype=f32),
+            "float: inf": dict(value=np.inf, configured=1e6, dtype=f32),
+            "float: off with kills, configured off": dict(value=0.0, killed=3, configured=0, dtype=f32),
+            "float: not the configured value": dict(value=1000.0, killed=0, configured=1001, dtype=f32),
+        }
+        good = {
+            "off without kills": dict(value=0.0, killed=0, configured=0), "-0.0": dict(value=-0.0, killed=0, configured=0),
+            "tiny with kills": dict(value=1e-50, killed=3, configured=1e-50),
+            "smallest double": dict(value=5e-324, killed=3, configured=5e-324),
+            "default": dict(value=default, killed=0, configured=None),
+            "no configuration": dict(value=7.0, killed=3, config_text="{"),
+            "float: tiny with kills": dict(value=1e-50, killed=3, configured=1e-50, dtype=f32),
+            "float: huge": dict(value=1e300, killed=0, configured=1e300, dtype=f32),
+            "float: rounded": dict(value=1000.0000001, killed=3, configured=1000.0000001, dtype=f32),
+            "float: off with kills, no configuration": dict(value=0.0, killed=3, config_text="{", dtype=f32),
+        }
+        for name, case in bad.items():
+            assert failures(field, **case), f"validator accepts {field}: {name}"
+        for name, case in good.items():
+            found = failures(field, **case)
+            assert not found, f"validator rejects a valid {field} ({name}): {found}"
+    field, _, _, counts = validate.TRANSPORT_LIMITS[3]
+    for value, killed, configured, valid in ((0, 0, None, True), (0, 0, False, True), (1, 3, True, True), (1, 0, True, True),
+                                             (0, 3, False, False), (1, 0, False, False), (0, 0, True, False), (1, 0, None, False)):
+        for count in counts:
+            found = failures(field, value, killed, configured, np.int32, count)
+            assert bool(found) != valid, (field, value, killed, configured, count, found)
+    # Old files have neither the limits nor the counts; one without the other is a failure.
+    names = [(limit[0], limit[3]) for limit in validate.TRANSPORT_LIMITS]
+    def without(*dropped):
+        old = dataclasses.replace(data, run_info={k: v for k, v in data.run_info.items() if k not in dropped})
+        with contextlib.redirect_stdout(io.StringIO()):
+            return [f for f in validate.run_checks(old).failures if any(f"RunInfo.{name} valid" in f for name, _ in names)]
+    assert not without(*(field for name, counts in names for field in (name, *counts))), "validator rejects a file without limits"
+    for name, _ in names:
+        assert len(without(name)) == 1, f"validator misses the missing {name}"
+    print("PASS validator: transport limits checked against kill counts and configuration, in double and float (#289)", flush=True)
 
 
 def check_graph(validate, data, new_failures):
@@ -991,6 +1066,7 @@ def main():
             return set(validate.run_checks(changed).failures) - set(baseline.failures)
     check_json(validate)
     check_columns(validate, data, new_failures)
+    check_limits(validate, data, new_failures)
     check_graph(validate, data, new_failures)
     check_tracks(validate, data, new_failures)
     check_rows(validate, data, new_failures)

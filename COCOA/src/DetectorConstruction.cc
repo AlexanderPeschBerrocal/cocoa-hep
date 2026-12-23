@@ -59,7 +59,9 @@
 #include "G4GDMLParser.hh"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
 // G4ThreadLocal
@@ -189,13 +191,28 @@ G4VPhysicalVolume *DetectorConstruction::Construct()
 			MakeGeometryOutputPath(config_json_var.Geometry_gdml_path, "gdml");
 		// G4GDMLParser refuses to overwrite an existing file (fatal exception).
 		// Replace it instead, as the ROOT output file is replaced as well.
-		if (std::ifstream(gdml_path).good())
+		if (std::filesystem::exists(gdml_path))
 		{
 			G4cout << "Replacing existing GDML file " << gdml_path << G4endl;
 			std::remove(gdml_path.c_str());
 		}
+		// The path was checked before the geometry was built (COCOAMain.cc). A
+		// failure during the export is an xercesc exception, which does not
+		// name the file and is no std::exception (issue #346).
+		// The parser must outlive the exception: its destructor ends xercesc.
 		G4GDMLParser parser;
-		parser.Write(gdml_path, expHall);
+		try
+		{
+			parser.Write(gdml_path, expHall);
+		}
+		catch (const std::exception &)
+		{
+			throw;
+		}
+		catch (...)
+		{
+			throw std::runtime_error("cannot write the geometry GDML output " + gdml_path);
+		}
 	}
 
 	return expHall;

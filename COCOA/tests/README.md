@@ -49,13 +49,22 @@ exit status 1 and a message naming the file and the key, that every shipped
 overrides while `macro_text` stays verbatim. A macro piped through
 `/dev/stdin` must appear in `macro_text` byte for byte, including comments,
 blank lines, a CRLF line and the lines after `/run/beamOn` (issue #180).
+Nonzero numbers that are too small for a double (`1e-400`, `-1e-400`, 400
+zeros before the first digit) must be rejected with their key and literal, also
+in lists, inline variations and variation files, after comments or a byte-order
+mark; zeros in any form and representable tiny values are read (issue #289: such
+a number became 0, which switches a limit off).
 
 The run-failure suite (about 15 seconds) checks that failed runs exit with
 status 1 and a `COCOA: fatal error` message: an output path in a missing or
 read-only or non-searchable directory, a directory as output path or a read-only output file
 (all detected before the geometry is built), missing `tracking_configuration`
 or `pflow_configuration` tables in the working directory, and a ROOT write
-failure during the run (a file-size limit standing in for a full disk). An
+failure during the run (a file-size limit standing in for a full disk). A
+geometry JSON or GDML file with such a path, or without any path, must be
+rejected with the path named, also when only the overlap check runs; a dangling
+link, found only by the writer, must give exit status 1 too, and existing files
+must be replaced (issue #346: the GDML export aborted without naming the file). An
 output name that ROOT reads as a URL (`out.root?reproducible`, `#anchor`,
 `file:` prefix) is rejected before anything is written, and a read-only file of
 that name keeps its content and mode (issue #181: ROOT replaced it, because
@@ -115,6 +124,9 @@ both directions, by the comparator; a file from before version 2 must still
 match (issue #295). An unknown version, a malformed digest, and a file that has a
 `run_key` but no version fields must fail in the comparison, also against a file
 from before version 2.
+The transport limits in `RunInfo` must be finite, not negative, equal to the
+configured value or its default, and on if they killed tracks; limits stored as
+float in older files are compared in float precision (issue #289).
 It requires `util/compare_outputs.py` to find the file identical to itself, to
 report a missing branch, changed `Volumes`/`RunInfo` content, a duplicated or
 invalid edge and a changed branch type, and to accept a new branch and a
@@ -142,7 +154,8 @@ counted separately. A negative or non-numeric limit, and an explicit `null`
 (issue #193: it silently selected the 1 km default), must stop the run with
 status 1 before any event. With track profiling on, the kill line and the
 track line of the killed looper must report the same path in the field volume,
-also with the limit disabled (issue #192). `RunInfo` must record two limits
+also with the limit disabled (issue #192). The literals `1e-400` and `-1e-400`
+must stop the run too (issue #289). `RunInfo` must record two limits
 that differ below float precision as distinct values and a limit of 1e-50 mm
 as positive (issue #194).
 
@@ -582,7 +595,11 @@ fields. Named and unnamed weights, a name with a space, a negative weight in
 scientific notation, random states and an empty `N 0` record are read with
 their values. All four MeV/GeV and
 mm/cm combinations give the same Geant4 primary, and a file from HepMC2's own
-writer with all optional records reads unchanged.
+writer with all optional records reads unchanged. An E record joined with the
+following U record (missing newline) is rejected; empty lines and lines of
+blanks or tabs are ignored before and inside an event; and only a version line
+as HepMC writes it (`HepMC::Version 2.06.11`) separates events, so that
+`HepMC::VersionBogus` is an unexpected line (issue #265).
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.
 Pythia-specific cases exercise invalid settings, failed initialization,
 failed pp generation and exhausted single-particle retries.

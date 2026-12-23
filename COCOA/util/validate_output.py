@@ -337,6 +337,63 @@ def overlap_problems(run_info: dict, configs: list[dict | None]) -> list[str]:
     return problems
 
 
+# Transport limits (0 = off): RunInfo field, key in Geometry_definition, value without the
+# key, and the RunInfo counts of the tracks killed by the limit.
+TRANSPORT_LIMITS = (
+    ("max_charged_track_length_in_field_mm", "Max_charged_track_length_in_field_mm", 1.0e6,
+     ("n_tracks_killed_field_length",)),
+    ("calorimeter_neutron_ekin_cut_mev", "Calorimeter_neutron_ekin_cut_mev", 0.0, ("n_tracks_killed_neutron_ekin",)),
+    ("calorimeter_time_cut_ns", "Calorimeter_time_cut_ns", 0.0, ("n_tracks_killed_time",)),
+    ("kill_particles_entering_calorimeter", "Kill_particles_entering_calorimeter", False,
+     ("n_tracks_killed_calorimeter_entry", "n_tracks_killed_calorimeter_start")),
+)
+
+
+def configured_limit(config: dict | None, key: str, default) -> float | None:
+    """The value of a transport limit in the configuration, its default without the key, None if unknown."""
+    geometry = config.get("Geometry_definition", {}) if config is not None else None
+    if not isinstance(geometry, dict):
+        return None
+    value = geometry.get(key)
+    if value is None:   # an explicit null was read as omitted before issue #193
+        value = default
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def limit_problems(run_info: dict, configs: list[dict | None], limit: tuple) -> list[str]:
+    """What is wrong with one of TRANSPORT_LIMITS in each complete RunInfo row (#289): it must be
+    finite and >= 0, equal the configured value, and be on (> 0) if it killed tracks. Limits
+    stored as float (before issues #194 and #223) are compared in float precision, in which a
+    tiny limit is 0 and a huge one infinite."""
+    name, key, default, counts = limit
+    if name not in run_info:
+        # Files from before the limit have neither the value nor the counts.
+        return [f"{name} missing"] if any(count in run_info for count in counts) else []
+    problems = [f"{field} is {run_info[field].dtype}, not {expected}"
+                for field, kinds, expected in ((name, "iuf", "a number"), *((c, "iu", "an integer") for c in counts))
+                if field in run_info and run_info[field].dtype.kind not in kinds]
+    if problems:
+        return problems
+    legacy = run_info[name].dtype == np.float32
+    for row, (value, config) in enumerate(zip(run_info[name], configs)):
+        expected = configured_limit(config, key, default)
+        with np.errstate(over="ignore", under="ignore"):
+            stored = float(np.float32(expected)) if legacy and expected is not None else expected
+        if not value >= 0 or (np.isinf(value) and not (legacy and stored == np.inf)):
+            problems.append(f"{value} in row {row} is not a finite number >= 0")
+            continue
+        if stored is not None and float(value) != stored:
+            problems.append(f"{value} in row {row}, but its configuration gives {expected}")
+        for count in (c for c in counts if c in run_info):
+            killed = run_info[count][row]
+            if killed < 0:
+                problems.append(f"{count} is {killed} in row {row}")
+            # A positive limit can be stored as 0 in float precision: off only if the configuration says so.
+            elif killed > 0 and value == 0 and not (legacy and expected != 0):
+                problems.append(f"{killed} tracks killed ({count}) in row {row}, but the limit is off")
+    return problems
+
+
 def missing_rows(run_info: dict) -> list[str]:
     """RunInfo fields with fewer entries than the tree has rows."""
     n_rows = max(map(len, run_info.values()))
@@ -522,6 +579,9 @@ def run_checks(d: Data) -> Checker:
     c.check("config_json" in run_info, "RunInfo.config_json present (needed for the layer and truth-graph checks)")
     if "config_json" in run_info:
         c.check(None not in configs, "RunInfo.config_json is readable (needed for the layer and truth-graph checks)")
+    for limit in TRANSPORT_LIMITS:
+        problems = limit_problems(run_info, configs, limit)
+        c.check(not problems, f"RunInfo.{limit[0]} valid ({'; '.join(problems)})")
     c.check("in_tracker" in volumes, "Volumes.in_tracker present")
     # COCOA's default is Standard. RunInfo has the mode also without a configuration.
     standard = all((config.get("Type_of_running", "Standard") if config is not None

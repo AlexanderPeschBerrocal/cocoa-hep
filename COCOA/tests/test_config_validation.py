@@ -26,6 +26,10 @@ Checks:
   are rejected with the key and the expected count (issue #162: out-of-range
   reads, a bare vector::_M_range_check message, a silently changed material);
   the shipped mixture keeps 3.451 g/cm3 and X0 = 23.53 mm;
+- a nonzero number that is too small for a double (1e-400) is rejected with its
+  key and literal, in lists, inline variations and variation files too, while
+  zeros and tiny representable values are read (issue #289: it became 0, which
+  switches a limit off);
 - RunInfo.macro_applied records the commands as applied, including the
   --seed, --input and --nEvents overrides, while macro_text stays verbatim;
 - a macro piped through /dev/stdin is recorded in macro_text byte for byte,
@@ -226,6 +230,73 @@ def main():
     result = run(broken, "/dev/null", timeout=60)
     assert result.returncode == 1 and "invalid JSON" in result.stderr, result.stderr[-800:]
     print("PASS invalid_json: rejected", flush=True)
+
+    # --- Numbers too small for a double (#289): 1e-400 was read as 0, which
+    # switches a limit off. The literals are written as text, because Python
+    # would turn them into 0 as well.
+    literals_dir = output / "literals"
+    literals_dir.mkdir()
+
+    def literal_config(name, change, literal, prefix=""):
+        config = copy.deepcopy(base)
+        change(config)
+        path = literals_dir / f"{name}.json"
+        text = json.dumps(config)
+        assert text.count('"@"') == 1, name
+        path.write_text(prefix + text.replace('"@"', literal), encoding="utf-8")
+        return path
+
+    def read_only(config_path, extra=()):
+        """Output up to the line after the configuration was read, and the exit status if it was not."""
+        process = subprocess.Popen([str(executable), "-c", str(config_path), "-m", "/dev/null",
+                                    "-o", str(output / f"{config_path.stem}_unused.root"), *extra],
+                                   cwd=output, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        seen = []
+        for line in process.stdout:
+            seen.append(line)
+            if CONFIG_READ_MARKER in line:
+                process.kill()
+                process.wait()
+                return "".join(seen), None
+        return "".join(seen), process.wait()
+
+    geometry_key = lambda key: (f"Geometry_definition.{key}", setting("Geometry_definition", key, "@"))
+    length = geometry_key("Max_charged_track_length_in_field_mm")
+    variation = {"name": "tiny", "density_scale": {"silicon_layers": "@"}}
+    # name: ((key path, change), literal, text before the document)
+    underflows = {f"length_{i}": (length, literal, "") for i, literal in enumerate(
+        ("1e-400", "-1e-400", "1E-400", "0.001e-399", "0." + 400 * "0" + "1", "-0." + 400 * "0" + "1"))}
+    underflows.update({
+        "after_comment": (length, "1e-400", "// not a key: {\u00b5}\n/* 0 */\n"),
+        "after_byte_order_mark": (length, "1e-400", "\ufeff"),
+        "neutron_cut": (geometry_key("Calorimeter_neutron_ekin_cut_mev"), "1e-400", ""),
+        "time_cut": (geometry_key("Calorimeter_time_cut_ns"), "1e-400", ""),
+        "in_list": (("Geometry_definition.Noise_in_ECAL[1]", setting("Geometry_definition", "Noise_in_ECAL", [13, "@", 41])),
+                    "1e-400", ""),
+        "inline_variation": (("Geometry_definition.Tracker_geometry_variation.density_scale.silicon_layers",
+                              setting("Geometry_definition", "Tracker_geometry_variation", variation)), "1e-400", ""),
+    })
+    for name, ((key, change), literal, prefix) in underflows.items():
+        text, status = read_only(literal_config(name, change, literal, prefix))
+        assert status == 1 and "COCOA: fatal error" in text and f"'{key}' is {literal}, which is too small" in text, \
+            f"{name}: exit {status}\n{text[-800:]}"
+    # Representable literals and zeros in any form are read; the byte-order mark is no error.
+    readable = {f"zero_{i}": (length, literal, "") for i, literal in enumerate(
+        ("0", "0.0", "-0", "-0.0", "0e5", "0.000e-400", "0E+3"))}
+    readable.update({f"tiny_{i}": (length, literal, "") for i, literal in enumerate(("5e-324", "1e-50", "4.9e-324"))})
+    readable["zero_after_byte_order_mark"] = (length, "0", "\ufeff")
+    for name, ((_, change), literal, prefix) in readable.items():
+        text, status = read_only(literal_config(name, change, literal, prefix))
+        assert status is None, f"{name} rejected:\n{text[-800:]}"
+    # The same for a variation file (-g).
+    for literal, valid in (("1e-400", False), ("-1e-400", False), ("0.5", True)):
+        path = literals_dir / "variation.json"
+        path.write_text(json.dumps(variation).replace('"@"', literal))
+        text, status = read_only(mutated("variation_file", lambda config: None), ["-g", str(path)])
+        assert status == (None if valid else 1), f"variation {literal}: exit {status}\n{text[-800:]}"
+        assert valid or (f"'density_scale.silicon_layers' is {literal}, which is too small" in text and str(path) in text), text[-800:]
+    print(f"PASS numbers too small for a double: {len(underflows)} configurations and 2 variation files rejected with "
+          f"key and literal, {len(readable)} zeros and tiny values accepted", flush=True)
 
     # --- Every shipped configuration passes the key check ------------------------
     # Stop each process once the line printed right after configuration reading

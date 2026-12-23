@@ -9,6 +9,9 @@ Checks, each with exit status 1 and a "COCOA: fatal error" message:
 - an output name that ROOT reads as a URL ('?options', '#anchor', 'file:'), so
   that another file would be written than the one checked (issue #181): a
   read-only file stays untouched and no file is created;
+- a geometry JSON or GDML file in a missing, read-only or non-searchable
+  directory, a directory or a read-only file at its path, or no path at all
+  (issue #346: the GDML export aborted without naming the file);
 - missing tracking or particle-flow tables in the working directory, and
   empty, header-only or malformed tracking tables (issue #182), with no output
   file;
@@ -112,6 +115,89 @@ def main():
         result, _ = run(folder, existing)
         expect_failure("read-only file", result, "exists and is not writable")
         print("PASS read-only existing output file: rejected", flush=True)
+
+    # --- Geometry export paths (issue #346) ------------------------------------------
+    # An unwritable GDML path aborted (exit 134) without naming the file.
+    def run_geometry(name, kind, path, prepare=None, only_check=False, out_path=None):
+        folder = workdir(f"geometry_{kind}_{name}")
+        changed = copy.deepcopy(config)
+        changed[f"Save_geometry_{kind}"] = True
+        if path is not None:
+            changed[f"Geometry_{kind}_path"] = str(folder / path)
+        if only_check:
+            changed["Output_file_path"] = ""
+            changed["Geometry_definition"]["Check_Geometry_overlap_only"] = True
+        (folder / "config.json").write_text(json.dumps(changed))
+        if prepare:
+            prepare(folder)
+        command = [str(executable), "-c", str(folder / "config.json"), "-m", str(macro)]
+        if not only_check:
+            command += ["-o", str(out_path or folder / "out.root")]
+        result = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=600)
+        return folder, result
+
+    def read_only(folder, name="locked", mode=0o500):
+        (folder / name).mkdir()
+        (folder / name).chmod(mode)
+
+    def protected_file(folder):
+        (folder / "geometry.out").write_text("sentinel\n")
+        (folder / "geometry.out").chmod(0o400)
+
+    # name: (path, preparation, message, only the overlap check)
+    failures = {
+        "missing_dir": ("missing/geometry.out", None, "does not exist", False),
+        "missing_dir_check_only": ("missing/geometry.out", None, "does not exist", True),
+        "parent_is_file": ("config.json/geometry.out", None, "does not exist", False),
+        "is_dir": ("geometry.out", lambda folder: (folder / "geometry.out").mkdir(), "is a directory", False),
+        # Not visible before the export: the failure of the writer itself.
+        "dangling_link": ("geometry.out", lambda folder: (folder / "geometry.out").symlink_to(folder / "missing/target"),
+                          "", False),
+    }
+    if os.geteuid() != 0:
+        failures["read_only_dir"] = ("locked/geometry.out", read_only, "is not writable", False)
+        failures["write_only_dir"] = ("locked/geometry.out", lambda folder: read_only(folder, mode=0o200),
+                                      "is not writable", False)
+        failures["read_only_file"] = ("geometry.out", protected_file, "exists and is not writable", False)
+    for kind in ("json", "gdml"):
+        for name, (path, prepare, fragment, only_check) in failures.items():
+            folder, result = run_geometry(name, kind, path, prepare, only_check)
+            if (folder / "locked").is_dir():
+                (folder / "locked").chmod(0o700)
+            expect_failure(f"{kind} {name}", result, fragment)
+            text = result.stdout + result.stderr
+            message = text[text.index("COCOA: fatal error"):]
+            assert str(folder / path) in message, f"{kind} {name}: path not named:\n{message}"
+            if name != "dangling_link":
+                assert f"geometry {kind.upper()} output" in message, message
+                assert "Checking overlaps" not in text and "GeometryMaterialWriter" not in text, f"{name}: geometry built"
+            assert not (folder / "out.root").exists(), f"{kind} {name}: ROOT output written"
+            if name == "read_only_file":
+                assert (folder / path).read_text() == "sentinel\n", f"{kind}: read-only file replaced"
+        # No path at all, and valid exports: a new file, an existing one (also
+        # write-only), and a name derived from the ROOT output.
+        _, result = run_geometry("no_path", kind, None, only_check=True)
+        expect_failure(f"{kind} no path", result, f"no path for the geometry {kind} file")
+
+        def existing(folder, mode=0o600):
+            (folder / "geometry.out").write_text("old\n")
+            (folder / "geometry.out").chmod(mode)
+        for name, path, prepare in (("new", "geometry.out", None), ("existing", "geometry.out", existing),
+                                    ("write_only", "geometry.out", lambda folder: existing(folder, 0o200)),
+                                    ("derived", None, None)):
+            folder, result = run_geometry(name, kind, path, prepare)
+            assert result.returncode == 0, f"{kind} {name}: {(result.stdout + result.stderr)[-1500:]}"
+            written = folder / (path or f"out.geometry.{kind}")
+            written.chmod(0o600)
+            assert written.stat().st_size > 10000 and (folder / "out.root").exists(), f"{kind} {name}: {written}"
+        print(f"PASS geometry {kind.upper()} export: {len(failures) + 1} unwritable paths rejected with the path named, "
+              "4 valid paths written", flush=True)
+
+    # The GDML export deletes an existing file, so a pipe or device is refused.
+    folder, result = run_geometry("fifo", "gdml", "geometry.out", lambda folder: os.mkfifo(folder / "geometry.out"))
+    expect_failure("gdml fifo", result, "is not a regular file")
+    assert (folder / "geometry.out").is_fifo(), "pipe replaced"
+    print("PASS geometry GDML export to a pipe: rejected", flush=True)
 
     # --- Output names ROOT reads as URLs (issue #181) ----------------------------
     folder = workdir("url_output")

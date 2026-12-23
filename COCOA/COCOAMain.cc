@@ -109,11 +109,55 @@ static void show_usage(std::string name)
 	std::_Exit(1);
 }
 
+// Stops the run if a file cannot be created or replaced at the path. `what`
+// names it in the message ("output", "geometry GDML output"). With `recreate`
+// an existing file is deleted and created again, which needs write permission
+// for the directory too; otherwise it is overwritten in place.
+static void check_file_writable(const std::string &what, const std::string &path, bool recreate)
+{
+	namespace fs = std::filesystem;
+	const fs::path file(path);
+	fs::path directory = file.parent_path();
+	if (directory.empty())
+		directory = ".";
+	std::error_code error;
+	if (fs::is_directory(file, error))
+		fatal_error(what + " path " + path + " is a directory");
+	if (!fs::is_directory(directory, error))
+		fatal_error(what + " directory " + directory.string() + " (for " + path + ") does not exist");
+	const bool exists = fs::exists(file, error);
+	// Creating or replacing a file needs write and search permission.
+	if ((recreate || !exists) && access(directory.c_str(), W_OK | X_OK) != 0)
+		fatal_error(what + " directory " + directory.string() + " (for " + path + ") is not writable");
+	if (exists && access(file.c_str(), W_OK) != 0)
+		fatal_error(what + " file " + path + " exists and is not writable");
+}
+
+// The geometry file of this kind ("json" or "gdml") that the geometry
+// construction will write, checked before the geometry is built: Geant4's GDML
+// writer aborted without naming the file (issue #346).
+static std::string geometry_output(const std::string &explicit_path, const std::string &output_path,
+                                   const std::string &suffix)
+{
+	const std::string path = DetectorConstruction::GeometryOutputPath(explicit_path, output_path, suffix);
+	if (path.empty())
+		fatal_error("no path for the geometry " + suffix + " file: give Geometry_" + suffix +
+		            "_path, --output or Output_file_path");
+	const bool gdml = suffix == "gdml";
+	const std::string what = gdml ? "geometry GDML output" : "geometry JSON output";
+	std::error_code error;
+	// The GDML export deletes an existing file; a device or pipe must stay.
+	if (gdml && std::filesystem::exists(path, error) && !std::filesystem::is_regular_file(path, error) &&
+	    !std::filesystem::is_directory(path, error))
+		fatal_error(what + " path " + path + " is not a regular file");
+	check_file_writable(what, path, gdml);
+	return path;
+}
+
 // Fail before the geometry is built and any event is simulated if the ROOT
 // output cannot be written. OutputRunAction checks the opened file again.
 static void check_output_writable(const std::string &path)
 {
-	namespace fs = std::filesystem;
 	// TFile reads the name as a URL: "out.root?reproducible" writes out.root,
 	// so the checks below would test a file that is not the one replaced
 	// (issue #181). Only a plain local file name is accepted, so that the
@@ -136,20 +180,7 @@ static void check_output_writable(const std::string &path)
 		            (expansion_failed ? std::string("fail to expand")
 		                              : "expand to '" + std::string(expanded.Data()) + "'") +
 		            "; give the expanded path");
-	const fs::path file(path);
-	fs::path directory = file.parent_path();
-	if (directory.empty())
-		directory = ".";
-	std::error_code error;
-	if (fs::is_directory(file, error))
-		fatal_error("output path " + path + " is a directory");
-	if (!fs::is_directory(directory, error))
-		fatal_error("output directory " + directory.string() + " (for " + path + ") does not exist");
-	// Creating or replacing a file needs write and search permission.
-	if (access(directory.c_str(), W_OK | X_OK) != 0)
-		fatal_error("output directory " + directory.string() + " (for " + path + ") is not writable");
-	if (fs::exists(file, error) && access(file.c_str(), W_OK) != 0)
-		fatal_error("output file " + path + " exists and is not writable");
+	check_file_writable("output", path, true);
 }
 
 // The whole argument must be a decimal integer in [minimum, maximum]: stol and
@@ -692,10 +723,10 @@ int main(int argc, char **argv)
 		if (!config_var.check_geometry_overlap_only)
 			roles.push_back({"ROOT output", root_file_path, true});
 		if (config_var.Save_geometry_json)
-			roles.push_back({"geometry JSON output", DetectorConstruction::GeometryOutputPath(
+			roles.push_back({"geometry JSON output", geometry_output(
 			                     config_var.Geometry_json_path, config_var.Output_file_path, "json"), true});
 		if (config_var.Save_geometry_gdml)
-			roles.push_back({"geometry GDML output", DetectorConstruction::GeometryOutputPath(
+			roles.push_back({"geometry GDML output", geometry_output(
 			                     config_var.Geometry_gdml_path, config_var.Output_file_path, "gdml"), true});
 		check_path_roles(roles);
 		// The HepMC reader checks the file it opens against them again.

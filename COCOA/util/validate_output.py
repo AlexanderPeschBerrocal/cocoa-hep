@@ -89,10 +89,11 @@ REQUIRED_COLUMNS = {
     ("supercluster", "track"): ("track", "conv_track"),
     **{(f"{jet}_jet", table): ("constituents_jetIndex",) for jet, table in JETS.items()},
 }
-# Added within schema 2 (#118, #47): absent in older files, but never in part.
+# Added within schema 2 (#118, #47, #345): absent in older files, but never in part.
 OPTIONAL_GROUPS = (
     tuple(f"particle_calo_{k}" for k in ("reached", "e", "x", "y", "z")),
     tuple(f"gen_{k}" for k in ("n_final", "e_final", "n_dropped", "e_dropped")),
+    tuple(f"particle_calo_{k}" for k in ("px", "py", "pz")),
 )
 # Tables of Low_Tree that High_Tree points to.
 COMPANION_TABLES = ("particle", "conv_el", "track", "cell")
@@ -1118,6 +1119,25 @@ def run_checks(d: Data) -> Checker:
                 eta_max = float(run_info["calorimeter_max_abs_eta"][0])
                 eta = np.arcsinh(a[f"{out}_calo_z"][reached] / r)
                 c.check(bool(ak.all(abs(eta) <= eta_max + 1e-3)), f"{out}_calo_* lies within the calorimeter acceptance |eta| <= {eta_max:g}")
+    # Momentum of the primaries at the calorimeter face (#345); older files lack it.
+    if any(k in keys for k in OPTIONAL_GROUPS[2]):
+        with c.block():
+            reached = a["particle_calo_reached"] == 1
+            px, py, pz = (a[k] for k in OPTIONAL_GROUPS[2])
+            c.check(all(bool(ak.all(np.isnan(p[~reached]))) for p in (px, py, pz)), "particle_calo_px/py/pz are NaN when not reached")
+            px, py, pz = (ak.values_astype(p[reached], np.float64) for p in (px, py, pz))
+            c.check(all(bool(ak.all(np.isfinite(p))) for p in (px, py, pz)), "particle_calo_px/py/pz are finite when reached")
+            x, y, z, e = (ak.values_astype(a[f"particle_calo_{k}"][reached], np.float64) for k in ("x", "y", "z", "e"))
+            e0, pt0, eta0 = (ak.values_astype(a[f"particle_{k}"][reached], np.float64) for k in ("e", "pt", "eta"))
+            # Same mass squared as at production, within the float precision of the energies.
+            m2, m2_0 = e**2 - (px**2 + py**2 + pz**2), e0**2 - (pt0 * np.cosh(eta0))**2
+            c.check(bool(ak.all(abs(m2 - m2_0) <= 1e-5 * e0**2)), "particle_calo_e and particle_calo_px/py/pz give the mass of the particle")
+            # It leaves the tracker region: outwards through the barrel or an endcap.
+            tol, p = 1e-2, np.sqrt(px**2 + py**2 + pz**2)
+            r = np.hypot(x, y)
+            barrel = (abs(r - r_max) < tol) & (x * px + y * py >= -1e-3 * r * p)
+            endcap = (abs(abs(z) - z_max) < tol) & (z * pz >= -1e-3 * abs(z) * p)
+            c.check(bool(ak.all(barrel | endcap)), "particle_calo_px/py/pz points out of the tracker region")
     with c.block():
         if valid_index(a["nucl_dau_vtx_idx"], length["nucl_vtx"], 0):
             n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])

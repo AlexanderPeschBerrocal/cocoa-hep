@@ -271,7 +271,8 @@ if(COCOA_BUILD_HEPMC_TESTS)
   target_link_libraries(test_hepmc_pythia
     ${Geant4_LIBRARIES} ${HEPMC_LIBRARIES} ${PYTHIA8_LIBRARIES} ${ROOT_LIBRARIES})
   foreach(_case bad_setting bad_init next_failure single_failure
-                init_arguments missing_mode invalid_ranges)
+                init_arguments missing_mode invalid_ranges
+                eta_range species_modes)
     add_test(NAME hepmc_pythia_${_case} COMMAND test_hepmc_pythia ${_case})
     set_tests_properties(hepmc_pythia_${_case} PROPERTIES TIMEOUT 30)
   endforeach()

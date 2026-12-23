@@ -89,15 +89,16 @@ HepMCG4Pythia8Messenger::HepMCG4Pythia8Messenger(HepMCG4Pythia8Interface* agen)
   printRandomStatus-> SetDefaultValue("std::cout");
 
   quarkgluon = new G4UIcmdWithAnInteger("/generator/pythia8/QuarkGluon", this);
-  quarkgluon->SetGuidance("set quark or gluon.");
+  quarkgluon->SetGuidance("PDG code of the generated particle (21 and 2: gg and u ubar pair);");
+  quarkgluon->SetGuidance("22122212: pp collisions; 211111: pi+ and pi0 back to back in phi, each with the drawn energy.");
   minEnergy = new G4UIcmdWithADouble("/generator/pythia8/minEnergy", this);
-  minEnergy->SetGuidance("set min Energy.");
+  minEnergy->SetGuidance("minimum total energy per particle in GeV (drawn uniformly).");
   maxEnergy = new G4UIcmdWithADouble("/generator/pythia8/maxEnergy", this);
-  maxEnergy->SetGuidance("set max Energy.");
+  maxEnergy->SetGuidance("maximum total energy per particle in GeV.");
   minEta = new G4UIcmdWithADouble("/generator/pythia8/minEta", this);
-  minEta->SetGuidance("set min Eta.");
+  minEta->SetGuidance("minimum eta, with its sign (drawn uniformly in [minEta, maxEta]).");
   maxEta = new G4UIcmdWithADouble("/generator/pythia8/maxEta", this);
-  maxEta->SetGuidance("set max Eta.");
+  maxEta->SetGuidance("maximum eta, with its sign.");
 }
 
 HepMCG4Pythia8Messenger::~HepMCG4Pythia8Messenger()

@@ -158,6 +158,7 @@ private:
     int           m_calo_reached = 0;
     double        m_calo_e       = 0.0;
     G4ThreeVector m_calo_position;
+    G4ThreeVector m_calo_momentum;
 
     // Per event, keyed by Geant4 track ID.
     std::unordered_map<int, int> m_primary_row;   // primary -> particle_* row

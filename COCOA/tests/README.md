@@ -10,6 +10,7 @@ The suites read ROOT files with uproot's `MultithreadedFileSource`, as
 ```bash
 python COCOA/tests/test_geometry_output.py /path/to/build/COCOA
 python COCOA/tests/test_truth_record.py /path/to/build/COCOA
+python COCOA/tests/test_electron_gun.py /path/to/build/COCOA
 python COCOA/tests/test_config_validation.py /path/to/build/COCOA
 python COCOA/tests/test_run_failures.py /path/to/build/COCOA
 python COCOA/tests/test_output_tools.py /path/to/build/COCOA
@@ -389,6 +390,17 @@ it with 0 < `particle_calo_e` <= `particle_e` while those beyond it do not, and
 that `util/validate_output.py` passes (including the leg-link and
 calorimeter-acceptance invariants).
 
+The electron-gun suite (about 2 minutes, 15 jobs in parallel) runs
+`macro/Pythia8/Electron_isotropic.in` in the geometry of `config_minbias.json`
+(issue #345). In five |η| bins the mean `particle_calo_e / particle_e` of 4000
+electrons must agree with the mean of exp(−X/X₀) of a geantino scan within 2 %
+plus three times the statistical uncertainty. `particle_calo_px/py/pz` must be
+on the mass shell, keep the direction of unscattered photons and follow the
+bending of 10 GeV muons in the field volume. Positrons requested at positive η
+must all start there (issue #113). The unit tests `hepmc_pythia_eta_range` and
+`hepmc_pythia_species_modes` check the gun for nine species and in three running
+modes, including the explicit π⁺ π⁰ pair (`QuarkGluon 211111`).
+
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
 directory. It checks B0–B4 and the no-services example, exact density scaling,
 geometry fingerprints and variation metadata, the endcap silicon in the exported
@@ -597,7 +609,9 @@ ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
   before initialization. These arguments override previous `Beams:idA`,
   `Beams:idB` and `Beams:eCM` settings. The no-argument C++ initialization method
   retains the configured settings for internal single-particle generation.
-- `/generator/pythia8/QuarkGluon` is required before generating events. The
+- `/generator/pythia8/QuarkGluon` is required before generating events. The PDG
+  code is generated as requested in every running mode, at the η drawn (issue
+  #113). The
   `22122212` pp mode needs no single-particle ranges. Other modes require all
   four finite range bounds, with `0 < minEnergy <= maxEnergy` (GeV) and
   `minEta <= maxEta`. Equal bounds remain valid. Missing fields are explicit

@@ -1,0 +1,17 @@
+# Single electrons from the origin, e.g. for the energy at the calorimeter face
+# (particle_calo_*, issue #345). minEnergy and maxEnergy (GeV, total energy,
+# drawn uniformly) and minEta and maxEta (drawn uniformly, with sign) are
+# example values. Positrons: QuarkGluon -11.
+/generator/select pythia8
+/generator/pythia8/verbose 0
+# Pythia is initialised for every event; without this it prints its tables each time.
+/generator/pythia8/read Print:quiet = on
+# G4Trajectory objects are not used by COCOA (its own truth record is filled
+# in the tracking and stepping actions); storing them costs time and memory.
+/tracking/storeTrajectory 0
+/generator/pythia8/QuarkGluon 11
+/generator/pythia8/minEnergy 50
+/generator/pythia8/maxEnergy 50
+/generator/pythia8/minEta -2.5
+/generator/pythia8/maxEta 2.5
+/run/beamOn 100

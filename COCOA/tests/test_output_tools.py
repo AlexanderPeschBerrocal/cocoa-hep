@@ -908,6 +908,13 @@ def main():
         "momentum at the calorimeter NaN although reached (#345)": lambda d: set_value(d, "particle_calo_px", float("nan"), pe, pi),
         "momentum at the calorimeter although not reached (#345)": lambda d: set_value(d, "particle_calo_reached", 0, pe, pi),
     })
+    # Energy at the calorimeter face of every table (#215, #345).
+    for table in ("particle", "conv_el", "nucl_dau"):
+        rows = [(e, i) for e, row in enumerate(ak.to_list(a[f"{table}_calo_reached"])) for i, v in enumerate(row) if v == 1]
+        assert rows, f"sample has no {table} row that reached the calorimeter"
+        for value in (-1.0, 0.0, -np.inf, np.inf, np.nan):
+            corruptions[f"{table}_calo_e = {value} although reached (#215)"] = (
+                lambda d, table=table, value=value, row=rows[0]: set_value(d, f"{table}_calo_e", value, *row))
     # Valid variations the validator must accept.
     controls = {
         "triplet e+ e- e- (#178)": leg_appended(-1),

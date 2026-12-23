@@ -1113,6 +1113,8 @@ def run_checks(d: Data) -> Checker:
             c.check(bool(ak.all(barrel | endcap)), f"{out}_calo_* lies on the tracker-region boundary")
             not_reached = all(bool(ak.all(np.isnan(a[f"{out}_calo_{q}"][~reached]))) for q in ("e", "x", "y", "z"))
             c.check(not_reached, f"{out}_calo_e/x/y/z are NaN when not reached")
+            calo_e = a[f"{out}_calo_e"][reached]
+            c.check(bool(ak.all(np.isfinite(calo_e) & (calo_e > 0))), f"{out}_calo_e is finite and positive when reached")
             c.check(bool(ak.all(a[f"{out}_calo_e"][reached] <= a[f"{out}_e"][reached] * (1 + 1e-6))), f"{out}_calo_e <= production energy")
             if "calorimeter_max_abs_eta" in run_info:
                 # Leaving through the |eta| > max opening into the hall is not reaching the calorimeter.
@@ -1125,19 +1127,34 @@ def run_checks(d: Data) -> Checker:
             reached = a["particle_calo_reached"] == 1
             px, py, pz = (a[k] for k in OPTIONAL_GROUPS[2])
             c.check(all(bool(ak.all(np.isnan(p[~reached]))) for p in (px, py, pz)), "particle_calo_px/py/pz are NaN when not reached")
-            px, py, pz = (ak.values_astype(p[reached], np.float64) for p in (px, py, pz))
-            c.check(all(bool(ak.all(np.isfinite(p))) for p in (px, py, pz)), "particle_calo_px/py/pz are finite when reached")
-            x, y, z, e = (ak.values_astype(a[f"particle_calo_{k}"][reached], np.float64) for k in ("x", "y", "z", "e"))
-            e0, pt0, eta0 = (ak.values_astype(a[f"particle_{k}"][reached], np.float64) for k in ("e", "pt", "eta"))
-            # Same mass squared as at production, within the float precision of the energies.
-            m2, m2_0 = e**2 - (px**2 + py**2 + pz**2), e0**2 - (pt0 * np.cosh(eta0))**2
-            c.check(bool(ak.all(abs(m2 - m2_0) <= 1e-5 * e0**2)), "particle_calo_e and particle_calo_px/py/pz give the mass of the particle")
+            flat = lambda k: ak.to_numpy(ak.flatten(a[f"particle_{k}"][reached])).astype(np.float64)
+            px, py, pz, x, y, z, e = (flat(f"calo_{k}") for k in ("px", "py", "pz", "x", "y", "z", "e"))
+            c.check(bool(np.all(np.isfinite(px) & np.isfinite(py) & np.isfinite(pz))), "particle_calo_px/py/pz are finite when reached")
+            p = np.sqrt(px**2 + py**2 + pz**2)
+            c.check(bool(np.all(p > 0)), "particle_calo_px/py/pz is not zero when reached")
+            # Float rounding at the energy of the entry point, not at the (possibly much larger) production energy.
+            tol = 1e-6 * e
+            c.check(bool(np.all(p <= e + tol)), "|particle_calo_p| <= particle_calo_e")
+            # Photons, electrons and muons: at most the mass of the species. A
+            # generator can make leptons massless, and COCOA keeps its mass.
+            pdg = np.abs(flat("pdgid"))
+            for code, mass, name in ((22, 0.0, "photons"), (11, 0.51099895, "electrons"), (13, 105.6583755, "muons")):
+                k = pdg == code
+                c.check(bool(np.all(e[k] <= np.hypot(p[k], mass * (1 + 1e-4)) + tol[k])),
+                        f"particle_calo_e and particle_calo_px/py/pz allow at most the mass of {name}")
+            # All species: the mass squared at production, as well as the stored
+            # floats determine it. Along the beam axis (pt = 0, eta = +-inf) they do not.
+            e0, pt0, eta0 = (flat(k) for k in ("e", "pt", "eta"))
+            k = (pt0 > 0) & np.isfinite(eta0)
+            difference = (e[k]**2 - p[k]**2) - (e0[k]**2 - (pt0[k] * np.cosh(eta0[k]))**2)
+            c.check(bool(np.all(np.abs(difference) <= 1e-6 * (1 + np.abs(eta0[k])) * e0[k]**2)),
+                    "particle_calo_e and particle_calo_px/py/pz give the mass of the particle at production")
             # It leaves the tracker region: outwards through the barrel or an endcap.
-            tol, p = 1e-2, np.sqrt(px**2 + py**2 + pz**2)
+            tol = 1e-2   # mm
             r = np.hypot(x, y)
             barrel = (abs(r - r_max) < tol) & (x * px + y * py >= -1e-3 * r * p)
             endcap = (abs(abs(z) - z_max) < tol) & (z * pz >= -1e-3 * abs(z) * p)
-            c.check(bool(ak.all(barrel | endcap)), "particle_calo_px/py/pz points out of the tracker region")
+            c.check(bool(np.all(barrel | endcap)), "particle_calo_px/py/pz points out of the tracker region")
     with c.block():
         if valid_index(a["nucl_dau_vtx_idx"], length["nucl_vtx"], 0):
             n_stored = ak.Array([np.bincount(ak.to_numpy(v), minlength=n) for v, n in zip(a["nucl_dau_vtx_idx"], length["nucl_vtx"])])

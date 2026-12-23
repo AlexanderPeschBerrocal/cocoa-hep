@@ -390,13 +390,17 @@ it with 0 < `particle_calo_e` <= `particle_e` while those beyond it do not, and
 that `util/validate_output.py` passes (including the leg-link and
 calorimeter-acceptance invariants).
 
-The electron-gun suite (about 2 minutes, 15 jobs in parallel) runs
+The electron-gun suite (about 2 minutes, 16 jobs in parallel) runs
 `macro/Pythia8/Electron_isotropic.in` in the geometry of `config_minbias.json`
 (issue #345). In five |η| bins the mean `particle_calo_e / particle_e` of 4000
 electrons must agree with the mean of exp(−X/X₀) of a geantino scan within 2 %
 plus three times the statistical uncertainty. `particle_calo_px/py/pz` must be
 on the mass shell, keep the direction of unscattered photons and follow the
-bending of 10 GeV muons in the field volume. Positrons requested at positive η
+bending of 10 GeV muons in the field volume. The validator must accept particles
+parallel to the beam axis (pT = 0, η = ∞) and massless leptons, and reject a
+scaled, reversed or zero momentum and a negative, zero or non-finite energy at
+the calorimeter face, also for the electron with the largest energy loss.
+Positrons requested at positive η
 must all start there (issue #113). The unit tests `hepmc_pythia_eta_range` and
 `hepmc_pythia_species_modes` check the gun for nine species and in three running
 modes, including the explicit π⁺ π⁰ pair (`QuarkGluon 211111`).

@@ -15,10 +15,17 @@ Checks, in the geometry of config_minbias.json:
   straight line;
 - gun: positrons requested at positive eta all start there (the sign used to be
   drawn at random; other species and modes: tests/test_hepmc_pythia.cc);
-- util/validate_output.py passes.
+- util/validate_output.py passes, also for photons, electrons and muons parallel
+  to the beam axis (pt = 0, eta = inf) and for massless leptons, and rejects a
+  wrong momentum or energy at the calorimeter face of one of these and of the
+  electron with the largest energy loss.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import dataclasses
+import importlib.util
+import io
 import json
 import math
 from pathlib import Path
@@ -47,7 +54,7 @@ def main():
     print(f"Artifacts: {output}", flush=True)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
-    def run(name, config_file, macro_text, seed, validated=True):
+    def run(name, config_file, macro_text, seed, validated=True, eta_max=3.0):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -55,7 +62,7 @@ def main():
         config = json.loads((cocoa / "config" / config_file).read_text())
         # Tracker-only running: nothing below depends on the showers.
         config["Geometry_definition"].update(Calorimeter_cell_volumes=False, Kill_particles_entering_calorimeter=True)
-        config["Fiducial_cuts"].update(pt_min_gev=0.0)
+        config["Fiducial_cuts"].update(pt_min_gev=0.0, eta_max=eta_max)
         config["Save_geometry_json"] = config["Save_geometry_gdml"] = False
         config["Output_file_path"] = str(folder / "unused.root")
         (folder / "config.json").write_text(json.dumps(config))
@@ -88,6 +95,17 @@ def main():
     jobs["photons"] = ("config_minbias.json", gun(200, QuarkGluon=22), 11)
     jobs["muons"] = ("config_minbias.json", gun(200, QuarkGluon=13, minEnergy=10, maxEnergy=10, minEta=-0.8, maxEta=0.8), 12)
     jobs["positrons"] = ("config_minbias.json", gun(40, QuarkGluon=-11, minEta=0.5, maxEta=1.5), 13)
+    # From (900, 0, 3100) mm along the beam axis into the endcap; masses 0 for some leptons.
+    parallel = output / "parallel.hmc"
+    particles = [(22, 1000.0, 0.0), (11, 1000.0, ELECTRON_MASS), (11, 3.0, 0.0), (-13, 50.0, MUON_MASS), (13, 50.0, 0.0)]
+    with parallel.open("w") as f:
+        f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\n")
+        for i, (pdg, pz, mass) in enumerate(particles):
+            f.write(f"E {i} -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\nU MEV MM\nV -1 0 900 0 3100 0 0 1 0\n"
+                    f"P 10001 {pdg} 0 0 {pz} {math.hypot(pz, mass):.16e} {mass} 1 0 0 0 0\n")
+        f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+    jobs["parallel"] = ("config_minbias.json", f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {parallel}\n"
+                        f"/run/beamOn {len(particles)}\n", 14, True, 1e100)
     with ThreadPoolExecutor(len(jobs)) as pool:
         futures = {name: pool.submit(run, name, *job) for name, job in jobs.items()}
         files = {name: future.result() for name, future in futures.items()}
@@ -132,6 +150,40 @@ def main():
     assert np.all(np.sign(momentum_turn) == np.sign(momentum_turn[0])), "all mu- turn the same way"
     print(f"PASS momentum at the calorimeter face: {straight.sum()} unscattered photons keep their direction, "
           f"{len(momentum_turn)} muons turn by {ratios[0]:.4f} (direction) and {ratios[1]:.4f} (position) of the expected angles", flush=True)
+
+    # --- Validator: wrong momentum or energy of single particles ---------------------
+    spec = importlib.util.spec_from_file_location("validate_output", cocoa / "util/validate_output.py")
+    validate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = validate
+    spec.loader.exec_module(validate)
+
+    def failures(data, event, **factors):
+        """Failures after scaling particle_calo_* of the particle of one event."""
+        a = data.a
+        for column, factor in factors.items():
+            values = ak.to_numpy(a[f"particle_calo_{column}"][:, 0]).copy()
+            values[event] *= factor
+            a = ak.with_field(a, ak.from_regular(values[:, None]), f"particle_calo_{column}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return validate.run_checks(dataclasses.replace(data, a=a, keys=list(a.fields))).failures
+
+    momentum = lambda factor: {f"p{x}": factor for x in "xyz"}
+    parallel_particles = load("parallel")
+    assert np.all((parallel_particles["calo_reached"] == 1) & np.isinf(parallel_particles["eta"])), parallel_particles
+    index = int(np.nanargmin(electrons["calo_e"] / electrons["e"]))
+    loss = electrons["calo_e"][index]
+    assert loss < 500, "sample has no electron with a large energy loss"
+    samples = [(f"electrons_{index // N_ELECTRONS}", index % N_ELECTRONS)] + [("parallel", i) for i in range(len(particles))]
+    for name, event in samples:
+        data = validate.load(str(files[name]))
+        assert not failures(data, event), (name, event)
+        # A muon at 50 MeV can have any momentum up to its energy if the generator chose its mass.
+        light = name != "parallel" or abs(particles[event][0]) != 13
+        for change in (momentum(1.5 if light else 3.0), momentum(0.0), momentum(-1.0), *([momentum(0.5)] if light else []),
+                       {"e": -1.0}, {"e": 0.0}, {"e": math.inf}, {"e": math.nan}):
+            assert failures(data, event, **change), (name, event, change)
+    print(f"PASS validator accepts {len(particles)} particles parallel to the beam axis and rejects wrong momenta and energies "
+          f"of these and of an electron with {loss:.1f} MeV left", flush=True)
 
     # --- Energy loss against the material of the geometry -------------------------
     scans = [f"geantinos_{i}" for i in range(N_SCANS)]

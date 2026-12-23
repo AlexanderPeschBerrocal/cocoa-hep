@@ -787,6 +787,54 @@ void ascii_records(Converter& converter, TruthRecordGraph& graph)
         if (names.find("with space") != std::string::npos)
             close(event->weights()["with space"], 2.0, "named weight 'with space'");
     }
+    // #265: a missing newline after the E record joins it with the U record.
+    // The units were ignored and the energies wrong by a factor of 1000.
+    rejected(weighted("0 0 U GEV CM", ""), "event 0 (line 3) has a malformed E record: it declares 0 weights,"
+             " but 3 fields follow the weight count");
+    rejected(weighted("0 0U GEV CM", ""), "no valid weight count after 0 random states");
+    rejected(weighted("0 1 1.0 U GEV CM", ""), "it declares 1 weights, but 4 fields follow the weight count");
+    rejected(weighted("0 1 1.0U GEV CM", ""), "it declares 1 weights, but 3 fields follow the weight count");
+    rejected(weighted("2 11 12 1 0.25 U GEV CM", ""), "it declares 1 weights, but 4 fields follow the weight count");
+    // #265: blank lines (empty, blanks, tabs) are ignored before and inside an event.
+    const std::string valid = photon("U MEV MM\n");
+    auto one_event = [&](const std::string& text, const std::string& what) {
+        auto event = read(text);
+        require(event->particles_size() == 2 && event->vertices_size() == 1, what + ": event content");
+        expect_error([&] { reader.GenerateHepMCEvent(); }, "no further event found");
+    };
+    auto with_line_before = [&](const std::string& marker, const std::string& line) {
+        std::string text = valid;
+        return text.insert(text.find(marker), line + "\n");
+    };
+    for (const std::string blank : {"", " ", "   ", "\t", " \t ", " \r", "\r"})
+        for (const char* marker : {"HepMC::Version", "HepMC::IO_GenEvent-START", "E 0", "U MEV", "V -1", "P 10001",
+                                   "P 10002", "HepMC::IO_GenEvent-END"})
+            one_event(with_line_before(marker, blank), std::string("blank line before ") + marker);
+    rejected(with_line_before("E 0", "# comment"), "expected an event (E) record at line 3");
+    rejected(with_line_before("E 0", " # comment"), "expected an event (E) record at line 3");
+    rejected(with_line_before("E 0", "X 0"), "expected an event (E) record at line 3");
+    // #265: only the version line HepMC writes separates events. Any line
+    // starting with "HepMC::Version" was accepted, before and after an event.
+    for (const std::string bogus : {"HepMC::VersionBogus", "HepMC::Version", "HepMC::Version ", "HepMC::Versio 2.06.11",
+                                    "HepMC::VersionBogus 2.06.11", "HepMC::Version Bogus", "HepMC::Version 2.06.11 extra",
+                                    "HepMC::Version 2.06.11HepMC::IO_GenEvent-START_EVENT_LISTING"}) {
+        rejected(with_line_before("HepMC::IO_GenEvent-END", bogus), "event 0 (line 3) has an unexpected line at line 8: '" +
+                 bogus + "'");
+        rejected(with_line_before("E 0", bogus), "expected an event (E) record at line 3");
+    }
+    for (const char* version : {"HepMC::Version 2.06.11", "HepMC::Version 3.02.05", "HepMC::Version\t2.06.09 "}) {
+        one_event(with_line_before("E 0", version), "second version line");
+        one_event(with_line_before("HepMC::IO_GenEvent-END", version), "version line after the event");
+    }
+    {
+        // Concatenated files: the version line of the second ends the first event.
+        std::string open = valid;
+        open.erase(open.find("HepMC::IO_GenEvent-END"));
+        auto first = read(open + valid);
+        std::unique_ptr<HepMC::GenEvent> second(reader.GenerateHepMCEvent());
+        require(first->particles_size() == 2 && second->particles_size() == 2, "concatenated files");
+    }
+
     // The file name and the event are part of every message.
     rejected(photon("U KEV MM\n"), "case");
     rejected(photon("U KEV MM\n"), "event 0 (line 3)");

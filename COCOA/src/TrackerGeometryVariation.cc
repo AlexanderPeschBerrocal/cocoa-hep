@@ -1,4 +1,5 @@
 #include "TrackerGeometryVariation.hh"
+#include "Json_numbers.hh"
 
 #include "G4SystemOfUnits.hh"
 #include "G4PhysicalConstants.hh"
@@ -143,6 +144,8 @@ TrackerGeometryVariation TrackerGeometryVariation::FromFile(const std::string &p
     std::ifstream file(path, std::ifstream::binary);
     if (!file)
         Fail(path, "cannot open file");
+    std::stringstream text;
+    text << file.rdbuf();
     Json::CharReaderBuilder builder;
     builder["allowComments"] = true;
     builder["rejectDupKeys"] = true;
@@ -150,8 +153,13 @@ TrackerGeometryVariation TrackerGeometryVariation::FromFile(const std::string &p
     builder["failIfExtra"] = true;
     Json::Value root;
     std::string errors;
-    if (!Json::parseFromStream(builder, file, &root, &errors))
+    if (!Json::parseFromStream(builder, text, &root, &errors))
         Fail(path, "invalid JSON: " + errors);
+    // An inline variation is checked with the configuration that contains it.
+    std::vector<std::string> underflows;
+    CheckNumberUnderflow(root, "", text.str(), underflows);
+    if (!underflows.empty())
+        Fail(path, underflows.front());
     return FromJson(root, path);
 }
 

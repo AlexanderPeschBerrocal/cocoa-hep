@@ -55,12 +55,30 @@ bool IsRecord(const std::string& line, char key)
   return !line.empty() && line[0] == key && (line.size() == 1 || line[1] == ' ' || line[1] == '\t');
 }
 
+bool IsBlank(const std::string& line)
+{
+  return line.find_first_not_of(" \t") == std::string::npos;
+}
+
 std::vector<std::string> Tokens(const std::string& line)
 {
   std::istringstream stream(line);
   std::vector<std::string> tokens;
   for (std::string token; stream >> token;) tokens.push_back(token);
   return tokens;
+}
+
+// A line between events: a listing marker, or the version line as HepMC writes
+// it ("HepMC::Version 2.06.11"). Any line that only began with
+// "HepMC::Version" ended the event before (issue #265).
+bool IsBoundary(const std::string& line)
+{
+  if (line == kStartListing || line == kEndListing) return true;
+  if (line.compare(0, 14, "HepMC::Version") != 0) return false;
+  const std::vector<std::string> tokens = Tokens(line);
+  return tokens.size() == 2 && tokens[0] == "HepMC::Version" &&
+         tokens[1].find_first_of("0123456789") == 0 &&
+         tokens[1].find(':') == std::string::npos;
 }
 
 // Integer field of a record, or -1 if it is missing or not a non-negative integer.
@@ -211,8 +229,7 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
     if (!NextLine(line))
       Fail("no further event found. The file ends before first_event plus the"
            " requested number of events");
-    if (line.empty() || line == kStartListing || line == kEndListing ||
-        line.compare(0, 14, "HepMC::Version") == 0)
+    if (IsBlank(line) || IsBoundary(line))
       continue;
     if (IsRecord(line, 'E')) {
       event_line = line_number;
@@ -261,13 +278,12 @@ std::string HepMCG4AsciiReader::ReadEventRecord(std::string& event_id)
   long pending = 0;   // particles the current vertex still has to list
   std::size_t next_header = 0;   // index in kHeaderRecords of the next allowed record
   while (NextLine(line)) {
-    if (IsRecord(line, 'E') || line == kEndListing || line == kStartListing ||
-        line.compare(0, 14, "HepMC::Version") == 0) {
+    if (IsRecord(line, 'E') || IsBoundary(line)) {
       lookahead = line;
       has_lookahead = true;
       break;
     }
-    if (line.find_first_not_of(" \t") == std::string::npos)
+    if (IsBlank(line))
       continue;
     const std::string where = " at line " + std::to_string(line_number);
     const std::size_t header = kHeaderRecords.find(line[0]);

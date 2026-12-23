@@ -1,5 +1,6 @@
 #include "G4NistManager.hh"
 #include "Config_reader_func.hh"
+#include "Json_numbers.hh"
 #include "G4PhysicalConstants.hh"
 #include "Jet_Builder_func.hh"
 
@@ -347,6 +348,7 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
     CheckConfigKeys(configs, "", key_errors);
     CheckNoNulls(configs, "", key_errors);
     CheckConfigTypes(configs, "", key_errors);
+    CheckNumberUnderflow(configs, "", config_var.config_json_text, key_errors);
     if (!key_errors.empty())
     {
         std::string message;

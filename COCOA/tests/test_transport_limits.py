@@ -62,6 +62,10 @@ def write_hepmc(path):
         f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
 
 
+class Literal(str):
+    """A JSON number to be written to the configuration as it is."""
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -87,7 +91,10 @@ def main():
         config["Output_file_path"] = str(folder / "unused.root")
         if limit is not omit:
             config["Geometry_definition"]["Max_charged_track_length_in_field_mm"] = limit
-        (folder / "config.json").write_text(json.dumps(config))
+        text = json.dumps(config)
+        if isinstance(limit, Literal):   # as written: Python would read 1e-400 as 0
+            text = text.replace(json.dumps(limit), str(limit))
+        (folder / "config.json").write_text(text)
         macro = folder / "input.mac"
         macro.write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {hepmc}\n/run/beamOn 2\n")
         command = [str(executable), "-c", str(folder / "config.json"), "-m", str(macro),
@@ -172,6 +179,10 @@ def main():
 
     run("negative", -1.0, expected=1)
     run("string", "10 m", expected=1)
+    # Too small for a double: read as 0, they switched the limit off (#289).
+    for name, literal in (("underflow", "1e-400"), ("underflow_negative", "-1e-400")):
+        run(name, Literal(literal), expected=1,
+            message=f"'Geometry_definition.Max_charged_track_length_in_field_mm' is {literal}, which is too small")
     run("null", None, expected=1,
         message="'Geometry_definition.Max_charged_track_length_in_field_mm' is null; omit the key to use its default")
     print("PASS: transport limits", flush=True)

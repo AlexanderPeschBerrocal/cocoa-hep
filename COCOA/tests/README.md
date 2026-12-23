@@ -605,8 +605,10 @@ ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
   never more than 0.1 % (issue #224).
 - A negative generated mass counts as 0 if `hypot(|p|, mass)` differs from |p|
   by less than that tolerance: HepMC derives a mass that was never set from the
-  four-momentum, with a random sign for photons (issue #349). Any other negative
-  mass is rejected.
+  four-momentum, with a random sign for photons (issue #349). If the difference
+  exceeds a relative 3e-8, E must also agree with `sqrt(|p|² - mass²)`, the
+  energy such a mass stands for, to that precision: a 100 GeV photon with E = |p| and a mass of
+  -100 MeV is rejected. Any other negative mass is rejected too.
 - At a high boost the energy hardly depends on the mass. If the energy misses the
   generated mass by more than a relative 3e-8 but fits the nominal mass of the
   species, and the two masses differ by more than 1 %, the event is rejected, e.g. a

@@ -17,7 +17,7 @@ Checks:
   energy, momentum and mass stops the run with its barcode although the pT
   cut would drop it, as does a sum beyond the float range;
 - masses: photons with a rounding-level negative mass are simulated (issue
-  #349), a clearly negative mass and a 200 GeV pion with the mass of a muon stop
+  #349), a negative mass that E and p do not support and a 200 GeV pion with the mass of a muon stop
   the run also if a cut would drop them (issue #224), and node_m is the signed
   invariant mass while Geant4 gets the generated one (issue #225);
 - angular cut (issue #223): photons just inside, on and outside dR_cut in phi
@@ -170,6 +170,11 @@ def main():
     a = generated("negative_mass", [(22, momentum, 8246.2112512353, -1.220703125e-4)], pt_min=0.0)
     assert ak.to_list(a["particle_pdgid"]) == [[22]] and abs(a["particle_e"][0][0] - 8246.2112512353) < 1e-3, a
     generated("clearly_negative_mass", [muon, (22, 100.0, 100.0, -1.0)], error=inconsistent + "2: negative mass")
+    # E = p gives no evidence for a mass of 100 MeV of either sign.
+    for name, particle, reason in (("negative_mass_photon", (22, 1e5, 1e5, -100.0), "2: negative mass"),
+                                   ("positive_mass_photon", (22, 1e5, 1e5, 100.0), "2: generated mass 100.000000 MeV"),
+                                   ("negative_mass_pion", (211, 2e5, 2e5, -139.57), "2: negative mass")):
+        generated(name, [muon, particle], pt_min=1e6, error=inconsistent + reason)
     pion = math.hypot(2e5, 139.57039)
     generated("boosted_pion", [muon, (211, 2e5, pion, 105.658)], pt_min=1e6,
               error=inconsistent + "2: generated mass 105.658000 MeV, but the energy fits the mass of pi+")

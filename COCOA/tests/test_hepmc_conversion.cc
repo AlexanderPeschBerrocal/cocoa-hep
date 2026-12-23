@@ -527,6 +527,18 @@ void mass_limits(Converter& converter, TruthRecordGraph& graph)
     require(convert(22, 8246.2112512353, 8246.2112512353, -1.220703125e-4) == 0., "negative rounding mass becomes 0");
     require(convert(22, 8246.2112512353, std::nextafter(8246.2112512353, 0.), unset) == 0., "unset mass becomes 0");
     require(convert(22, 8000., 8000. * (1. - 1.e-8), unset) == 0., "Pythia rounding becomes 0");
+    // A resolvable negative mass must be the one of the four-momentum: accepted
+    // if derived from E slightly below p, rejected with E = p or E above p.
+    for (const double relative : {5.e-8, 5.e-7}) {
+        const double p = 100000., energy = p * (1. - relative), derived = -std::sqrt((p - energy) * (p + energy));
+        require(convert(22, p, energy, unset) == 0. && convert(22, p, energy, derived) == 0., "derived negative mass becomes 0");
+        rejected(22, p, p, derived, "negative mass");
+        rejected(22, p, p * (1. + relative), derived, "negative mass");
+        rejected(22, p, energy, 1.5 * derived, "negative mass");
+    }
+    rejected(22, 100000., 100000., -100., "negative mass");
+    rejected(22, 100000., 100000., 100., "the energy fits the mass of gamma");
+    rejected(211, 200000., 200000., -pion, "negative mass");
     rejected(22, 100., 100., -1., "negative mass");
     rejected(22, 8000., 8000., -100., "negative mass");
     rejected(22, 8000., 7999., unset, "negative mass");
@@ -548,7 +560,8 @@ void mass_limits(Converter& converter, TruthRecordGraph& graph)
         rejected(sign * 211, p, std::hypot(p, pion), 105.658, "the energy fits the mass of pi");
         rejected(sign * 211, p, std::hypot(p, pion), 0., "the energy fits the mass of pi");
     }
-    rejected(13, p, std::hypot(p, muon), -muon, "the energy fits the mass of mu-");
+    rejected(13, p, std::hypot(p, muon), -muon, "negative mass");
+    rejected(13, p, std::hypot(p, muon), -1.e-3, "the energy fits the mass of mu-");
     // Kept: nominal mass with Pythia's rounding, and masses the energy confirms.
     for (const double relative : {0., 1.e-8, -1.e-8, 1.e-7})
         close(convert(211, p, std::hypot(p, pion) * (1. + relative), pion), pion, "nominal pion mass");
@@ -556,8 +569,9 @@ void mass_limits(Converter& converter, TruthRecordGraph& graph)
         for (const double relative : {0., 1.e-8, -1.e-8})
             require(convert(211, p, std::hypot(p, mass) * (1. + relative), mass) == mass, "mass confirmed by the energy");
     require(convert(13, 1.e7, 1.e7, 0.) == 0., "massless muon");
-    // A species that Geant4 does not know has no nominal mass to compare with.
-    close(convert(9900022, p, std::hypot(p, 100.), 100.), 100., "unknown species");
+    // A species that Geant4 does not know has no nominal mass to compare with,
+    // also if the energy misses the generated one by more than the rounding.
+    close(convert(9900022, p, std::hypot(p, 100.) * (1. + 1.e-7), 100.), 100., "unknown species");
 }
 
 void ascii_input()

@@ -127,13 +127,20 @@ static double CheckedMass(const HepMC::GenParticle &particle)
 	const auto tolerance = [](double expected) {
 		return std::max(1.e-6 * expected, std::min(1.e-3 * expected, 1.e-9));
 	};
+	// Relative energy difference that is certainly not Pythia's rounding.
+	constexpr double resolution = 3.e-8;
 	// HepMC derives a mass that was never set from the four-momentum, with a
-	// negative sign if E < p. For a massless particle the sign is random
-	// rounding: a negative mass is 0 if it changes the energy by less than the
-	// tolerance (issue #349).
+	// negative sign if E < p: m = -sqrt(p^2 - E^2). For a massless particle the
+	// sign is random rounding, and the mass is 0 if it changes the energy by
+	// less than the tolerance (issue #349). If the change is large enough to be
+	// resolved, E must also be the energy this mass stands for, sqrt(p^2 - m^2):
+	// E = p does not make a photon of -100 MeV.
 	if (mass < 0.)
 	{
-		if (std::hypot(momentum, mass) - momentum > tolerance(momentum))
+		const double shift = std::hypot(momentum, mass) - momentum;
+		if (shift > tolerance(momentum) ||
+		    (shift > resolution * momentum &&
+		     std::abs(energy - std::sqrt((momentum - mass) * (momentum + mass))) > resolution * momentum))
 			fail(": negative mass " + std::to_string(mass) + " MeV");
 		mass = 0.;
 	}
@@ -146,15 +153,14 @@ static double CheckedMass(const HepMC::GenParticle &particle)
 	// with the energy is kept, whatever the species (off-shell or massless
 	// particles). Where the energy no longer resolves the two masses the
 	// generated one is used; Geant4 warns (part0005) about large differences.
-	const double resolution = 3.e-8 * expected;
-	if (std::abs(energy - expected) > resolution)
+	if (std::abs(energy - expected) > resolution * expected)
 	{
 		const G4ParticleDefinition *species = G4ParticleTable::GetParticleTable()->FindParticle(particle.pdg_id());
 		if (species)
 		{
 			const double nominal = species->GetPDGMass() / MeV;
 			if (std::abs(mass - nominal) > 0.01 * nominal &&
-			    std::abs(energy - std::hypot(momentum, nominal)) <= resolution)
+			    std::abs(energy - std::hypot(momentum, nominal)) <= resolution * expected)
 				fail(": generated mass " + std::to_string(mass) + " MeV, but the energy fits the mass of " +
 				     species->GetParticleName() + ", " + std::to_string(nominal) + " MeV");
 		}

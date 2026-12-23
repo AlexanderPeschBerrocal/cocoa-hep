@@ -4,6 +4,7 @@
 #include "G4Box.hh"
 #include "G4Event.hh"
 #include "G4Gamma.hh"
+#include "G4MuonMinus.hh"
 #include "G4LogicalVolume.hh"
 #include "G4MesonConstructor.hh"
 #include "G4NistManager.hh"
@@ -488,6 +489,89 @@ void generated_mass(Converter& converter, TruthRecordGraph& graph)
     G4Event output;
     expect_error([&] { converter.HepMC2G4(&inconsistent, &output); },
                  "Inconsistent HepMC energy");
+}
+
+// Negative rounding-level masses (#349), soft and highly boosted particles (#224).
+void mass_limits(Converter& converter, TruthRecordGraph& graph)
+{
+    G4Gamma::Definition();
+    G4MuonMinus::Definition();
+    G4MesonConstructor().ConstructParticle();
+    auto& cuts = Config_reader_var::GetInstance().fiducial_cuts;
+    cuts.pt_min = cuts.e_min = 0.;   // simulate the soft photons
+    // The mass is not set if it is NaN: HepMC then derives it from the four-momentum.
+    const double unset = std::numeric_limits<double>::quiet_NaN();
+    const auto convert = [&](int pdg, double p, double energy, double mass) {
+        graph.clear();
+        HepMC::GenEvent input(HepMC::Units::MEV, HepMC::Units::MM);
+        // HepMC derives the mass in the constructor, not in set_momentum().
+        auto* source = new HepMC::GenParticle(HepMC::FourVector(p, 0., 0., energy), pdg, 1);
+        source->suggest_barcode(10001);
+        if (!std::isnan(mass)) source->set_generated_mass(mass);
+        vertex(input, 0.)->add_particle_out(source);
+        G4Event output;
+        converter.HepMC2G4(&input, &output);
+        require(output.GetNumberOfPrimaryVertex() == 1, "particle not simulated");
+        const auto* primary = output.GetPrimaryVertex()->GetPrimary();
+        close(primary->GetPx(), p, "momentum");
+        return primary->GetMass();
+    };
+    const auto rejected = [&](int pdg, double p, double energy, double mass, const std::string& reason) {
+        expect_error([&] { convert(pdg, p, energy, mass); }, reason);
+    };
+    const std::string inconsistent = "Inconsistent HepMC energy";
+    const double pion = 139.57, muon = 105.6583755;
+
+    // Issue #349: the photon of the report, one with the mass not set and E just
+    // below p, and rounding at the level of Pythia's boosts.
+    require(convert(22, 8246.2112512353, 8246.2112512353, -1.220703125e-4) == 0., "negative rounding mass becomes 0");
+    require(convert(22, 8246.2112512353, std::nextafter(8246.2112512353, 0.), unset) == 0., "unset mass becomes 0");
+    require(convert(22, 8000., 8000. * (1. - 1.e-8), unset) == 0., "Pythia rounding becomes 0");
+    // A resolvable negative mass must be the one of the four-momentum: accepted
+    // if derived from E slightly below p, rejected with E = p or E above p.
+    for (const double relative : {5.e-8, 5.e-7}) {
+        const double p = 100000., energy = p * (1. - relative), derived = -std::sqrt((p - energy) * (p + energy));
+        require(convert(22, p, energy, unset) == 0. && convert(22, p, energy, derived) == 0., "derived negative mass becomes 0");
+        rejected(22, p, p, derived, "negative mass");
+        rejected(22, p, p * (1. + relative), derived, "negative mass");
+        rejected(22, p, energy, 1.5 * derived, "negative mass");
+    }
+    rejected(22, 100000., 100000., -100., "negative mass");
+    rejected(22, 100000., 100000., 100., "the energy fits the mass of gamma");
+    rejected(211, 200000., 200000., -pion, "negative mass");
+    rejected(22, 100., 100., -1., "negative mass");
+    rejected(22, 8000., 8000., -100., "negative mass");
+    rejected(22, 8000., 7999., unset, "negative mass");
+    rejected(211, 500., std::hypot(500., pion), -pion, "negative mass");
+    rejected(211, 1000., 1000., -std::numeric_limits<double>::infinity(), inconsistent);
+
+    // Issue #224, soft photons: zero energy, a factor of 10, 0.05 %; consistent
+    // ones pass, also with a rounding error of 1e-10 MeV.
+    rejected(22, 5.e-7, 0., 0., inconsistent);
+    rejected(22, 1.e-6, 1.e-7, 0., inconsistent);
+    rejected(22, 1.e-3, 1.0005e-3, 0., inconsistent);
+    rejected(22, 1.e-12, 0., 0., inconsistent);
+    for (const double p : {5.e-7, 1.e-6, 1.e-3, 0.5}) require(convert(22, p, p, 0.) == 0., "soft photon");
+    require(convert(22, 1.e-6, 1.e-6 + 1.e-10, 0.) == 0., "rounding of a soft photon");
+
+    // Issue #224, boosted: the energy fits the nominal mass, not the generated one.
+    const double p = 200000.;
+    for (const double sign : {1., -1.}) {
+        rejected(sign * 211, p, std::hypot(p, pion), 105.658, "the energy fits the mass of pi");
+        rejected(sign * 211, p, std::hypot(p, pion), 0., "the energy fits the mass of pi");
+    }
+    rejected(13, p, std::hypot(p, muon), -muon, "negative mass");
+    rejected(13, p, std::hypot(p, muon), -1.e-3, "the energy fits the mass of mu-");
+    // Kept: nominal mass with Pythia's rounding, and masses the energy confirms.
+    for (const double relative : {0., 1.e-8, -1.e-8, 1.e-7})
+        close(convert(211, p, std::hypot(p, pion) * (1. + relative), pion), pion, "nominal pion mass");
+    for (const double mass : {0., 105.658, 300.})
+        for (const double relative : {0., 1.e-8, -1.e-8})
+            require(convert(211, p, std::hypot(p, mass) * (1. + relative), mass) == mass, "mass confirmed by the energy");
+    require(convert(13, 1.e7, 1.e7, 0.) == 0., "massless muon");
+    // A species that Geant4 does not know has no nominal mass to compare with,
+    // also if the energy misses the generated one by more than the rounding.
+    close(convert(9900022, p, std::hypot(p, 100.) * (1. + 1.e-7), 100.), 100., "unknown species");
 }
 
 void ascii_input()
@@ -1041,6 +1125,7 @@ int main(int argc, char** argv)
         else if (name == "angular_order") angular_order(converter, graph);
         else if (name == "overlapping_family") overlapping_family(converter, graph);
         else if (name == "generated_mass") generated_mass(converter, graph);
+        else if (name == "mass_limits") mass_limits(converter, graph);
         else if (name == "ascii_input") ascii_input();
         else if (name == "ascii_records") ascii_records(converter, graph);
         else if (name == "vertex_finiteness") vertex_finiteness(converter, graph);

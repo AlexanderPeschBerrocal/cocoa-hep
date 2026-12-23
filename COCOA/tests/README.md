@@ -187,7 +187,9 @@ on the order of the particles, and a particle with inconsistent energy,
 momentum and mass must stop the run also if a cut would drop it (issue #218).
 With `dR_cut` set, photons just inside and exactly on the cut must be kept and
 photons just outside dropped, in φ, η and across φ = π, also for a cut of 1e-10
-(issue #223).
+(issue #223). Photons with a rounding-level negative mass must be simulated (issue
+#349), a clearly negative mass and a 200 GeV pion with the mass of a muon must
+stop the run (issue #224), and `node_m` must be the signed invariant mass (issue #225).
 
 The tracker-backing suite (about 2 minutes) checks the paper-1 geometry of
 `config_minbias.json`: no ID-support iron, and 39 backing volumes (9 barrel
@@ -598,7 +600,22 @@ ancestry, excessive depth, valid merged DAGs, and helper recovery after errors.
 - If both an ancestor and a descendant are selected, only the ancestor is
   emitted; Geant4 transports/decays that branch. Independent particles remain.
 - The generated mass and three-momentum define the primary's dynamical state.
-  Input energy must agree with `hypot(|p|, mass)` within `1e-9 * max(1 MeV, E)`.
+  Input energy must agree with `hypot(|p|, mass)` to a relative 1e-6 (Pythia's
+  boosts miss it by up to about 1e-8). Below 1 keV an absolute 1e-9 MeV is allowed, but
+  never more than 0.1 % (issue #224).
+- A negative generated mass counts as 0 if `hypot(|p|, mass)` differs from |p|
+  by less than that tolerance: HepMC derives a mass that was never set from the
+  four-momentum, with a random sign for photons (issue #349). If the difference
+  exceeds a relative 3e-8, E must also agree with `sqrt(|p|² - mass²)`, the
+  energy such a mass stands for, to that precision: a 100 GeV photon with E = |p| and a mass of
+  -100 MeV is rejected. Any other negative mass is rejected too.
+- At a high boost the energy hardly depends on the mass. If the energy misses the
+  generated mass by more than a relative 3e-8 but fits the nominal mass of the
+  species, and the two masses differ by more than 1 %, the event is rejected, e.g. a
+  200 GeV pion with the mass of a muon (issue #224). A mass confirmed by the energy
+  is kept, whatever the species. The limit of an energy check: above about
+  E = 4000 m the energy does not resolve the masses 0 and m; the generated mass is used, and
+  Geant4 warns (`part0005`) if it differs from the nominal one.
   Nonfinite, negative-mass/energy or inconsistent states fail rather than being
   silently replaced with the nominal PDG mass. Generator masses are already
   converted to MeV with the rest of the event.

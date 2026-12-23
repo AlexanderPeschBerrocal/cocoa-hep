@@ -36,6 +36,8 @@
 #include "G4RunManager.hh"
 #include "G4LorentzVector.hh"
 #include "G4Event.hh"
+#include "G4ParticleDefinition.hh"
+#include "G4ParticleTable.hh"
 #include "G4PrimaryParticle.hh"
 #include "G4PrimaryVertex.hh"
 #include "G4TransportationManager.hh"
@@ -100,26 +102,70 @@ G4bool HepMCG4Interface::CheckVertexInsideWorld(const G4ThreeVector &pos) const
 		return true;
 }
 
-// Throws if energy, momentum and generated mass of a particle do not agree.
+// Checks energy, momentum and generated mass of a particle against each other
+// and returns the mass for Geant4, which takes the momentum and this mass.
+// Throws if they do not agree. The check is for broken input: units, or mass or
+// energy from another particle.
 //
-// Pythia's boosted four-vectors are consistent only to double rounding after
-// many operations: in minimum bias about one particle in 10^5 events misses
-// sqrt(p^2 + m^2) by a relative 1e-8 (a 570 MeV pi+ by 5e-6 MeV). Pythia itself
-// warns only above 1e-6 (Check:epTolWarn). The Geant4 primary takes the
-// momentum and the generated mass, so its energy is consistent either way; the
-// check is for broken input (units, mass or energy from another particle).
-static void CheckFourMomentum(const HepMC::GenParticle &particle)
+// Tolerance: Pythia's boosted four-vectors are consistent only to double
+// rounding after many operations: in minimum bias about one particle in 10^5
+// events misses sqrt(p^2 + m^2) by a relative 1e-8 (a 570 MeV pi+ by 5e-6 MeV).
+// Pythia itself warns only above 1e-6 (Check:epTolWarn). Very soft particles may
+// miss it by 1e-9 MeV, but never by more than 0.1 % (issue #224).
+static double CheckedMass(const HepMC::GenParticle &particle)
 {
 	const HepMC::FourVector &mom = particle.momentum();
-	const double mass = particle.generated_mass();
+	const double energy = mom.e();
 	const double momentum = std::hypot(std::hypot(mom.px(), mom.py()), mom.pz());
-	const double expected_energy = std::hypot(momentum, mass);
-	const double tolerance = 1.e-6 * std::max(1., expected_energy);
-	if (!std::isfinite(momentum) || !std::isfinite(mass) || mass < 0. ||
-	    !std::isfinite(expected_energy) || !std::isfinite(mom.e()) ||
-	    mom.e() < 0. || std::abs(mom.e() - expected_energy) > tolerance)
+	double mass = particle.generated_mass();
+	const auto fail = [&](const std::string &reason) {
 		throw std::runtime_error("Inconsistent HepMC energy/momentum/generated mass for particle " +
-		                         std::to_string(particle.barcode()));
+		                         std::to_string(particle.barcode()) + reason);
+	};
+	if (!std::isfinite(momentum) || !std::isfinite(mass) || !std::isfinite(energy) || energy < 0.)
+		fail("");
+	const auto tolerance = [](double expected) {
+		return std::max(1.e-6 * expected, std::min(1.e-3 * expected, 1.e-9));
+	};
+	// Relative energy difference that is certainly not Pythia's rounding.
+	constexpr double resolution = 3.e-8;
+	// HepMC derives a mass that was never set from the four-momentum, with a
+	// negative sign if E < p: m = -sqrt(p^2 - E^2). For a massless particle the
+	// sign is random rounding, and the mass is 0 if it changes the energy by
+	// less than the tolerance (issue #349). If the change is large enough to be
+	// resolved, E must also be the energy this mass stands for, sqrt(p^2 - m^2):
+	// E = p does not make a photon of -100 MeV.
+	if (mass < 0.)
+	{
+		const double shift = std::hypot(momentum, mass) - momentum;
+		if (shift > tolerance(momentum) ||
+		    (shift > resolution * momentum &&
+		     std::abs(energy - std::sqrt((momentum - mass) * (momentum + mass))) > resolution * momentum))
+			fail(": negative mass " + std::to_string(mass) + " MeV");
+		mass = 0.;
+	}
+	const double expected = std::hypot(momentum, mass);
+	if (!std::isfinite(expected) || std::abs(energy - expected) > tolerance(expected))
+		fail("");
+	// At a high boost the energy hardly depends on the mass, and a wrong mass
+	// passes the tolerance. Reject it if the energy rules it out beyond Pythia's
+	// rounding, but fits the nominal mass of the species. A mass that agrees
+	// with the energy is kept, whatever the species (off-shell or massless
+	// particles). Where the energy no longer resolves the two masses the
+	// generated one is used; Geant4 warns (part0005) about large differences.
+	if (std::abs(energy - expected) > resolution * expected)
+	{
+		const G4ParticleDefinition *species = G4ParticleTable::GetParticleTable()->FindParticle(particle.pdg_id());
+		if (species)
+		{
+			const double nominal = species->GetPDGMass() / MeV;
+			if (std::abs(mass - nominal) > 0.01 * nominal &&
+			    std::abs(energy - std::hypot(momentum, nominal)) <= resolution * expected)
+				fail(": generated mass " + std::to_string(mass) + " MeV, but the energy fits the mass of " +
+				     species->GetParticleName() + ", " + std::to_string(nominal) + " MeV");
+		}
+	}
+	return mass;
 }
 
 void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
@@ -213,7 +259,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			if (counted)
 			{
 				// Also particles that the cuts remove enter the sums (issue #218).
-				CheckFourMomentum(**vpitr);
+				CheckedMass(**vpitr);
 				m_truthrecordgraph.CountGenerated(energy);
 			}
 			if ((*vpitr)->momentum().perp() < 1000.*config_json_var.fiducial_cuts.pt_min)
@@ -302,8 +348,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 		{
 			HepMC::FourVector mom = pptr->momentum();
 			int pdgcode = pptr->pdg_id();
-			const double mass = pptr->generated_mass();
-			CheckFourMomentum(*pptr);
+			const double mass = CheckedMass(*pptr);
 			// Set the dynamical mass before momentum; the momentum setter then
 			// calculates kinetic energy using the generator mass, not the PDG mass.
 			G4PrimaryParticle *g4prim = new G4PrimaryParticle(pdgcode);

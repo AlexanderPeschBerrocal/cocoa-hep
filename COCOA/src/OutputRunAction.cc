@@ -149,6 +149,7 @@ void OutputRunAction::BeginOfRunAction(const G4Run *run)
 	outTree_low = new TTree(outTree_name, outTree_name);
 	Truth_record_data &truth_record = Truth_record_data::GetInstance();
 	truth_record.set_event_tree_branches(outTree_low);
+	truth_record_graph.set_generator_branches(outTree_low);
 
 
 	if (config_var.Type_of_running == "Standard")

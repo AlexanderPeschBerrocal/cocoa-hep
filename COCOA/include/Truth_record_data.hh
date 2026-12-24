@@ -154,6 +154,10 @@ private:
     double m_lambda           = 0.0;
     int    m_n_scatters       = 0;
     bool   m_left_tracker     = false;
+    // The track started outside the tracker region, e.g. a decay product started
+    // inside the calorimeter (issue #61): it does not reach the calorimeter face
+    // from the tracker, so m_calo_reached stays 0.
+    bool   m_started_outside  = false;
     // Calorimeter-face state of the current track at that first exit.
     int           m_calo_reached = 0;
     double        m_calo_e       = 0.0;

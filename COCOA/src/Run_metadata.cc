@@ -8,6 +8,7 @@
 #include "Track_limits.hh"
 #include "GeometryMaterialWriter.hh"
 #include "Truth_record_data.hh"
+#include "TruthRecordGraph.hh"
 
 #include "G4BooleanSolid.hh"
 #include "G4DisplacedSolid.hh"
@@ -251,6 +252,7 @@ long long Run_metadata::RunKey()
 void Run_metadata::BeginRun()
 {
     Track_limits::Get().Reset();
+    TruthRecordGraph::GetInstance().run_summary = {};
     g_start_time_utc = NowUtc();
     Config_reader_var::GetInstance().run_key = RunKey();
 }
@@ -341,6 +343,27 @@ void Run_metadata::Write(int n_events_processed)
     double calorimeter_start_kill_ekin = limits.calorimeter_start_kill_ekin;
     Long64_t n_calo_deposits_outside_cells = limits.calo_deposits_outside_cells;
     double calo_deposits_outside_cells_mev = limits.calo_deposits_outside_cells_mev;
+    // Generator weights (issue #112) and particles without a Geant4 start (#61).
+    const TruthRecordGraph::RunSummary &generator = TruthRecordGraph::GetInstance().run_summary;
+    std::string gen_weight_names;
+    {
+        Json::Value names(Json::arrayValue);
+        for (const std::string &name : generator.weight_names)
+            names.append(name);
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        gen_weight_names = Json::writeString(writer, names);
+    }
+    Long64_t n_generator_particles_lost = generator.n_lost;
+    double generator_particles_lost_e = generator.e_lost;
+    if (generator.n_lost > 0)
+    {
+        std::ostringstream message;   // std::cout keeps the format of other output
+        message << generator.n_lost << " generator particles (" << generator.e_lost
+                << " MeV) passed the cuts but were not simulated: no origin in the tracker region, or a"
+                << " start outside the world (gen_n_lost)";
+        std::cout << "COCOA: warning: " << message.str() << std::endl;
+    }
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
     int use_id_support = config.use_ID_support;
@@ -429,6 +452,9 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("killed_calorimeter_start_ekin_mev", &calorimeter_start_kill_ekin, "killed_calorimeter_start_ekin_mev/D");
     run_info.Branch("n_calo_deposits_outside_cells", &n_calo_deposits_outside_cells, "n_calo_deposits_outside_cells/L");
     run_info.Branch("calo_deposits_outside_cells_mev", &calo_deposits_outside_cells_mev, "calo_deposits_outside_cells_mev/D");
+    run_info.Branch("gen_weight_names", &gen_weight_names);
+    run_info.Branch("n_generator_particles_lost", &n_generator_particles_lost, "n_generator_particles_lost/L");
+    run_info.Branch("generator_particles_lost_e_mev", &generator_particles_lost_e, "generator_particles_lost_e_mev/D");
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
     run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");

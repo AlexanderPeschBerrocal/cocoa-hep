@@ -177,6 +177,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 	// converts the vertex's fourth coordinate (ct), which becomes time below.
 	hepmcevt->use_units(HepMC::Units::MEV, HepMC::Units::MM);
 	TruthRecordGraph::validate_event(*hepmcevt);
+	m_truthrecordgraph.SetGeneratorEvent(*hepmcevt);
 	// Validate the complete record before cuts or ancestry traversal. A bad
 	// time must not enter Geant4, and invalid coordinates must not be silently
 	// discarded by world/production-radius checks (including ancestor vertices).
@@ -248,7 +249,8 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			// generator final-state particles and those removed by the
 			// remaining fiducial cuts (gen_* branches, issue #47). Neutrinos
 			// are never simulated and are not counted; the selection itself is
-			// unchanged (a neutrino can still promote its ancestor below).
+			// unchanged: a neutrino that passes the cuts still starts the ancestor
+			// of a late decay below, e.g. the K+ of K+ -> mu+ nu.
 			if (fabs((*vpitr)->momentum().eta()) > config_json_var.fiducial_cuts.eta_max)
 			{
 				continue;
@@ -290,13 +292,35 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			// A particle produced outside the tracker region (r or |z|) is
 			// replaced by its ancestors produced inside it, on every parent
 			// branch (issue #48); otherwise it is selected itself.
-			const std::vector<HepMC::GenParticle *> ancestors = m_truthrecordgraph.simulated_ancestors(*vpitr);
-			if (ancestors.empty())
+			// Particles that Geant4 does not know are replaced by their decay
+			// products; a final-state particle has none, and would be missing
+			// from the output without a message (issue #61). An invisible one,
+			// e.g. a neutralino, leaves no signal: it is skipped and counted.
+			const HepMC::GenParticle *unknown = nullptr;
+			const std::vector<HepMC::GenParticle *> ancestors = m_truthrecordgraph.simulated_ancestors(*vpitr, &unknown);
+			if (unknown && TruthRecordGraph::is_invisible(unknown->pdg_id()))
 			{
-				throw std::runtime_error("No ancestor with a valid production vertex was found for HepMC particle " +
-				                         std::to_string((*vpitr)->barcode()));
+				if (m_truthrecordgraph.run_summary.invisible_species.insert(unknown->pdg_id()).second)
+					G4cout << "COCOA: warning: final-state particles with PDG ID " << unknown->pdg_id()
+					       << " are invisible and not simulated; they are counted in gen_n_lost" << G4endl;
+				// In the truth graph, like a neutrino.
+				const HepMC::FourVector& pos = (*vpitr)->production_vertex()->position();
+				if (config_json_var.Save_truth_particle_graph &&
+				    CheckVertexInsideWorld(G4ThreeVector(pos.x(), pos.y(), pos.z()) * mm))
+				{
+					m_truthrecordgraph.add_to_vector(*vpitr, m_truthrecordgraph.m_interesting_particles);
+					m_truthrecordgraph.add_all_moving_parents(*vpitr, m_truthrecordgraph.m_interesting_particles);
+				}
 			}
+			else if (unknown)
+				throw std::runtime_error("HepMC event " + std::to_string(hepmcevt->event_number()) +
+				                         ": final-state particle " + std::to_string(unknown->barcode()) +
+				                         " passes the fiducial cuts, but Geant4 cannot transport its species (PDG ID " +
+				                         std::to_string(unknown->pdg_id()) + ")");
 
+			// Without any start (e.g. a particle from outside the tracker
+			// region without parents) it is skipped and counted (gen_n_lost).
+			bool started = false;
 			for (HepMC::GenParticle *pptr : ancestors)
 			{
 				// The selected ancestor can start inside the world even when its
@@ -318,6 +342,7 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 				{
 					continue;
 				}
+				started = true;
 
 				// Deduplicate over the whole event: separate descendant vertices can
 				// select the same ancestor. Group by the selected production vertex.
@@ -328,6 +353,8 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 					selected_vertices.push_back({production_vertex, {}});
 				selected_vertices[inserted.first->second].second.push_back(pptr);
 			}
+			if (!started && counted)
+				m_truthrecordgraph.CountLost(energy);
 		}
 	}
 

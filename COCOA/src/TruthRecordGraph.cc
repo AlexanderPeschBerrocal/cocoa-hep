@@ -1,6 +1,12 @@
 #include "TruthRecordGraph.hh"
 #include "OutputRunAction.hh"
 
+#include "G4DecayTable.hh"
+#include "G4IonTable.hh"
+#include "G4ParticleDefinition.hh"
+#include "G4ParticleTable.hh"
+#include "G4ios.hh"
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -30,6 +36,42 @@ public:
     }
     ~AncestryGuard() { active.erase(particle); }
 };
+
+// Geant4 creates the definition of a nucleus heavier than the alpha when it is
+// first needed. Until then FindParticle() does not find it, so ask the ion table,
+// which creates it; otherwise the result would depend on the events before.
+const G4ParticleDefinition* Definition(const HepMC::GenParticle* particle)
+{
+    const int pdg = particle->pdg_id();
+    G4ParticleTable* table = G4ParticleTable::GetParticleTable();
+    const G4ParticleDefinition* definition = table->FindParticle(pdg);
+    // PDG ID 10LZZZAAAI. Geant4 would also create a nucleus with Z > A.
+    const int Z = pdg / 10000 % 1000, A = pdg / 10 % 1000;
+    if (definition || pdg / 100000000 != 10 || Z < 1 || Z > A)
+        return definition;
+    G4IonTable::GetIonTable()->GetIon(pdg);
+    // Looked up again by PDG ID, as G4PrimaryParticle does: Geant4 has the
+    // proton only as 2212, not as the nucleus 1000010010.
+    return table->FindParticle(pdg);
+}
+
+// Geant4 makes a track of a primary only if it has a definition that is not
+// short-lived without decay channels (G4PrimaryTransformer::IsGoodForTrack).
+// It drops the others without a message (issue #61).
+bool CanStart(const HepMC::GenParticle* particle)
+{
+    const G4ParticleDefinition* definition = Definition(particle);
+    return definition && (!definition->IsShortLived() || definition->GetDecayTable());
+}
+
+// For an intermediate decay product of an unknown particle: Geant4 can also
+// transport and decay it in place of the generator. Otherwise (resonances, or
+// heavy hadrons without decay channels in Geant4) its own products are started.
+bool CanReplace(const HepMC::GenParticle* particle)
+{
+    const G4ParticleDefinition* definition = Definition(particle);
+    return definition && !definition->IsShortLived() && (definition->GetPDGStable() || definition->GetDecayTable());
+}
 }
 
 void TruthRecordGraph::validate_event(const HepMC::GenEvent& event)
@@ -94,10 +136,44 @@ void TruthRecordGraph::clear()
 	node_decz.clear();
 	edge_start.clear();
 	edge_end.clear();
-	gen_n_final = gen_n_dropped = 0;
+	gen_n_final = gen_n_dropped = gen_n_lost = 0;
+	gen_event_number = -1;
+	gen_weights.clear();
+	gen_cross_section = gen_cross_section_error = std::numeric_limits<double>::quiet_NaN();
 	m_final_energies.clear();
 	m_dropped_energies.clear();
-	gen_e_final = gen_e_dropped = 0;
+	m_lost_energies.clear();
+	gen_e_final = gen_e_dropped = gen_e_lost = 0;
+}
+
+void TruthRecordGraph::SetGeneratorEvent(const HepMC::GenEvent &event)
+{
+	gen_event_number = event.event_number();
+	gen_weights = event.weights().weights();
+	const HepMC::GenCrossSection *cross_section = event.cross_section();
+	if (cross_section && cross_section->is_set())
+	{
+		gen_cross_section = cross_section->cross_section();
+		gen_cross_section_error = cross_section->cross_section_error();
+	}
+	const std::vector<std::string> names = event.weights().weight_names();
+	if (!run_summary.has_weight_names)
+	{
+		run_summary.has_weight_names = true;
+		run_summary.weight_names = names;
+	}
+	else if (names != run_summary.weight_names)
+	{
+		const auto list = [](const std::vector<std::string> &values) {
+			std::string text;
+			for (const std::string &value : values)
+				text += (text.empty() ? "'" : ", '") + value + "'";
+			return std::to_string(values.size()) + " weights" + (text.empty() ? "" : " (" + text + ")");
+		};
+		throw std::runtime_error("HepMC event " + std::to_string(gen_event_number) + " has " + list(names) +
+		                         ", but the first event of the run has " + list(run_summary.weight_names) +
+		                         ": the weight names are written once per run (RunInfo.gen_weight_names)");
+	}
 }
 
 void TruthRecordGraph::SumGeneratedEnergies()
@@ -107,13 +183,26 @@ void TruthRecordGraph::SumGeneratedEnergies()
 		return std::accumulate(energies.begin(), energies.end(), 0.);
 	};
 	const double e_final = sum(m_final_energies);
-	// The dropped particles are a subset, so their sum is not larger.
+	// The dropped and lost particles are subsets, so their sums are not larger.
 	const double e_dropped = sum(m_dropped_energies);
+	const double e_lost = sum(m_lost_energies);
 	if (e_final > std::numeric_limits<float>::max())
 		throw std::runtime_error("HepMC energy sum (gen_e_final) out of range: " + std::to_string(gen_n_final) +
 		                         " particles");
 	gen_e_final = static_cast<float>(e_final);
 	gen_e_dropped = static_cast<float>(e_dropped);
+	gen_e_lost = static_cast<float>(e_lost);
+	run_summary.n_lost += gen_n_lost;
+	run_summary.e_lost += e_lost;
+}
+
+bool TruthRecordGraph::is_invisible(int pdgid)
+{
+	// Graviton, dark matter (spin 0, 1/2, 1), sneutrinos, lightest neutralino,
+	// gravitino and heavy right-handed neutrinos.
+	static const std::set<int> species = {39, 51, 52, 53, 1000012, 1000014, 1000016, 1000022, 1000039,
+	                                      9900012, 9900014, 9900016};
+	return species.count(std::abs(pdgid)) > 0;
 }
 
 bool TruthRecordGraph::isCharmHadron(int pdgid)
@@ -195,47 +284,83 @@ bool TruthRecordGraph::produced_inside(const HepMC::GenParticle *particle) const
 	return r <= m_max_radius && std::abs(position.z()) <= m_max_abs_z;
 }
 
-void TruthRecordGraph::collect_ancestors(HepMC::GenParticle *particle,
+bool TruthRecordGraph::collect_ancestors(HepMC::GenParticle *particle,
                                          std::vector<HepMC::GenParticle *> &found,
-                                         std::set<const HepMC::GenParticle *> &visited)
+                                         std::map<const HepMC::GenParticle *, bool> &visited)
 {
 	static thread_local std::set<const HepMC::GenParticle*> active;
 	AncestryGuard guard(active, particle);
 
+	bool replace = false;
 	for (HepMC::GenVertex::particle_iterator
 			 parent = particle->production_vertex()->particles_begin(HepMC::parents);
 		 parent != particle->production_vertex()->particles_end(HepMC::parents); ++parent)
 	{
 		// A parent reached before on another path was handled there; one on
 		// the active path is a cycle, which the guard reports.
-		if (!visited.insert(*parent).second && !active.count(*parent))
+		const auto known = visited.find(*parent);
+		if (known != visited.end() && !active.count(*parent))
+		{
+			replace = replace || known->second;
 			continue;
+		}
+		bool replace_parent = false;
 		// Incoming beam particles (status 4, with or without a production
 		// vertex) cannot supply a Geant4 origin; neither can a particle
 		// without a production vertex. A parentless particle with a
 		// production vertex in a hand-written event can.
 		if (!(*parent)->production_vertex() || (*parent)->status() == 4)
-			continue;
-		if (produced_inside(*parent))
+			;
+		else if (produced_inside(*parent))
 		{
-			add_to_vector(*parent, found);
-			continue;
+			if (CanStart(*parent))
+				add_to_vector(*parent, found);
+			else
+			{
+				replace_parent = true;
+				if (run_summary.replaced_species.insert((*parent)->pdg_id()).second)
+					G4cout << "COCOA: warning: Geant4 cannot transport generator particles with PDG ID "
+					       << (*parent)->pdg_id() << "; their decay products are started instead" << G4endl;
+			}
 		}
-		// Every parent branch is followed: a late vertex with several
-		// parents keeps all of them, not only the first (issue #48).
-		collect_ancestors(*parent, found, visited);
+		else
+		{
+			// Every parent branch is followed: a late vertex with several
+			// parents keeps all of them, not only the first (issue #48).
+			replace_parent = collect_ancestors(*parent, found, visited);
+			if (replace_parent && CanReplace(*parent))
+			{
+				add_to_vector(*parent, found);
+				replace_parent = false;
+			}
+		}
+		visited[*parent] = replace_parent;
+		replace = replace || replace_parent;
 	}
+	return replace;
 }
 
-std::vector<HepMC::GenParticle *> TruthRecordGraph::simulated_ancestors(HepMC::GenParticle *particle)
+std::vector<HepMC::GenParticle *> TruthRecordGraph::simulated_ancestors(HepMC::GenParticle *particle,
+                                                                       const HepMC::GenParticle **unknown)
 {
+	if (unknown)
+		*unknown = nullptr;
 	if (!particle || !particle->production_vertex())
 		return {};
-	if (produced_inside(particle))
-		return {particle};
 	std::vector<HepMC::GenParticle *> found;
-	std::set<const HepMC::GenParticle *> visited;
-	collect_ancestors(particle, found, visited);
+	bool start_itself = produced_inside(particle);
+	if (!start_itself)
+	{
+		std::map<const HepMC::GenParticle *, bool> visited;
+		start_itself = collect_ancestors(particle, found, visited);
+	}
+	if (start_itself)
+	{
+		if (CanStart(particle))
+			add_to_vector(particle, found);
+		else if (found.empty() && unknown)
+			*unknown = particle;
+	}
 	return found;
 }
 
@@ -575,4 +700,14 @@ void TruthRecordGraph::set_tree_branches(TTree *outTree)
 	outTree->Branch("gen_e_final", &gen_e_final, "gen_e_final/F");
 	outTree->Branch("gen_n_dropped", &gen_n_dropped, "gen_n_dropped/I");
 	outTree->Branch("gen_e_dropped", &gen_e_dropped, "gen_e_dropped/F");
+	outTree->Branch("gen_n_lost", &gen_n_lost, "gen_n_lost/I");
+	outTree->Branch("gen_e_lost", &gen_e_lost, "gen_e_lost/F");
+}
+
+void TruthRecordGraph::set_generator_branches(TTree *outTree)
+{
+	outTree->Branch("gen_event_number", &gen_event_number, "gen_event_number/I");
+	outTree->Branch("gen_weights", &gen_weights);
+	outTree->Branch("gen_cross_section_pb", &gen_cross_section, "gen_cross_section_pb/D");
+	outTree->Branch("gen_cross_section_error_pb", &gen_cross_section_error, "gen_cross_section_error_pb/D");
 }

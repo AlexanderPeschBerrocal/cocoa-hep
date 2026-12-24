@@ -92,7 +92,8 @@ name are rejected in the same way; `test_input_checks.py` covers them (issue
 header-only, have the wrong number of columns, a field that is not a finite
 number, decreasing bin edges, or an efficiency outside [0, 1] or a negative
 resolution stop the run before any event without an output file (issue #182:
-an empty efficiency table gave an invalid histogram and exit 0). A valid run,
+an empty efficiency table gave an invalid histogram and exit 0). The same holds for
+PFlow templates with a negative width, a repeated or a missing bin (issue #32). A valid run,
 also with a relative output name and a CRLF table with a blank line, must still
 exit with 0.
 
@@ -549,9 +550,12 @@ ctest --test-dir "$BUILD" -R '^calo_binning$' --output-on-failure
 ```
 
 `test_csv_reader` (same option, `ctest -R '^csv_reader$'`) checks the histograms
-made from the calibration tables: every row of the shipped tracking tables,
-byte-order mark, CRLF and blank lines, and the rejected forms: no header, trailing
-commas, contents outside the float range, edges at or above 1e11 (issue #270).
+made from the calibration tables: every row of the shipped tracking tables
+and PFlow templates (the first template row was skipped, issue #32), byte-order
+mark, CRLF and blank lines, and the rejected forms: tracking tables without a
+header, trailing commas, contents outside the float range, edges at or above
+1e11 (issue #270), and templates with negative values, repeated or missing bins
+or a lowest edge above 0.
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

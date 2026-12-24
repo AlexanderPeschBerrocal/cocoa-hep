@@ -250,6 +250,24 @@ def main():
         expect_failure("table " + name, result, f"invalid calibration table ./tracking_configuration/{table}")
         expect_failure("table " + name, result, fragment)
         assert not (folder / "out.root").exists(), f"table {name}: output file created"
+    # PFlow templates (issue #32): a negative width, a repeated and a missing bin.
+    mean, std = "pflow_mean_template.csv", "pflow_std_template.csv"
+    shipped = (cocoa / "pflow_configuration" / std).read_text().splitlines(keepends=True)
+    bad_templates = [
+        ("negative_width", std, "0,0,0,-1\n", "line 1: value -1 at edge 0, 0, 0 must be >= 0"),
+        ("duplicate", mean, "x,y,z,mean\n0,0,0,0.4\n0,0,0,0.9\n", "line 3: the same bin edges as line 2"),
+        ("first_row_missing", std, "".join(shipped[1:]), "no row for the bin edges 0, 0, 0"),
+        ("template_comma", mean, "0,0,0,0.4,\n", "line 1: expected 4 columns, found 5"),
+    ]
+    for name, table, content, fragment in bad_templates:
+        folder = workdir("template_" + name, ("tracking_configuration",))
+        shutil.copytree(cocoa / "pflow_configuration", folder / "pflow_configuration")
+        (folder / "pflow_configuration" / table).write_text(content)
+        result, _ = run(folder, folder / "out.root")
+        expect_failure("template " + name, result, f"invalid calibration table ./pflow_configuration/{table}")
+        expect_failure("template " + name, result, fragment)
+        assert not (folder / "out.root").exists(), f"template {name}: output file created"
+    print(f"PASS invalid PFlow templates ({len(bad_templates)} cases): rejected before events, no output file", flush=True)
     print(f"PASS invalid tracking tables ({len(bad_tables)} cases): rejected before events, no output file", flush=True)
 
     # --- Write failure during the run --------------------------------------------

@@ -277,6 +277,17 @@ and `particle_e` = |p|. Do not use `node_m` as the mass of a `particle_*` row
 particle, or 22 for the track of a conversion leg, see below), `topo_*`, `true_jet_*`, `topo_jet_*`,
 graph-edge branches, and, if enabled, `pflow_*`, `pflow_jet_*` and `supercluster_*`.
 
+Particle flow (key `Particle_flow` in the configuration) subtracts from the
+clusters of a track the energy expected from
+`pflow_configuration/pflow_mean_template.csv` and `pflow_std_template.csv`: mean and
+width of E/p. Each row has the lower bin edges in pT (MeV), |η| and the layer of
+highest energy density, and the value. A header line is optional; every
+combination of the edges must appear once, and each column of edges must start at 0.
+Before issue #32 the first row of these files, which have no header, was skipped:
+for |η| < 0.5 and layer 0 every pT bin had the value of the next one, and above
+30 GeV nothing was subtracted, so the energy was counted in the track and again as a
+neutral object. `pflow_*` and `pflow_jet_*` of such events differ from earlier files.
+
 Topo-clusters follow a 4-2-0 scheme on |E|/σ (σ: `Noise_in_ECAL`/`Noise_in_HCAL`
 of the cell's layer; thresholds `TopoClustering.sigma_threshold_for_seed_cells`,
 `..._neighboring_cells`, `..._last_cells`). Neighbours and perimeter cells of

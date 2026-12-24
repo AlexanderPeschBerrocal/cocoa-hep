@@ -63,7 +63,7 @@ public:
     float epsilon_matched;
     float rho_matched;
     float Eref;
-    float LHED;
+    int LHED;
 };
 
 

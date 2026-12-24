@@ -293,4 +293,11 @@ if(COCOA_BUILD_UNIT_TESTS)
   # Reads the shipped tables from the source directory.
   add_test(NAME csv_reader COMMAND test_csv_reader WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   set_tests_properties(csv_reader PROPERTIES TIMEOUT 30)
+  # Links the objects of the application, without its main().
+  add_executable(test_particle_flow tests/test_particle_flow.cc
+    $<FILTER:$<TARGET_OBJECTS:COCOA>,EXCLUDE,COCOAMain>)
+  target_link_libraries(test_particle_flow $<TARGET_PROPERTY:COCOA,LINK_LIBRARIES>)
+  # Reads the default configuration and the templates from the source directory.
+  add_test(NAME particle_flow COMMAND test_particle_flow WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+  set_tests_properties(particle_flow PROPERTIES TIMEOUT 60)
 endif()

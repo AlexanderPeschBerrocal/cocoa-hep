@@ -53,6 +53,9 @@ public:
     static std::tuple<float, float> energy_div_momentum_template(float pt, int lhed, float eta);
     void subst_from_cell(Cell &cell, float fraction, std::vector<Particle_flow_var> pflow_objs);
     void modified_topoclusters(std::vector<Particle_flow_var> &topoclust_pflow_obj);
+    // Fraction of a Gaussian of width sigma in eta and phi around the track
+    // that lies inside the cell.
+    static double cell_weight(Cell &cell, double track_eta, double track_phi, double sigma);
     static float phi_distance(float phi_1, float phi_2);
     static float R_distance_func(float phi_1, float eta_1, float phi_2, float eta_2, float sigma_phi = 1, float sigma_eta = 1);
 
@@ -101,18 +104,8 @@ public:
             if (cell->get_label() == track.index_of_closest_topoclusters.front())
             {
                 int idx = cell->get_layer();
-                float deta_min = fabs(cell->get_abs_min_eta() - eta.at(idx));
-                float deta_max = fabs(cell->get_abs_max_eta() - eta.at(idx));
-                float dphi_min = fabs(cell->get_abs_min_phi() - phi.at(idx));
-                float dphi_max = fabs(cell->get_abs_max_phi() - phi.at(idx));
-                if (dphi_min > M_PI)
-                    dphi_min -= 2 * M_PI;
-                if (dphi_max > M_PI)
-                    dphi_max -= 2 * M_PI;
                 float lhed = fabs(cell->get_total_energy()) / cell_volume(*cell, geometry_);
-                float weight_var = 0.25 * fabs(erf(deta_min / (sqrt(2) * constant)) - erf(deta_max / (sqrt(2) * constant))) *
-                                fabs(erf(dphi_min / (sqrt(2) * constant)) - erf(dphi_max / (sqrt(2) * constant)));
-                cell->set_energy_dencity(lhed * weight_var);
+                cell->set_energy_dencity(lhed * cell_weight(*cell, eta.at(idx), phi.at(idx), constant));
 
                 if (idx >= num_ECAL_layers)
                     idx = num_ECAL_layers;

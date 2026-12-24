@@ -21,8 +21,8 @@ public:
     std::vector<float> rho_list;
     std::vector<float> sigma_phi_list;
     std::vector<float> sigma_eta_list;
-    float Eref;
-    float LHED;
+    std::vector<float> E_div_p_template_list;
+    std::vector<int>   LHED_list;
     std::vector <float> E_p_prime_list;
     std::vector <float> E_p_second_list;
     std::vector <float> deltaRPrime_prime_list;

@@ -288,6 +288,18 @@ for |η| < 0.5 and layer 0 every pT bin had the value of the next one, and above
 30 GeV nothing was subtracted, so the energy was counted in the track and again as a
 neutral object. `pflow_*` and `pflow_jet_*` of such events differ from earlier files.
 
+`track_lhed` is the layer (0 to the number of ECAL layers; the last value stands for the
+whole HCAL) in which the energy density of the matched cluster around the track rises
+most. Each cell counts with the fraction of a Gaussian of width `Moliere_radius` around
+the track that lies in the cell. Before issue #32 the distances to the cell edges had no
+sign, so the cell containing the track got too little weight, down to 0 with the track at
+its centre. A track is matched to the closest cluster if its distance is below the
+`delta_Rprime_threshold` of the first edge of `momentum_delta_Rprime_threshold` (MeV)
+that is not below its momentum, or the last threshold above all edges. Before issue #32
+tracks below the first edge got the threshold of the second one (1.25 instead of 2.4 up
+to 2 GeV). Both change `track_lhed`, `pflow_*` and `pflow_jet_*`. The shipped templates
+were not derived again.
+
 Topo-clusters follow a 4-2-0 scheme on |E|/σ (σ: `Noise_in_ECAL`/`Noise_in_HCAL`
 of the cell's layer; thresholds `TopoClustering.sigma_threshold_for_seed_cells`,
 `..._neighboring_cells`, `..._last_cells`). Neighbours and perimeter cells of
@@ -484,6 +496,13 @@ when the key is absent; the tables of this document), `Detector_Response`,
 `PFlow_debug` or `PFlow_debug_E_p_template`. Any other value stops the run with
 status 1 before an event is simulated (issue #114: an unknown value wrote only
 `event_id` and `run_seed`, with status 0).
+
+`PFlow_debug_E_p_template` writes the input of the particle-flow templates, one row per
+charged pion with a usable track that deposited more than 20 % of its energy:
+`pion_in_tracks_list` (row in `track_*`), `pion_pt`, `pion_eta`, `E_div_p_template`
+(energy of the clusters within ΔR < 0.4 of the track, divided by its momentum) and
+`LHED` (as `track_lhed`). Before issue #32 the last two were one number per event (type
+`float`): the value of the last pion, with the E/p of the earlier pions partly added.
 
 ```jsonc
 "Fiducial_cuts": {

@@ -59,11 +59,19 @@ a number became 0, which switches a limit off).
 The generator-input suite (about 20 seconds) runs the same cases through the
 executable: late decays of unknown particles, an unknown final-state particle,
 neutralinos in the final state, a carbon nucleus in the first event, photons
-that start in the calorimeter and cross the tracker, an orphan particle, weighted and unweighted HepMC files, Pythia with biased phase
+that start in the calorimeter and cross the tracker, photons that come back from
+the calorimeter (issue #216), an orphan particle, weighted and unweighted HepMC files, Pythia with biased phase
 space and the particle gun. It also merges two weighted files, checks that files
 with other weight names are not merged, and checks
 that the validator accepts all outputs and reports corrupted `gen_*` values
 (issues #61, #112).
+
+The calibration-table suite (about 15 seconds) runs 16 muons with track smearing
+in three working directories, two with the shipped tables and one with the q/p
+widths set to zero (issue #102). The recorded `calibration_*` fields and `run_key`
+must be the same for the first two and differ for the third, the recorded text
+and MD5 must be those of the files, `compare_outputs.py` and `merge_outputs.py`
+must name the difference, and the validator must report corrupted fields.
 
 The run-failure suite (about 15 seconds) checks that failed runs exit with
 status 1 and a `COCOA: fatal error` message: an output path in a missing or
@@ -539,6 +547,11 @@ cmake -S COCOA -B "$BUILD" -DWITH_GEANT4_UIVIS=OFF -DCOCOA_BUILD_UNIT_TESTS=ON
 cmake --build "$BUILD" --target test_calo_binning
 ctest --test-dir "$BUILD" -R '^calo_binning$' --output-on-failure
 ```
+
+`test_csv_reader` (same option, `ctest -R '^csv_reader$'`) checks the histograms
+made from the calibration tables: every row of the shipped tracking tables,
+byte-order mark, CRLF and blank lines, and the rejected forms: no header, trailing
+commas, contents outside the float range, edges at or above 1e11 (issue #270).
 
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the

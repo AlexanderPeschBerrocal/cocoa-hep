@@ -116,7 +116,7 @@ antinuclei heavier than the anti-alpha, so those stop the run.
 | `particle_track_length` | float | Total track length. |
 | `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its first exit from the region. A track that re-enters the region adds nothing. |
 | `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region, up to the first exit from the region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
-| `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region or leave through the \|η\| > `calorimeter_max_abs_eta` opening have 0, and so do primaries that start outside the tracker region (decay products of a species unknown to Geant4, see above), even if they cross the tracker and enter the calorimeter again: they may have lost energy in the calorimeter before. The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
+| `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region before their first exit, or first leave it through the \|η\| > `calorimeter_max_abs_eta` opening have 0, and so do primaries that start outside the tracker region (decay products of a species unknown to Geant4, see above), even if they cross the tracker and enter the calorimeter again: they may have lost energy in the calorimeter before. The flag describes the first exit only: a primary that enters the calorimeter and comes back keeps 1 and its values, also if it then ends in the tracker (`particle_end_in_tracker` 1), so the end point does not give the flag (issue #216). The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
 | `particle_calo_px`, `_py`, `_pz` | float | Momentum at the same point, i.e. the direction in which the primary enters the calorimeter; NaN if `particle_calo_reached` is 0. The magnetic field ends at r ≈ 1167 mm (standard tracker), inside the calorimeter radius. Missing in files made before issue #345. |
 
 ## `conv_vtx_*`: photon conversions
@@ -369,7 +369,7 @@ A file written by COCOA has one entry; a file merged with
 | `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). Nested macros are expanded: the commands of a `/control/execute` macro appear in its place, the `/control/execute` line itself does not (issue #309). |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
-| `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
+| `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed), `calibration_md5` (since issue #102, so the same job has another key than before) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
 | `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (never 0) with the mapping of `root_random_seed_version`. `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
 | `root_random_seed_version` | int | 2 since issue #257: run seeds 1 to 2³² − 1 have different ROOT seeds. Other run seeds (0, negative, 2³² and above) share them and give a warning in the log. Files with a `root_random_seed` but without this field have version 1, where two run seeds could give the same ROOT seed and so the same noise (e.g. 12158 and 16372). The mappings are in `include/Root_random_seed.hh` and, for both versions, in `util/validate_output.py`. The noise and smearing of a `run_seed` differ between the versions; to reproduce a version-1 file, use the COCOA commit in its `RunInfo`. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. (`--nevents 0` is a setup-only run that writes no ROOT file.) |
@@ -396,6 +396,9 @@ A file written by COCOA has one entry; a file merged with
 | `gen_weight_names` | string | Names of the values in `gen_weights` as a JSON list, e.g. `["nominal","scale_up"]`; `[]` without weights. HepMC2 names unnamed weights "0", "1", ... An event with other names than the first event stops the run (issue #112). |
 | `n_generator_particles_lost`, `generator_particles_lost_e_mev` | int64, double | Sums of `gen_n_lost` and of the lost energies over the run (issue #61). |
 | `n_calo_deposits_outside_cells`, `calo_deposits_outside_cells_mev` | int64, double | Energy deposits (Geant4 steps) in a calorimeter cell volume that map to no readout cell and are lost, and their energy after the sampling-fraction correction. Expected 0; before issue #103 steps starting on the \|η\| = 3 boundary of the endcap (and at η = +3 or φ = 2π exactly) were lost this way. Missing in older files. |
+| `calibration_md5` | string | MD5 over the paths (as in `calibration_tables`) and the MD5 of all calibration tables, in that order, one `path=md5` line each. Equal for equal tables, wherever the job ran. COCOA reads the tables relative to the working directory, so an outdated copy there changes the results; before issue #102 the output did not show that. |
+| `calibration_tables` | string | The tracking resolution and efficiency tables and the PFlow templates as read, as a JSON list of objects with `path` (relative to the working directory), `md5` and `text` (the full content; bytes that are not UTF-8 are replaced by U+FFFD). Written in every running mode, also where the tables are not applied: `Standard` tracks are not smeared (issue #29). |
+| `calibration_paths` | string | Resolved absolute paths of the same tables, as a JSON list. Provenance only: `compare_outputs.py` and `merge_outputs.py` ignore it. |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 when COCOA builds no backing (no inner detector, or a tracker imported with `Tracker_gdml`, whatever the imported volumes are called, issue #202). |
 | `tracker_gdml_file`, `tracker_gdml_md5`, `tracker_gdml_volumes`, `tracker_gdml_name_prefix` | string | Tracker imported from a GDML file (`Geometry_definition.Tracker_gdml`, [gdml_tracker.md](gdml_tracker.md)): resolved path, MD5 of the file, the placed volumes (comma-separated) and the name prefix; empty with COCOA's own tracker. |
@@ -432,7 +435,8 @@ one HepMC file run with the same seed (`first_event` 0 and 2, say) both number
 their events from 0. `run_key` differs between them because their
 `macro_applied` differs. Two files with the same `run_key` come from the same
 inputs: reruns of one job, which contain the same events if the COCOA version is
-the same. The key identifies input files by path, not by content. Nested macros
+the same. The key identifies HepMC input files by path, not by content; the calibration
+tables and an imported GDML tracker enter by content. Nested macros
 enter through their commands, which `macro_applied` lists (issue #309).
 
 The `*_material_idx` and `*_volume_idx` columns index the `Materials` and
@@ -456,7 +460,7 @@ position. Every event must belong to a `RunInfo` row of its file, and
 `(run_key, event_id)` must be unique across the inputs, so the same run given
 twice is rejected. The output holds the events and `RunInfo` rows of all
 inputs in the given order and `Materials` and `Volumes` once. Other `RunInfo`
-differences (configuration, COCOA commit) are reported but do not stop the
+differences (configuration, calibration tables, COCOA commit) are reported but do not stop the
 merge. For each event, `util/validate_output.py` uses the generator, truth
 graph setting and secondary photon conversion threshold of the `RunInfo`
 row identified by its `run_key`.
@@ -839,6 +843,8 @@ Mapping of the former photon branches:
   - the run-level trees, and `run_seed` of every event against `RunInfo`;
     every `RunInfo` field has a value in every row; `root_random_seed` is the one
     that belongs to `run_seed`, and exists in every file with a `run_key`;
+    `calibration_*` all or none (files from before #102), with the MD5 values
+    that belong to the recorded tables;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
     both or neither (files from before #171), and both if there is a `run_key`;
     the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in

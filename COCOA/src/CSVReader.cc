@@ -4,21 +4,19 @@
 #include <string>
 #include <fstream>
 #include <sstream>
-#include <iostream>
-#include "G4ios.hh"
+
+#include "TMD5.h"
 
 #include <cmath>
+#include <filesystem>
+#include <system_error>
 #include <vector>
 
 namespace
 {
-// Reads the data rows of a calibration table (the first line is a header and
-// is skipped) and rejects what used to give an invalid histogram while the run
-// still succeeded (issue #182): a missing, unreadable, empty or header-only
-// file, a row with the wrong number of columns, and a field that is not a
-// finite number. Blank lines are ignored. Errors name the file and line and
-// are reported by main() as "COCOA: fatal error", exit status 1, before any
-// event.
+// Upper edge of the last bin of every axis.
+constexpr double kLastEdge = 100000000000;
+
 std::string Number(double value)
 {
     std::ostringstream text;
@@ -26,46 +24,90 @@ std::string Number(double value)
     return text.str();
 }
 
-std::vector<std::vector<double>> ReadTable(const std::string &filename, std::size_t columns)
+// All comma-separated fields of a line, also an empty one after a trailing
+// comma (std::getline drops that one, issue #270).
+std::vector<std::string> Fields(const std::string &line)
 {
-    std::ifstream fin(filename);
-    if (!fin)
-        throw std::runtime_error("cannot open " + filename +
-                                 " (COCOA reads it relative to the working directory; run from the build directory)");
+    std::vector<std::string> fields;
+    std::size_t begin = 0;
+    for (std::size_t comma; (comma = line.find(',', begin)) != std::string::npos; begin = comma + 1)
+        fields.push_back(line.substr(begin, comma - begin));
+    fields.push_back(line.substr(begin));
+    return fields;
+}
+
+// The field is one number, with blanks around it at most.
+bool ParseNumber(const std::string &field, double &value)
+{
+    std::size_t used = 0;
+    try { value = std::stod(field, &used); }
+    catch (const std::exception &) { return false; }
+    return field.find_first_not_of(" \t", used) == std::string::npos;
+}
+
+// Reads the data rows of a calibration table and rejects what used to give an
+// invalid histogram while the run still succeeded (issues #182, #270): an empty
+// or header-only file, a row with the wrong number of columns, a field that is
+// not a finite number, and a value that a float histogram cannot hold. The first
+// line is a header and is skipped. With check_header it must be one: a table
+// without a header would lose its first bin. Blank lines are ignored. Errors name
+// the file and line and are reported by main() as "COCOA: fatal error", exit
+// status 1, before any event.
+std::vector<std::vector<double>> ReadTable(const std::string &filename, const std::string &text, std::size_t columns,
+                                           bool check_header)
+{
     auto fail = [&](long line, const std::string &reason) {
         throw std::runtime_error("invalid calibration table " + filename +
                                  (line > 0 ? " line " + std::to_string(line) : std::string()) + ": " + reason);
     };
+    const std::string expected = "expected " + std::to_string(columns) + " columns, found ";
     std::vector<std::vector<double>> rows;
+    std::istringstream input(text);
     std::string line;
     long number = 0;
-    for (; std::getline(fin, line); ++number)
+    while (std::getline(input, line))
     {
-        if (number == 0)
-            continue; // header
+        ++number;
+        if (number == 1 && line.compare(0, 3, "\xEF\xBB\xBF") == 0)
+            line.erase(0, 3); // UTF-8 byte-order mark
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
+        const std::vector<std::string> fields = Fields(line);
+        if (number == 1)
+        {
+            if (!check_header)
+                continue;
+            double value = 0.;
+            for (const std::string &field : fields)
+                if (ParseNumber(field, value))
+                    fail(1, "'" + field + "' is a number, but the first line must be a header with column names "
+                            "(it is not read as data)");
+            if (fields.size() != columns)
+                fail(1, "the header must name " + std::to_string(columns) + " columns, found " +
+                            std::to_string(fields.size()));
+            continue;
+        }
         if (line.find_first_not_of(" \t") == std::string::npos)
             continue;
+        if (fields.size() != columns)
+            fail(number, expected + std::to_string(fields.size()));
         std::vector<double> row;
-        std::stringstream fields(line);
-        for (std::string word; std::getline(fields, word, ',');)
+        for (const std::string &field : fields)
         {
-            std::size_t used = 0;
             double value = 0.;
-            try { value = std::stod(word, &used); }
-            catch (const std::exception &) { used = 0; }
-            if (used == 0 || word.find_first_not_of(" \t", used) != std::string::npos || !std::isfinite(value))
-                fail(number + 1, "'" + word + "' is not a finite number");
+            if (!ParseNumber(field, value) || !std::isfinite(value))
+                fail(number, "'" + field + "' is not a finite number");
             row.push_back(value);
         }
-        if (row.size() != columns)
-            fail(number + 1, "expected " + std::to_string(columns) + " columns, found " +
-                                 std::to_string(row.size()));
+        // The bin contents are float; the edges are double and end at kLastEdge.
+        const float content = static_cast<float>(row.back());
+        if (std::isinf(content) || (content == 0.f && row.back() != 0.))
+            fail(number, "value " + fields.back() + " is outside the range of a float");
+        for (std::size_t i = 0; i + 1 < columns; ++i)
+            if (!(row[i] < kLastEdge))
+                fail(number, "bin edge " + fields[i] + " must be below 1e11");
         rows.push_back(row);
     }
-    if (fin.bad())
-        fail(0, "read error");
     if (rows.empty())
         fail(0, number == 0 ? "the file is empty" : "the file has no data rows");
     return rows;
@@ -77,10 +119,48 @@ CSVReader::CSVReader()
     FillTrackingConfig();
 }
 
+const CSVReader::Table &CSVReader::Load(const std::string &filename)
+{
+    std::ifstream fin(filename, std::ios::binary);
+    if (!fin)
+        throw std::runtime_error("cannot open " + filename +
+                                 " (COCOA reads it relative to the working directory; run from the build directory)");
+    // The recorded text is the one that is parsed, also if the file changes later.
+    Table table;
+    table.path = filename;
+    char buffer[65536];
+    while (fin.read(buffer, sizeof(buffer)) || fin.gcount() > 0)
+        table.text.append(buffer, fin.gcount());
+    if (fin.bad())
+        throw std::runtime_error("invalid calibration table " + filename + ": read error");
+    std::error_code error;
+    table.resolved_path = std::filesystem::canonical(filename, error).string();
+    if (error)
+        table.resolved_path = std::filesystem::absolute(filename).string();
+    TMD5 md5;
+    md5.Update(reinterpret_cast<const UChar_t *>(table.text.data()), table.text.size());
+    md5.Final();
+    table.md5 = md5.AsString();
+    m_tables.push_back(table);
+    return m_tables.back();
+}
+
+std::string CSVReader::TablesMD5() const
+{
+    TMD5 md5;
+    for (const Table &table : m_tables)
+    {
+        const std::string record = table.path + "=" + table.md5 + "\n";
+        md5.Update(reinterpret_cast<const UChar_t *>(record.data()), record.size());
+    }
+    md5.Final();
+    return md5.AsString();
+}
+
 void CSVReader::read_record(TH1F &hist, std::string filename, double min_value, double max_value)
 {
     // Rows: lower bin edge, value. The last bin extends to 1e11.
-    const std::vector<std::vector<double>> value = ReadTable(filename, 2);
+    const std::vector<std::vector<double>> value = ReadTable(filename, Load(filename).text, 2, true);
     const int nbins = value.size();
     std::vector<Double_t> xEdges(nbins + 1);
     for (int i = 0; i < nbins; i++)
@@ -95,9 +175,7 @@ void CSVReader::read_record(TH1F &hist, std::string filename, double min_value, 
                                      (std::isinf(max_value) ? ">= " + Number(min_value)
                                                             : "in [" + Number(min_value) + ", " + Number(max_value) + "]"));
     }
-    xEdges[nbins] = 100000000000; //inf
-    if (!(xEdges[nbins] > xEdges[nbins - 1]))
-        throw std::runtime_error("invalid calibration table " + filename + ": last bin edge must be below 1e11");
+    xEdges[nbins] = kLastEdge;
     hist = TH1F(filename.c_str(), "h1", nbins, xEdges.data());
     for (int i = 1; i <= nbins; i++)
         hist.SetBinContent(i, value[i - 1][1]);
@@ -105,17 +183,17 @@ void CSVReader::read_record(TH1F &hist, std::string filename, double min_value, 
 
 void CSVReader::read_record(TH3F &hist, std::string filename)
 {
-    // Rows: x, y, z, value. (Like the TH1 tables, the first line is skipped;
-    // see issue #32 for the template files.)
-    const std::vector<std::vector<double>> value = ReadTable(filename, 4);
+    // Rows: x, y, z, value. The first line is skipped without a check: the
+    // shipped template files have no header and lose their first row (issue #32).
+    const std::vector<std::vector<double>> value = ReadTable(filename, Load(filename).text, 4, false);
     int nbins = value.size();
 
     int num_x_bins = 1;
     int num_y_bins = 1;
     int num_z_bins = 1;
-    float buff_x = value.at(0).at(0);
-    float buff_y = value.at(0).at(1);
-    float buff_z = value.at(0).at(2);
+    double buff_x = value.at(0).at(0);
+    double buff_y = value.at(0).at(1);
+    double buff_z = value.at(0).at(2);
     for (int i = 0; i < nbins; i++)
     {
         if (buff_x < value.at(i).at(0))
@@ -161,9 +239,9 @@ void CSVReader::read_record(TH3F &hist, std::string filename)
         yEdges[i_y] = value.at(i).at(1);
         zEdges[i_z] = value.at(i).at(2);
     }
-    xEdges[num_x_bins] = 100000000000;
-    yEdges[num_y_bins] = 100000000000;
-    zEdges[num_z_bins] = 100000000000;
+    xEdges[num_x_bins] = kLastEdge;
+    yEdges[num_y_bins] = kLastEdge;
+    zEdges[num_z_bins] = kLastEdge;
 
     const char *char_name = filename.c_str();
     hist = TH3F(char_name, "h3", num_x_bins, xEdges, num_y_bins, yEdges, num_z_bins, zEdges);
@@ -218,6 +296,7 @@ void CSVReader::FillTrackingConfig()
     // In the order of TablePaths(). Resolutions are non-negative widths, the
     // efficiency a probability.
     const std::vector<std::string> &path = TablePaths();
+    m_tables.clear();
     read_record(hits_sigma_A0, path[0], 0.);
     read_record(hits_sigma_Z0, path[1], 0.);
     read_record(hits_sigma_QP, path[2], 0.);

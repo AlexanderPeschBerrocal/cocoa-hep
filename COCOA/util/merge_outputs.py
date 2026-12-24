@@ -50,7 +50,7 @@ RUN_TABLES = ("Materials", "Volumes")
 # RunInfo fields that differ between the jobs of one sample by nature (macro_applied
 # holds the seed and first_event of the job).
 PER_JOB = {"run_seed", "run_key", "root_random_seed", "command_line", "output_path", "config_path", "macro_applied",
-           "macro_path", "start_time_utc", "end_time_utc", "host", "n_events_requested", "n_events_processed",
+           "macro_path", "calibration_paths", "start_time_utc", "end_time_utc", "host", "n_events_requested", "n_events_processed",
            "n_tracks_killed_field_length", "killed_field_length_ekin_mev", "n_tracks_killed_step_limit",
            "killed_step_limit_ekin_mev", "n_tracks_killed_neutron_ekin", "killed_neutron_ekin_ekin_mev",
            "n_tracks_killed_time", "killed_time_ekin_mev", "n_tracks_killed_calorimeter_entry",

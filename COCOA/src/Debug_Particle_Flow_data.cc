@@ -17,8 +17,8 @@ void Debug_Particle_Flow_data::set_tree_branches(TTree *outTree, std::string Typ
 	
     if (type_of_runnig == "PFlow_debug_E_p_template")
     {
-        outTree->Branch("E_div_p_template", &Eref, "Eref/F");
-		outTree->Branch("LHED", &LHED, "LHED/F");
+        outTree->Branch("E_div_p_template", "vector<float>", &E_div_p_template_list);
+		outTree->Branch("LHED", "vector<int>", &LHED_list);
         outTree->Branch("pion_sigma_phi", "vector<float>",                    &sigma_phi_list);
 	    outTree->Branch("pion_sigma_eta", "vector<float>",                    &sigma_eta_list);
     }
@@ -50,8 +50,8 @@ void Debug_Particle_Flow_data::clear()
     rho_list.clear();
     sigma_phi_list.clear();
     sigma_eta_list.clear();
-    Eref = 0;
-    LHED = 0;
+    E_div_p_template_list.clear();
+    LHED_list.clear();
     E_p_prime_list.clear();
     E_p_second_list.clear();
     deltaRPrime_prime_list.clear();
@@ -77,8 +77,8 @@ void Debug_Particle_Flow_data::fill_var()
         sigma_eta_list.push_back(ipion.sigma_eta);
         if (type_of_runnig == "PFlow_debug_E_p_template")
         {
-            Eref = ipion.Eref;
-            LHED = ipion.LHED;
+            E_div_p_template_list.push_back(ipion.Eref);
+            LHED_list.push_back(ipion.LHED);
         }
         else if (type_of_runnig == "PFlow_debug")
         {

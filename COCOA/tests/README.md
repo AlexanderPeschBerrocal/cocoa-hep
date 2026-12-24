@@ -557,6 +557,14 @@ header, trailing commas, contents outside the float range, edges at or above
 1e11 (issue #270), and templates with negative values, repeated or missing bins
 or a lowest edge above 0.
 
+`test_particle_flow` (same option, `ctest -R '^particle_flow$'`) checks the
+particle-flow code on single tracks, cells and clusters (issue #32): the Gaussian
+weight of a cell for tracks inside, on the edges and outside, also across
+phi = 0 and ±pi, and that the weights add up to 1; the layer of highest energy
+density; the matching threshold on both sides of each momentum edge; and one E/p
+and layer per pion in the output of `PFlow_debug_E_p_template` for zero, one and
+two pions in both orders.
+
 The CMake package-path suite (about 1 minute, configure only, needs the
 `GEANT4_DIR`, `ROOT_DIR` and `TBB_DIR` of `setup_cvmfs.sh`) makes the
 Geant4, ROOT and TBB installations available under a second path and checks

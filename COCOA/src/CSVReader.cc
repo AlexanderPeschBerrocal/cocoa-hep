@@ -55,7 +55,7 @@ bool ParseNumber(const std::string &field, double &value)
 // not a finite number, and a value that a float histogram cannot hold. The first
 // line is a header if it has no number. With need_header it must be one; without,
 // it can also be the first data row, which was always skipped before (issue #32).
-// Blank lines are ignored. Errors name the file and line and are reported by
+// Blank lines are ignored, also before the header. Errors name the file and line and are reported by
 // main() as "COCOA: fatal error", exit status 1, before any event.
 [[noreturn]] void Fail(const std::string &filename, long line, const std::string &reason)
 {
@@ -77,7 +77,7 @@ std::vector<Row> ReadTable(const std::string &filename, const std::string &text,
     std::istringstream input(text);
     std::string line;
     long number = 0;
-    bool header = false;
+    bool started = false;
     while (std::getline(input, line))
     {
         ++number;
@@ -85,8 +85,12 @@ std::vector<Row> ReadTable(const std::string &filename, const std::string &text,
             line.erase(0, 3); // UTF-8 byte-order mark
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
+        if (line.find_first_not_of(" \t") == std::string::npos)
+            continue;
         const std::vector<std::string> fields = Fields(line);
-        if (number == 1)
+        const bool first = !started; // the first line that is not blank
+        started = true;
+        if (first)
         {
             std::string numeric;
             double value = 0.;
@@ -94,19 +98,16 @@ std::vector<Row> ReadTable(const std::string &filename, const std::string &text,
                 if (numeric.empty() && ParseNumber(field, value))
                     numeric = field;
             if (!numeric.empty() && need_header)
-                fail(1, "'" + numeric + "' is a number, but the first line must be a header with column names "
+                fail(number, "'" + numeric + "' is a number, but the first line must be a header with column names "
                         "(it is not read as data)");
-            header = numeric.empty();
+            if (numeric.empty())
+            {
+                if (fields.size() != columns)
+                    fail(number, "the header must name " + std::to_string(columns) + " columns, found " +
+                                     std::to_string(fields.size()));
+                continue;
+            }
         }
-        if (number == 1 && header)
-        {
-            if (fields.size() != columns)
-                fail(1, "the header must name " + std::to_string(columns) + " columns, found " +
-                            std::to_string(fields.size()));
-            continue;
-        }
-        if (line.find_first_not_of(" \t") == std::string::npos)
-            continue;
         if (fields.size() != columns)
             fail(number, expected + std::to_string(fields.size()));
         std::vector<double> row;

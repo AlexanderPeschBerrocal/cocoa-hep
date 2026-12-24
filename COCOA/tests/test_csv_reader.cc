@@ -117,8 +117,28 @@ int main()
                              "low,1.0\n700,0.5\n", "-1e3,1\n700,0.5\n", "nan,1\n700,0.5\n"})
         rejected<TH1F>(reader, text, "line 1: '");
     rejected<TH1F>(reader, "0,1.0\n700,0.5\n", "the first line must be a header");
-    for (const char *text : {"\n0,1.0\n", "pt\n0,1.0\n", "pt,eff,\n0,1.0\n", "pt;eff\n0,1.0\n"})
+    for (const char *text : {"pt\n0,1.0\n", "pt,eff,\n0,1.0\n", "pt;eff\n0,1.0\n"})
         rejected<TH1F>(reader, text, "line 1: the header must name 2 columns");
+    // Blank lines before the first line: ignored, and counted in the messages.
+    for (const char *blank : {"\n", "\r\n", " \t\n\n", "\xEF\xBB\xBF\n"})
+    {
+        const std::string b = blank;
+        TH1F table;
+        reader.read_record(table, write(b + "pt,eff\n0,1.0\n700,0.5\n"));
+        require(table.GetNbinsX() == 2 && at(table, 0.) == 1. && at(table, 700.) == 0.5, "blank line before a header");
+        rejected<TH1F>(reader, b + "0,1.0\n700,0.5\n", "the first line must be a header");
+        for (const char *header : {"", "x,y,z,v\n"})
+        {
+            TH3F grid;
+            reader.read_record(grid, write(b + header + "0,0,0,1\n5,0,0,2\n"));
+            require(grid.GetNbinsX() == 2 && grid.GetBinContent(1, 1, 1) == 1 && grid.GetBinContent(2, 1, 1) == 2,
+                    "blank line before a template");
+        }
+    }
+    rejected<TH1F>(reader, "\n0,1.0\n", "line 2: '0' is a number");
+    rejected<TH3F>(reader, "\n\n0,0,0\n", "line 3: expected 4 columns, found 3");
+    rejected<TH3F>(reader, "\nx,y\n0,0,0,1\n", "line 2: the header must name 4 columns, found 2");
+    rejected<TH1F>(reader, "\n", "the file has no data rows");
     rejected<TH1F>(reader, "", "the file is empty");
     rejected<TH1F>(reader, "pt,eff\n\n", "the file has no data rows");
 

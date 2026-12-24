@@ -1,4 +1,5 @@
 #include "Run_metadata.hh"
+#include "CSVReader.hh"
 #include "Root_random_seed.hh"
 #include "VolumeRoles.hh"
 
@@ -240,6 +241,8 @@ long long Run_metadata::RunKey()
     add("geometry_variation_json", config.tracker_variation.json);
     add("tracker_gdml_md5", config.tracker_gdml.md5);
     add("macro_applied", config.macro_applied);
+    // Content, not only the path relative to the working directory (issue #102).
+    add("calibration_md5", CSVReader::GetInstance().TablesMD5());
     add("run_seed", std::to_string(config.run_seed));
     UChar_t digest[16];
     md5.Final(digest);
@@ -364,6 +367,26 @@ void Run_metadata::Write(int n_events_processed)
                 << " start outside the world (gen_n_lost)";
         std::cout << "COCOA: warning: " << message.str() << std::endl;
     }
+    // Tracking and PFlow tables, as read (issue #102). The paths of the job are
+    // separate, so that the other two fields are equal for equal tables.
+    std::string calibration_md5 = CSVReader::GetInstance().TablesMD5();
+    std::string calibration_tables, calibration_paths;
+    {
+        Json::Value tables(Json::arrayValue), paths(Json::arrayValue);
+        for (const CSVReader::Table &table : CSVReader::GetInstance().Tables())
+        {
+            Json::Value entry;
+            entry["path"] = table.path;
+            entry["md5"] = table.md5;
+            entry["text"] = table.text;
+            tables.append(entry);
+            paths.append(table.resolved_path);
+        }
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        calibration_tables = Json::writeString(writer, tables);
+        calibration_paths = Json::writeString(writer, paths);
+    }
     int use_inner_detector = config.use_inner_detector;
     int use_detailed_tracker_material = config.use_detailed_tracker_material;
     int use_id_support = config.use_ID_support;
@@ -455,6 +478,9 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("gen_weight_names", &gen_weight_names);
     run_info.Branch("n_generator_particles_lost", &n_generator_particles_lost, "n_generator_particles_lost/L");
     run_info.Branch("generator_particles_lost_e_mev", &generator_particles_lost_e, "generator_particles_lost_e_mev/D");
+    run_info.Branch("calibration_md5", &calibration_md5);
+    run_info.Branch("calibration_tables", &calibration_tables);
+    run_info.Branch("calibration_paths", &calibration_paths);
     run_info.Branch("use_inner_detector", &use_inner_detector, "use_inner_detector/I");
     run_info.Branch("use_detailed_tracker_material", &use_detailed_tracker_material, "use_detailed_tracker_material/I");
     run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");

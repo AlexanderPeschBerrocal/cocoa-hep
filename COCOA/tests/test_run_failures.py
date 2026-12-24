@@ -227,11 +227,14 @@ def main():
         assert not (folder / "out.root").exists(), f"no {missing}: output file created"
         print(f"PASS missing {missing}: rejected, no output file", flush=True)
 
-    # --- Invalid tracking tables (issue #182) -----------------------------------
+    # --- Invalid tracking tables (issues #182, #270) -----------------------------------
     efficiency = "reconstruction_efficiency.csv"
     bad_tables = [
         ("empty", efficiency, "", "the file is empty"),
         ("header_only", efficiency, "pt_min,reco eff\n", "the file has no data rows"),
+        ("no_header", efficiency, "0,1.0\n700,0.5\n", "line 1: '0' is a number, but the first line must be a header"),
+        ("trailing_comma", efficiency, "pt_min,reco eff\n0,1.0,\n700,0.5\n", "line 2: expected 2 columns, found 3"),
+        ("overflow", "d0_resolution.csv", "pt_min,sigma d0\n0,1e40\n", "line 2: value 1e40 is outside the range of a float"),
         ("columns", efficiency, "pt_min,reco eff\n0,1.0\n700,1.0,3\n", "line 3: expected 2 columns, found 3"),
         ("text", efficiency, "pt_min,reco eff\n0,1.0\n700,high\n", "line 3: 'high' is not a finite number"),
         ("nan", efficiency, "pt_min,reco eff\n0,nan\n", "line 2: 'nan' is not a finite number"),

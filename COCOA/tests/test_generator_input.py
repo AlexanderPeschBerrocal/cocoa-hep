@@ -18,6 +18,8 @@ Checks, on hand-written HepMC events run through the executable:
   recorded as the energy at the calorimeter face);
 - a photon from an orphan Z at r = 1600 mm is skipped and counted in gen_n_lost,
   gen_e_lost and RunInfo (it stopped the run);
+- photons that reach the calorimeter and come back into the tracker region keep
+  particle_calo_reached 1 and the values of their first exit (#216);
 - signed, named weights, event numbers and the cross section of the events are
   written, also in a mode without truth tables; changing only the weights
   changes only the weight columns; weight names that change within the file
@@ -122,6 +124,7 @@ def main():
     soft = json.loads(json.dumps(base))
     soft["Fiducial_cuts"].update(pt_min_gev=0.001)
     soft["Geometry_definition"]["Use_ID_support"] = False
+    outward = [[((1300, 33.3, 47.7), [(22, 2.0, 0.01 * (k - 50), 0.17) for k in range(100)])]]
     numbers = (701, 902, 1703)
     weights = [[1.0, 2.0], [3.0, 6.0], [-0.5, -1.0]]
     names = ["nominal", "scale up"]
@@ -159,6 +162,8 @@ def main():
         jobs["response"] = pool.submit(run, "response", weighted(weights), "PFlow_debug")
         jobs.update({name: pool.submit(run, name, text) for name, (text, _) in bad.items()})
         jobs["reentry"] = pool.submit(run, "reentry", hepmc(*((i, [], None, inward) for i in range(40))), config=soft)
+        jobs["returning"] = pool.submit(run, "returning", hepmc(*((i, [], None, outward) for i in range(40))),
+                                        config=dict(soft, Geometry_definition=base["Geometry_definition"]))
         swapped = hepmc((30, [2.0, 1.0], None, photon), names=names[::-1])
         jobs["swapped"] = pool.submit(run, "swapped", swapped)
         # Another file of the sample: other events, so another run_key.
@@ -180,7 +185,7 @@ def main():
             return validate.run_checks(data).failures
 
     data = {}
-    for name in [*good, "second", "swapped", "reentry"]:
+    for name in [*good, "second", "swapped", "reentry", "returning"]:
         status, log = results[name]
         assert status == 0, f"{name}: exit {status}\n{log[-1500:]}"
         data[name] = validate.load(str(output / f"{name}.root"))
@@ -215,6 +220,12 @@ def main():
     assert ak.sum(crossed) > 100 and ak.sum(lossy) > 0, (ak.sum(crossed), ak.sum(lossy))
     assert ak.all(a["particle_calo_reached"] == 0) and ak.all(np.isnan(a["particle_calo_e"])), "calorimeter face reached from outside"
     print(f"PASS {ak.sum(crossed)} photons from inside the calorimeter crossed the tracker with particle_calo_reached 0", flush=True)
+    a = data["returning"].a
+    back = (a["particle_calo_reached"] == 1) & (a["particle_end_in_tracker"] == 1)
+    assert ak.sum(back) >= 5, ak.sum(back)
+    calo_e, end_e = (ak.to_numpy(ak.flatten(a[f"particle_{k}_e"][back])) for k in ("calo", "end"))
+    assert np.all((calo_e > 0) & (end_e < calo_e)), (calo_e, end_e)
+    print(f"PASS {ak.sum(back)} photons that came back from the calorimeter keep particle_calo_reached 1", flush=True)
     a, info = data["orphan"].a, data["orphan"].run_info
     assert ak.to_list(a["gen_n_lost"]) == [1, 0, 1] and ak.to_list(a["gen_e_lost"]) == [7000.0, 0.0, 7000.0], a["gen_e_lost"]
     assert ak.to_list(ak.num(a["particle_pdgid"])) == [1, 1, 0]

@@ -22,6 +22,7 @@ Requires uproot, awkward and numpy (all available in the LCG views).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -405,6 +406,32 @@ def weight_names(run_info: dict, row: int) -> list[str] | None:
     return names if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
 
 
+CALIBRATION_FIELDS = ("calibration_md5", "calibration_tables", "calibration_paths")
+
+
+def calibration_problems(run_info: dict) -> list[str]:
+    """Why RunInfo.calibration_* do not describe the tables a run has read (#102)."""
+    problems = [f"{field} missing" for field in CALIBRATION_FIELDS if field not in run_info]
+    if problems:
+        return problems
+    for row, (total, tables, paths) in enumerate(zip(*(run_info[field] for field in CALIBRATION_FIELDS))):
+        try:
+            tables, paths = json.loads(str(tables)), json.loads(str(paths))
+            digests = [(t["path"] + "", t["md5"] + "", t["text"] + "") for t in tables]
+            if not digests or not isinstance(paths, list) or len(paths) != len(digests) or not all(isinstance(p, str) and p for p in paths):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            problems.append(f"calibration_tables or calibration_paths in row {row} is not a JSON list with one entry per table")
+            continue
+        for path, digest, text in digests:
+            # Bytes that are not UTF-8 are stored as U+FFFD; the text then has another MD5.
+            if "\ufffd" not in text and hashlib.md5(text.encode()).hexdigest() != digest:
+                problems.append(f"MD5 of {path} in row {row} does not belong to its text")
+        if hashlib.md5("".join(f"{path}={digest}\n" for path, digest, _ in digests).encode()).hexdigest() != str(total):
+            problems.append(f"calibration_md5 in row {row} does not belong to calibration_tables")
+    return problems
+
+
 def missing_rows(run_info: dict) -> list[str]:
     """RunInfo fields with fewer entries than the tree has rows."""
     n_rows = max(map(len, run_info.values()))
@@ -583,6 +610,11 @@ def run_checks(d: Data) -> Checker:
             for row, (checked, overlapping) in enumerate(zip(*(run_info[k] for k in OVERLAP_FIELDS))):
                 if overlapping > 0:
                     print(f"  note: {overlapping} of {checked} placements inside the imported tracker overlap (RunInfo row {row})")
+
+    # Files from before issue #102 have none of these.
+    if any(k in run_info for k in CALIBRATION_FIELDS):
+        problems = calibration_problems(run_info)
+        c.check(not problems, f"RunInfo.calibration_* valid ({'; '.join(problems)})")
 
     # Written since the first schema-2 file, and valid because COCOA read it.
     # Missing or unreadable means that the layer and truth-graph checks below

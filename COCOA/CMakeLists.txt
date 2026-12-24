@@ -280,11 +280,17 @@ if(COCOA_BUILD_HEPMC_TESTS)
 endif()
 
 # Header-only unit tests (no Geant4 run required).
-option(COCOA_BUILD_UNIT_TESTS "Build header-only unit tests" OFF)
+option(COCOA_BUILD_UNIT_TESTS "Build unit tests that need no events" OFF)
 if(COCOA_BUILD_UNIT_TESTS)
   enable_testing()
   add_executable(test_calo_binning tests/test_calo_binning.cc)
   target_include_directories(test_calo_binning PRIVATE ${PROJECT_SOURCE_DIR}/include)
   add_test(NAME calo_binning COMMAND test_calo_binning)
   set_tests_properties(calo_binning PROPERTIES TIMEOUT 30)
+  add_executable(test_csv_reader tests/test_csv_reader.cc src/CSVReader.cc)
+  target_include_directories(test_csv_reader PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(test_csv_reader ${ROOT_LIBRARIES})
+  # Reads the shipped tables from the source directory.
+  add_test(NAME csv_reader COMMAND test_csv_reader WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+  set_tests_properties(csv_reader PROPERTIES TIMEOUT 30)
 endif()

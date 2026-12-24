@@ -96,7 +96,7 @@ def legacy_removed(branch: str) -> bool:
         "conv_el_primary_photon_idx", "conv_el_prod_x", "conv_el_prod_y", "conv_el_prod_z")
 
 # RunInfo fields that differ between two runs of the same configuration and seed.
-PROVENANCE = {"command_line", "config_path", "output_path", "macro_path", "start_time_utc", "end_time_utc", "host",
+PROVENANCE = {"command_line", "config_path", "output_path", "macro_path", "calibration_paths", "start_time_utc", "end_time_utc", "host",
               "cocoa_git_commit", "cocoa_git_describe", "cocoa_git_dirty"}
 # Configuration keys that only name output files.
 CONFIG_PATH_KEYS = ("Output_file_path", "Geometry_json_path", "Geometry_gdml_path")

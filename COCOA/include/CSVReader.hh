@@ -16,7 +16,8 @@ class CSVReader
         // Values outside [min_value, max_value] are rejected.
         void read_record(TH1F &hist, std::string filename, double min_value = -HUGE_VAL,
                          double max_value = HUGE_VAL);
-        void read_record(TH3F &hist, std::string filename);
+        void read_record(TH3F &hist, std::string filename, double min_value = -HUGE_VAL,
+                         double max_value = HUGE_VAL);
         void FillTrackingConfig() ;
         // The tracking and PFlow tables read at the start of a run, relative
         // to the working directory. COCOAMain checks them as inputs, so that

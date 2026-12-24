@@ -7,8 +7,12 @@
 
 #include "TMD5.h"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
+#include <iterator>
+#include <map>
+#include <set>
 #include <system_error>
 #include <vector>
 
@@ -49,22 +53,31 @@ bool ParseNumber(const std::string &field, double &value)
 // invalid histogram while the run still succeeded (issues #182, #270): an empty
 // or header-only file, a row with the wrong number of columns, a field that is
 // not a finite number, and a value that a float histogram cannot hold. The first
-// line is a header and is skipped. With check_header it must be one: a table
-// without a header would lose its first bin. Blank lines are ignored. Errors name
-// the file and line and are reported by main() as "COCOA: fatal error", exit
-// status 1, before any event.
-std::vector<std::vector<double>> ReadTable(const std::string &filename, const std::string &text, std::size_t columns,
-                                           bool check_header)
+// line is a header if it has no number. With need_header it must be one; without,
+// it can also be the first data row, which was always skipped before (issue #32).
+// Blank lines are ignored, also before the header. Errors name the file and line and are reported by
+// main() as "COCOA: fatal error", exit status 1, before any event.
+[[noreturn]] void Fail(const std::string &filename, long line, const std::string &reason)
 {
-    auto fail = [&](long line, const std::string &reason) {
-        throw std::runtime_error("invalid calibration table " + filename +
-                                 (line > 0 ? " line " + std::to_string(line) : std::string()) + ": " + reason);
-    };
+    throw std::runtime_error("invalid calibration table " + filename +
+                             (line > 0 ? " line " + std::to_string(line) : std::string()) + ": " + reason);
+}
+
+struct Row
+{
+    long line;
+    std::vector<double> value;
+};
+
+std::vector<Row> ReadTable(const std::string &filename, const std::string &text, std::size_t columns, bool need_header)
+{
+    auto fail = [&](long line, const std::string &reason) { Fail(filename, line, reason); };
     const std::string expected = "expected " + std::to_string(columns) + " columns, found ";
-    std::vector<std::vector<double>> rows;
+    std::vector<Row> rows;
     std::istringstream input(text);
     std::string line;
     long number = 0;
+    bool started = false;
     while (std::getline(input, line))
     {
         ++number;
@@ -72,23 +85,29 @@ std::vector<std::vector<double>> ReadTable(const std::string &filename, const st
             line.erase(0, 3); // UTF-8 byte-order mark
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        const std::vector<std::string> fields = Fields(line);
-        if (number == 1)
-        {
-            if (!check_header)
-                continue;
-            double value = 0.;
-            for (const std::string &field : fields)
-                if (ParseNumber(field, value))
-                    fail(1, "'" + field + "' is a number, but the first line must be a header with column names "
-                            "(it is not read as data)");
-            if (fields.size() != columns)
-                fail(1, "the header must name " + std::to_string(columns) + " columns, found " +
-                            std::to_string(fields.size()));
-            continue;
-        }
         if (line.find_first_not_of(" \t") == std::string::npos)
             continue;
+        const std::vector<std::string> fields = Fields(line);
+        const bool first = !started; // the first line that is not blank
+        started = true;
+        if (first)
+        {
+            std::string numeric;
+            double value = 0.;
+            for (const std::string &field : fields)
+                if (numeric.empty() && ParseNumber(field, value))
+                    numeric = field;
+            if (!numeric.empty() && need_header)
+                fail(number, "'" + numeric + "' is a number, but the first line must be a header with column names "
+                        "(it is not read as data)");
+            if (numeric.empty())
+            {
+                if (fields.size() != columns)
+                    fail(number, "the header must name " + std::to_string(columns) + " columns, found " +
+                                     std::to_string(fields.size()));
+                continue;
+            }
+        }
         if (fields.size() != columns)
             fail(number, expected + std::to_string(fields.size()));
         std::vector<double> row;
@@ -106,11 +125,25 @@ std::vector<std::vector<double>> ReadTable(const std::string &filename, const st
         for (std::size_t i = 0; i + 1 < columns; ++i)
             if (!(row[i] < kLastEdge))
                 fail(number, "bin edge " + fields[i] + " must be below 1e11");
-        rows.push_back(row);
+        rows.push_back({number, row});
     }
     if (rows.empty())
         fail(0, number == 0 ? "the file is empty" : "the file has no data rows");
     return rows;
+}
+
+// The last column is the value, the others are bin edges.
+void CheckRange(const std::string &filename, const Row &row, double min_value, double max_value)
+{
+    const double value = row.value.back();
+    if (value >= min_value && value <= max_value)
+        return;
+    std::string edges;
+    for (std::size_t i = 0; i + 1 < row.value.size(); ++i)
+        edges += (i ? ", " : "") + Number(row.value[i]);
+    Fail(filename, row.line, "value " + Number(value) + " at edge " + edges + " must be " +
+                                 (std::isinf(max_value) ? ">= " + Number(min_value)
+                                                        : "in [" + Number(min_value) + ", " + Number(max_value) + "]"));
 }
 } // namespace
 
@@ -160,120 +193,61 @@ std::string CSVReader::TablesMD5() const
 void CSVReader::read_record(TH1F &hist, std::string filename, double min_value, double max_value)
 {
     // Rows: lower bin edge, value. The last bin extends to 1e11.
-    const std::vector<std::vector<double>> value = ReadTable(filename, Load(filename).text, 2, true);
-    const int nbins = value.size();
+    const std::vector<Row> rows = ReadTable(filename, Load(filename).text, 2, true);
+    const int nbins = rows.size();
     std::vector<Double_t> xEdges(nbins + 1);
     for (int i = 0; i < nbins; i++)
     {
-        xEdges[i] = value[i][0];
+        xEdges[i] = rows[i].value[0];
         if (i > 0 && !(xEdges[i] > xEdges[i - 1]))
-            throw std::runtime_error("invalid calibration table " + filename + ": bin edges must increase (" +
-                                     Number(xEdges[i - 1]) + " then " + Number(xEdges[i]) + ")");
-        if (value[i][1] < min_value || value[i][1] > max_value)
-            throw std::runtime_error("invalid calibration table " + filename + ": value " + Number(value[i][1]) +
-                                     " at edge " + Number(xEdges[i]) + " must be " +
-                                     (std::isinf(max_value) ? ">= " + Number(min_value)
-                                                            : "in [" + Number(min_value) + ", " + Number(max_value) + "]"));
+            Fail(filename, rows[i].line, "bin edges must increase (" + Number(xEdges[i - 1]) + " then " + Number(xEdges[i]) + ")");
+        CheckRange(filename, rows[i], min_value, max_value);
     }
     xEdges[nbins] = kLastEdge;
     hist = TH1F(filename.c_str(), "h1", nbins, xEdges.data());
     for (int i = 1; i <= nbins; i++)
-        hist.SetBinContent(i, value[i - 1][1]);
+        hist.SetBinContent(i, rows[i - 1].value[1]);
 }
 
-void CSVReader::read_record(TH3F &hist, std::string filename)
+void CSVReader::read_record(TH3F &hist, std::string filename, double min_value, double max_value)
 {
-    // Rows: x, y, z, value. The first line is skipped without a check: the
-    // shipped template files have no header and lose their first row (issue #32).
-    const std::vector<std::vector<double>> value = ReadTable(filename, Load(filename).text, 4, false);
-    int nbins = value.size();
+    // Rows: lower bin edges in x, y and z, value; one row for every combination
+    // of the edges, in any order. The last bin of each axis extends to 1e11.
+    const std::vector<Row> rows = ReadTable(filename, Load(filename).text, 4, false);
+    std::map<std::array<double, 3>, long> lines;
+    std::set<double> axes[3];
+    for (const Row &row : rows)
+    {
+        CheckRange(filename, row, min_value, max_value);
+        const auto inserted = lines.insert({{row.value[0], row.value[1], row.value[2]}, row.line});
+        if (!inserted.second)
+            Fail(filename, row.line, "the same bin edges as line " + std::to_string(inserted.first->second));
+        for (int i = 0; i < 3; ++i)
+            axes[i].insert(row.value[i]);
+    }
+    std::vector<double> edges[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        // Below the first edge the histogram would give 0 without a message.
+        if (*axes[i].begin() > 0.)
+            Fail(filename, 0, "the lowest bin edge in column " + std::to_string(i + 1) + " is " + Number(*axes[i].begin()) +
+                                  ", but the table must start at 0");
+        edges[i].assign(axes[i].begin(), axes[i].end());
+        edges[i].push_back(kLastEdge);
+    }
+    for (const double x : axes[0])
+        for (const double y : axes[1])
+            for (const double z : axes[2])
+                if (!lines.count({x, y, z}))
+                    Fail(filename, 0, "no row for the bin edges " + Number(x) + ", " + Number(y) + ", " + Number(z));
 
-    int num_x_bins = 1;
-    int num_y_bins = 1;
-    int num_z_bins = 1;
-    double buff_x = value.at(0).at(0);
-    double buff_y = value.at(0).at(1);
-    double buff_z = value.at(0).at(2);
-    for (int i = 0; i < nbins; i++)
-    {
-        if (buff_x < value.at(i).at(0))
-            num_x_bins++;
-        else if (buff_x > value.at(i).at(0))
-            num_x_bins = 1;
-        if (buff_y < value.at(i).at(1))
-            num_y_bins++;
-        else if (buff_y > value.at(i).at(1))
-            num_y_bins = 1;
-        if (buff_z < value.at(i).at(2))
-            num_z_bins++;
-        else if (buff_z > value.at(i).at(2))
-            num_z_bins = 1;
-        buff_x = value.at(i).at(0);
-        buff_y = value.at(i).at(1);
-        buff_z = value.at(i).at(2);
-    }
-    Double_t *xEdges = new Double_t[num_x_bins + 1];
-    Double_t *yEdges = new Double_t[num_y_bins + 1];
-    Double_t *zEdges = new Double_t[num_z_bins + 1];
-    int i_x = 0;
-    int i_y = 0;
-    int i_z = 0;
-    xEdges[0] = value.at(0).at(0);
-    yEdges[0] = value.at(0).at(1);
-    zEdges[0] = value.at(0).at(2);
-    for (int i = 0; i < nbins; i++)
-    {
-        if (xEdges[i_x] < value.at(i).at(0))
-            i_x++;
-        else if (xEdges[i_x] > value.at(i).at(0))
-            i_x = 0;
-        if (yEdges[i_y] < value.at(i).at(1))
-            i_y++;
-        else if (yEdges[i_y] > value.at(i).at(1))
-            i_y = 0;
-        if (zEdges[i_z] < value.at(i).at(2))
-            i_z++;
-        else if (zEdges[i_z] > value.at(i).at(2))
-            i_z = 0;
-        xEdges[i_x] = value.at(i).at(0);
-        yEdges[i_y] = value.at(i).at(1);
-        zEdges[i_z] = value.at(i).at(2);
-    }
-    xEdges[num_x_bins] = kLastEdge;
-    yEdges[num_y_bins] = kLastEdge;
-    zEdges[num_z_bins] = kLastEdge;
-
-    const char *char_name = filename.c_str();
-    hist = TH3F(char_name, "h3", num_x_bins, xEdges, num_y_bins, yEdges, num_z_bins, zEdges);
-    buff_x = value.at(0).at(0);
-    buff_y = value.at(0).at(1);
-    buff_z = value.at(0).at(2);
-    num_x_bins = 1;
-    num_y_bins = 1;
-    num_z_bins = 1;
-    for (int i = 1; i <= nbins; i++)
-    {
-        if (buff_x < value.at(i - 1).at(0))
-            num_x_bins++;
-        else if (buff_x > value.at(i - 1).at(0))
-            num_x_bins = 1;
-        buff_x = value.at(i - 1).at(0);
-        if (buff_y < value.at(i - 1).at(1))
-            num_y_bins++;
-        else if (buff_y > value.at(i - 1).at(1))
-            num_y_bins = 1;
-        if (buff_z < value.at(i - 1).at(2))
-            num_z_bins++;
-        else if (buff_z > value.at(i - 1).at(2))
-            num_z_bins = 1;
-        buff_x = value.at(i - 1).at(0);
-        buff_y = value.at(i - 1).at(1);
-        buff_z = value.at(i - 1).at(2);
-        hist.SetBinContent(num_x_bins, num_y_bins, num_z_bins, value.at(i - 1).at(3));
-    }
-    delete[] xEdges;
-    delete[] yEdges;
-    delete[] zEdges;
+    hist = TH3F(filename.c_str(), "h3", axes[0].size(), edges[0].data(), axes[1].size(), edges[1].data(),
+                axes[2].size(), edges[2].data());
+    const auto bin = [&](int axis, double edge) {
+        return static_cast<int>(std::distance(axes[axis].begin(), axes[axis].find(edge))) + 1;
+    };
+    for (const Row &row : rows)
+        hist.SetBinContent(bin(0, row.value[0]), bin(1, row.value[1]), bin(2, row.value[2]), row.value[3]);
 }
 
 const std::vector<std::string> &CSVReader::TablePaths()
@@ -294,7 +268,8 @@ const std::vector<std::string> &CSVReader::TablePaths()
 void CSVReader::FillTrackingConfig()
 {
     // In the order of TablePaths(). Resolutions are non-negative widths, the
-    // efficiency a probability.
+    // efficiency a probability. The PFlow templates are the mean and width of E/p
+    // in bins of pT (MeV), |eta| and the layer of highest energy density.
     const std::vector<std::string> &path = TablePaths();
     m_tables.clear();
     read_record(hits_sigma_A0, path[0], 0.);
@@ -303,6 +278,6 @@ void CSVReader::FillTrackingConfig()
     read_record(hits_sigma_Theta, path[3], 0.);
     read_record(hits_sigma_Phi, path[4], 0.);
     read_record(hist_recon_eff, path[5], 0., 1.);
-    read_record(hist_pflow_mean_template, path[6]);
-    read_record(hist_pflow_std_template, path[7]);
+    read_record(hist_pflow_mean_template, path[6], 0.);
+    read_record(hist_pflow_std_template, path[7], 0.);
 }

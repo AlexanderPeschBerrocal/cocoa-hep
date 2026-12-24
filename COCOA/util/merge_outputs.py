@@ -14,6 +14,9 @@ row, and with different geometries they point to different volumes (issue
 - all RunInfo rows have the same geometry_fingerprint, and the Materials and
   Volumes tables of all inputs are identical; inputs with different geometries
   are rejected;
+- the generator weights have the same names in the same order in every run
+  (RunInfo.gen_weight_names); otherwise gen_weights[i] would mean
+  different things in different parts of the output;
 - every input has run_key (files written since issue #124), every event's
   run_key and run_seed match a RunInfo row of its file, and (run_key,
   event_id) is unique across all inputs. A file given twice, or two runs of
@@ -90,6 +93,7 @@ def check(inputs: list[Path]) -> list[str]:
     reference = None
     keys = {}
     run_keys = {}
+    weight_names = None   # (names, path) of the first run
     for path in inputs:
         # As in validate_output.py: fsspec can hang on local basket reads in LCG.
         with uproot.open(path, handler=uproot.source.file.MultithreadedFileSource) as f:
@@ -155,9 +159,15 @@ def check(inputs: list[Path]) -> list[str]:
                 if not same_table(tables[name], reference["tables"][name]):
                     raise MergeError(f"{path}: {name} differs from {reference['path']} although the "
                                      "geometry fingerprints agree")
-            for field in sorted(set(run_info) - PER_JOB):
+            for field in sorted(set(run_info) - PER_JOB - {"gen_weight_names"}):
                 if field in reference["run_info"] and str(run_info[field][0]) != str(reference["run_info"][field][0]):
                     notes.append(f"{path}: RunInfo.{field} differs from {reference['path']}")
+        for value in run_info.get("gen_weight_names", []):
+            if weight_names is None:
+                weight_names = (str(value), path)
+            elif str(value) != weight_names[0]:
+                raise MergeError(f"{path}: RunInfo.gen_weight_names {value} differs from {weight_names[0]} in "
+                                 f"{weight_names[1]}: gen_weights would have another meaning in each part")
         # Every row describes one run; its events carry its run_key.
         rows = {}
         for i, key in enumerate(run_info["run_key"]):

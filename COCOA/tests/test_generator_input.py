@@ -9,13 +9,21 @@ Checks, on hand-written HepMC events run through the executable:
   photons were missing without a message); the same with a K0S from the decay;
 - a final-state particle of an unknown species (9900015) that passes the cuts
   stops the run with exit status 1, naming the particle, its species and event;
+- a neutralino in the final state, prompt or from a late decay, is skipped,
+  counted in gen_n_lost and kept in node_* (it stopped the run);
+- a carbon nucleus in the first event is simulated (it stopped the run unless
+  an earlier interaction had made Geant4 create this nucleus);
+- photons started inside the calorimeter that cross the tracker have
+  particle_calo_reached 0 (their energy after losses in the calorimeter was
+  recorded as the energy at the calorimeter face);
 - a photon from an orphan Z at r = 1600 mm is skipped and counted in gen_n_lost,
   gen_e_lost and RunInfo (it stopped the run);
 - signed, named weights, event numbers and the cross section of the events are
   written, also in a mode without truth tables; changing only the weights
   changes only the weight columns; weight names that change within the file
   stop the run; without weights and for the particle gun the columns are empty;
-- two weighted files merge with util/merge_outputs.py;
+- two weighted files merge with util/merge_outputs.py; files whose weight names
+  differ in order do not;
 - Pythia with biased phase space writes weights different from 1;
 - util/validate_output.py passes on each output, and reports each corruption
   of the new columns.
@@ -40,12 +48,13 @@ import uproot
 
 # uproot's default file source can stall in LCG_109 (#259); read local files directly.
 LOCAL = uproot.source.file.MultithreadedFileSource
-MASS = {22: 0.0, 1000022: 100000.0, 9900015: 1000.0, 23: 91187.6, 310: 497.611, 211: 139.57039, -211: 139.57039}
+CARBON = 1000060120
+MASS = {CARBON: 11174.863, 22: 0.0, 1000022: 100000.0, 1000023: 200000.0, 9900015: 1000.0, 23: 91187.6, 310: 497.611, 211: 139.57039, -211: 139.57039}
 
 
 def hepmc(*events, names=None):
     """Events (number, weights, cross section or None, chains); a chain is a list of (x, [(pdg, px, py)]) decays, the
-    first particle of a step decays at the next one. names: names of the weights, None without an N record."""
+    first particle of a step decays at the next one; x can be (x, y, z), and a particle can have a pz. names: names of the weights, None without an N record."""
     lines = ["HepMC::Version 2.06.11", "HepMC::IO_GenEvent-START_EVENT_LISTING"]
     for number, weights, cross_section, chains in events:
         lines.append(f"E {number} -1 -1 -1 -1 0 0 {sum(map(len, chains))} 0 0 0 {len(weights)} " + " ".join(map(repr, weights)))
@@ -59,12 +68,14 @@ def hepmc(*events, names=None):
         for chain in chains:
             for step, (x, particles) in enumerate(chain):
                 vertex -= 1
-                lines.append(f"V {vertex} 0 {x} 0 0 {x} 0 {len(particles)} 0")
-                for i, (pdg, px, py) in enumerate(particles):
+                x, y, z = x if isinstance(x, tuple) else (x, 0, 0)
+                lines.append(f"V {vertex} 0 {x} {y} {z} {x} 0 {len(particles)} 0")
+                for i, (pdg, px, py, *pz) in enumerate(particles):
+                    pz = pz[0] if pz else 0.0
                     barcode += 1
                     decays = i == 0 and step + 1 < len(chain)
-                    energy = math.sqrt(px * px + py * py + MASS[pdg] ** 2)
-                    lines.append(f"P {barcode} {pdg} {px!r} {py!r} 0 {energy!r} {MASS[pdg]!r} {2 if decays else 1} 0 0 "
+                    energy = math.sqrt(px * px + py * py + pz * pz + MASS[pdg] ** 2)
+                    lines.append(f"P {barcode} {pdg} {px!r} {py!r} {pz!r} {energy!r} {MASS[pdg]!r} {2 if decays else 1} 0 0 "
                                  f"{vertex - 1 if decays else 0} 0")
     return "\n".join(lines + ["HepMC::IO_GenEvent-END_EVENT_LISTING", ""])
 
@@ -83,14 +94,14 @@ def main():
         base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [8, 8, 8]
     base["Fiducial_cuts"].update(pt_min_gev=1.0, eta_max=3.0)
 
-    def run(name, text, mode="Standard"):
+    def run(name, text, mode="Standard", config=base):
         """text: a HepMC file, or a macro starting with '/'."""
         if not text.startswith("/"):
             (output / f"{name}.hmc").write_text(text)
             text = (f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / name}.hmc\n"
                     f"/run/beamOn {sum(line.startswith('E ') for line in text.splitlines())}\n")
         (output / f"{name}.mac").write_text(text)
-        (output / f"{name}.json").write_text(json.dumps(dict(base, Type_of_running=mode)))
+        (output / f"{name}.json").write_text(json.dumps(dict(config, Type_of_running=mode)))
         result = subprocess.run([str(executable), "-c", f"{name}.json", "-m", f"{name}.mac", "-s", "7", "-o", f"{name}.root"],
                                 cwd=output, capture_output=True, text=True, timeout=900)
         log = result.stdout + result.stderr
@@ -102,6 +113,15 @@ def main():
     kaon = [[(0, [(1000022, 20000.0, 0.0)]), (1000, [(9900015, 19000.0, 0.0)]), (1600, [(310, 12000.0, 0.0)]),
              (1700, [(211, 7000.0, 0.0), (-211, 5000.0, 0.0)])]]
     orphan = [[(1600, [(23, 9000.0, 0.0)]), (1600, [(22, 7000.0, 0.0)])]]
+    invisible = [[(0, [(1000023, 20000.0, 0.0)]), (2000, [(1000022, 9000.0, 0.0), (22, 7000.0, 0.0)])]]
+    prompt = [[(0, [(1000022, 6000.0, 0.0), (22, 5000.0, 0.0)])]]
+    # Inward from 30 mm inside the calorimeter, away from the cell boundaries at
+    # phi = 0 and z = 0; without the ID support, where every photon would scatter.
+    inward = [[(0, [(1000023, 20000.0, 0.0)]),
+               ((1530, 33.3, 47.7), [(22, -2.5, 0.01 * (k - 50), 0.17) for k in range(100)])]]
+    soft = json.loads(json.dumps(base))
+    soft["Fiducial_cuts"].update(pt_min_gev=0.001)
+    soft["Geometry_definition"]["Use_ID_support"] = False
     numbers = (701, 902, 1703)
     weights = [[1.0, 2.0], [3.0, 6.0], [-0.5, -1.0]]
     names = ["nominal", "scale up"]
@@ -117,6 +137,8 @@ def main():
         "late_photons": hepmc((0, [], None, late((22, 12000.0, 0.0), (22, 0.0, 8000.0)) + photon)),
         "late_kaon": hepmc((0, [], None, kaon)),
         "orphan": hepmc((0, [], None, orphan + photon), (1, [], None, photon), (2, [], None, orphan)),
+        "carbon": hepmc((0, [], None, [[(0, [(CARBON, 50000.0, 0.0)])]]), (1, [], None, photon)),
+        "invisible": hepmc((0, [], None, invisible), (1, [], None, prompt), (2, [], None, photon)),
         "weighted": weighted(weights),
         "unit": weighted([[1.0, 1.0]] * 3),
         "unnamed": hepmc((0, [0.25], None, photon)),
@@ -136,6 +158,9 @@ def main():
         jobs = {name: pool.submit(run, name, text) for name, text in good.items()}
         jobs["response"] = pool.submit(run, "response", weighted(weights), "PFlow_debug")
         jobs.update({name: pool.submit(run, name, text) for name, (text, _) in bad.items()})
+        jobs["reentry"] = pool.submit(run, "reentry", hepmc(*((i, [], None, inward) for i in range(40))), config=soft)
+        swapped = hepmc((30, [2.0, 1.0], None, photon), names=names[::-1])
+        jobs["swapped"] = pool.submit(run, "swapped", swapped)
         # Another file of the sample: other events, so another run_key.
         jobs["second"] = pool.submit(run, "second", weighted(weights[::-1], 10))
         results = {name: job.result() for name, job in jobs.items()}
@@ -155,7 +180,7 @@ def main():
             return validate.run_checks(data).failures
 
     data = {}
-    for name in [*good, "second"]:
+    for name in [*good, "second", "swapped", "reentry"]:
         status, log = results[name]
         assert status == 0, f"{name}: exit {status}\n{log[-1500:]}"
         data[name] = validate.load(str(output / f"{name}.root"))
@@ -171,6 +196,25 @@ def main():
     a = data["late_kaon"].a
     assert ak.to_list(a["particle_pdgid"][0]) == [310] and abs(a["particle_prod_x"][0][0] - 1600) < 1e-3, a["particle_pdgid"]
     print("PASS decay products of unknown particles are started where they are produced", flush=True)
+    a = data["carbon"].a
+    assert ak.to_list(a["particle_pdgid"]) == [[CARBON], [22]] and ak.to_list(a["gen_n_lost"]) == [0, 0], a["particle_pdgid"]
+    assert a["particle_q"][0][0] == 6 and np.isclose(a["particle_e"][0][0], math.hypot(50000.0, MASS[CARBON]), rtol=1e-6)
+    assert a["particle_track_length"][0][0] > 1000, "carbon nucleus not transported"
+    print("PASS a nucleus in the first event is simulated", flush=True)
+    a, info = data["invisible"].a, data["invisible"].run_info
+    energies = [math.hypot(p, MASS[1000022]) for p in (9000.0, 6000.0)]
+    assert ak.to_list(a["particle_pdgid"]) == [[22], [22], [22]] and ak.to_list(a["gen_n_final"]) == [2, 2, 1]
+    assert ak.to_list(a["gen_n_lost"]) == [1, 1, 0] and np.allclose(a["gen_e_lost"], [*energies, 0], rtol=1e-6), a["gen_e_lost"]
+    assert [1000022 in nodes for nodes in ak.to_list(a["node_pdg_id"])] == [True, True, False], a["node_pdg_id"]
+    assert info["n_generator_particles_lost"][0] == 2
+    assert results["invisible"][1].count("final-state particles with PDG ID 1000022 are invisible") == 1
+    print("PASS neutralinos in the final state are skipped, counted and kept in the truth graph", flush=True)
+    a = data["reentry"].a
+    crossed = (a["particle_x0_tracker"] > 0) & (a["particle_end_in_tracker"] == 0)
+    lossy = (a["particle_end_in_tracker"] == 1) & (a["particle_n_scatters_tracker"] == 0) & (a["particle_end_e"] < 0.99 * a["particle_e"])
+    assert ak.sum(crossed) > 100 and ak.sum(lossy) > 0, (ak.sum(crossed), ak.sum(lossy))
+    assert ak.all(a["particle_calo_reached"] == 0) and ak.all(np.isnan(a["particle_calo_e"])), "calorimeter face reached from outside"
+    print(f"PASS {ak.sum(crossed)} photons from inside the calorimeter crossed the tracker with particle_calo_reached 0", flush=True)
     a, info = data["orphan"].a, data["orphan"].run_info
     assert ak.to_list(a["gen_n_lost"]) == [1, 0, 1] and ak.to_list(a["gen_e_lost"]) == [7000.0, 0.0, 7000.0], a["gen_e_lost"]
     assert ak.to_list(ak.num(a["particle_pdgid"])) == [1, 1, 0]
@@ -209,6 +253,15 @@ def main():
     m = validate.load(str(merged))
     assert not failures(m) and ak.to_list(m.a["gen_weights"]) == weights + weights[::-1], failures(m)
     print("PASS merged weighted files", flush=True)
+    # The names of every run count, also of the second one in a merged file.
+    with_swapped = lambda *inputs: subprocess.run(
+        [sys.executable, str(cocoa / "util/merge_outputs.py"), str(output / "rejected.root"),
+         *(str(output / f"{name}.root") for name in inputs)], capture_output=True, text=True)
+    for inputs in (("weighted", "swapped"), ("swapped", "weighted"), ("merged", "swapped"), ("weighted", "unnamed")):
+        result = with_swapped(*inputs)
+        assert result.returncode == 1 and "RunInfo.gen_weight_names" in result.stderr, (inputs, result.stdout + result.stderr)
+        assert not (output / "rejected.root").exists(), inputs
+    print(f"PASS merge rejects other weight names: {result.stderr.strip()}", flush=True)
 
     # --- Validator ----------------------------------------------------------------
     def corrupted(d, arrays=None, **run_info):
@@ -220,6 +273,10 @@ def main():
 
     text = lambda value: np.array([value], dtype=object)
     d, o = data["weighted"], data["orphan"]
+    late_photons = data["late_photons"]
+    outside = late_photons.a["particle_prod_x"] > 1500
+    broken = corrupted(late_photons, {"particle_calo_reached": ak.where(outside, 1, late_photons.a["particle_calo_reached"])})
+    assert "particle_calo_reached is 0 for particles started outside the tracker region" in failures(broken), failures(broken)
     cases = {
         "weight missing": corrupted(d, {"gen_weights": ak.Array([[1.0, 2.0], [3.0], [-0.5, -1.0]])}),
         "weight NaN": corrupted(d, {"gen_weights": ak.Array([[1.0, 2.0], [3.0, np.nan], [-0.5, -1.0]])}),

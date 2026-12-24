@@ -43,7 +43,7 @@ and are only listed briefly.
 | `run_key` | int64 | Identity of the run's inputs, the same as `RunInfo.run_key`. Together with `event_id` it identifies an event across files: see [Event keys and merging files](#event-keys-and-merging-files). Missing in files made before issue #124. |
 | `gen_n_final`, `gen_e_final` | int, float | Number and summed total energy (MeV) of the generator's final-state particles (HepMC status 1, neutrinos excluded) inside the acceptance \|η\| ≤ `eta_max`. 0 for particle-gun events. The energies are summed in double precision, in ascending order, and stored as float, so the sums do not depend on the order of the particles; a sum beyond the float range stops the run. A particle whose energy, momentum and generated mass do not agree stops the run with status 1, also if a cut would remove it (issue #218). |
 | `gen_n_dropped`, `gen_e_dropped` | int, float | Of those, the ones removed by the other `Fiducial_cuts` (pT, energy, ΔR) before Geant4, and therefore not simulated. With `config_minbias.json` (`pt_min_gev = 0.5`, `eta_max = 3`) about 73 % of the particles and 38 % of their energy are dropped in minimum bias (`minimum_bias.in`, 40 events). Particles that pass the cuts but cannot be started are counted in `gen_n_lost`. |
-| `gen_n_lost`, `gen_e_lost` | int, float | Of `gen_n_final`, the particles that pass all cuts but for which nothing is simulated (issue #61): produced outside the tracker region without an ancestor produced inside it (e.g. an orphan particle), started outside the world, or with only a neutrino to start. Before, the first kind stopped the run and the others were not counted. The run totals are in `RunInfo`, and the log has a warning. |
+| `gen_n_lost`, `gen_e_lost` | int, float | Of `gen_n_final`, the particles that pass all cuts but for which nothing is simulated (issue #61): produced outside the tracker region without an ancestor produced inside it (e.g. an orphan particle), started outside the world, with only a neutrino to start, or of an invisible species unknown to Geant4, e.g. a neutralino (see `particle_*`). Before, the first kind stopped the run and the others were not counted. The run totals are in `RunInfo`, and the log has a warning. |
 | `gen_event_number` | int | Event number in the HepMC file, or Pythia's; -1 for particle-gun events. Unlike `event_id` it identifies the event in the input (issue #112). |
 | `gen_weights` | vector\<double\> | Weights of the generator event, in the order of `RunInfo.gen_weight_names`; empty if the event has none. COCOA stores them but applies them nowhere: histograms of weighted samples must be filled with them. Not to be confused with the graph weights `*_weight` (issue #112). |
 | `gen_cross_section_pb`, `gen_cross_section_error_pb` | double | Cross section in pb and its uncertainty as given with the event (HepMC2 C record, or Pythia's running estimate, for which the last event is the most precise); NaN if the event has none. |
@@ -84,9 +84,14 @@ started instead, where the generator produced them, also inside the calorimeter:
 the first ones in the chain that Geant4 can transport and decay, otherwise the
 final-state particles. The log names each such species once; the unknown particle
 itself leaves no hits, but is in `node_*`. A final-state particle of an unknown species
-that passes the cuts stops the run with status 1 (this includes stable invisible
-particles such as a neutralino). Before, these particles were missing from the
-output without a message.
+that passes the cuts stops the run with status 1, unless it is one of these
+invisible species: graviton (39), dark matter (51, 52, 53), sneutrinos (1000012,
+1000014, 1000016), lightest neutralino (1000022), gravitino (1000039) and heavy
+right-handed neutrinos (9900012, 9900014, 9900016), and their antiparticles.
+Those are skipped, counted in `gen_n_lost` and `gen_e_lost`, kept in `node_*`, and
+named once in the log. Before, all these particles were missing from the output
+without a message. Nuclei are simulated (PDG ID 100ZZZAAAI); Geant4 has no
+antinuclei heavier than the anti-alpha, so those stop the run.
 
 | Branch | Type | Description |
 |---|---|---|
@@ -111,7 +116,7 @@ output without a message.
 | `particle_track_length` | float | Total track length. |
 | `particle_x0_tracker`, `particle_lambda_tracker` | float | Material traversed inside the tracker region along the true path, Σ step / X0 and Σ step / λ_I, up to the end of the track or its first exit from the region. A track that re-enters the region adds nothing. |
 | `particle_n_scatters_tracker` | int | Number of Compton, Rayleigh and hadronic elastic interactions inside the tracker region, up to the first exit from the region. 0 for a photon means it travelled on a straight line until it ended or left the tracker. |
-| `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region or leave through the \|η\| > `calorimeter_max_abs_eta` opening have 0. The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
+| `particle_calo_reached`, `particle_calo_e`, `particle_calo_x`, `_y`, `_z` | int, float | The primary at its first exit from the tracker region, with the same definition as the outgoing-particle `calo_*` columns: reached = 1 only if that step enters a calorimeter cell; then its total energy and position there (on the tracker-region boundary), otherwise 0 and NaN. `particle_e - particle_calo_e` is the particle's own energy loss in front of the calorimeter (bremsstrahlung, ionisation); radiated photons are separate tracks and not included. Primaries that end inside the tracker region or leave through the \|η\| > `calorimeter_max_abs_eta` opening have 0, and so do primaries that start outside the tracker region (decay products of a species unknown to Geant4, see above), even if they cross the tracker and enter the calorimeter again: they may have lost energy in the calorimeter before. The value depends on the material in front of the calorimeter: compare only samples with the same `geometry_fingerprint`. |
 | `particle_calo_px`, `_py`, `_pz` | float | Momentum at the same point, i.e. the direction in which the primary enters the calorimeter; NaN if `particle_calo_reached` is 0. The magnetic field ends at r ≈ 1167 mm (standard tracker), inside the calorimeter radius. Missing in files made before issue #345. |
 
 ## `conv_vtx_*`: photon conversions
@@ -442,7 +447,8 @@ python3 util/merge_outputs.py merged.root shard_*.root
 
 It merges only files with the same event trees, the same `RunInfo` fields (names and types) and the same geometry
 (`geometry_fingerprint`, identical `Materials` and `Volumes`), all with
-`run_key`. In each input, `material_idx` and `volume_idx` must number the
+`run_key`. The names of the generator weights (`gen_weight_names`) must be the
+same, in the same order, in all runs (issue #112). In each input, `material_idx` and `volume_idx` must number the
 rows of their tables from zero without gaps or repeats. A plain `hadd`
 therefore fails even as the only input. Where `High_Tree` is present, it
 must have as many entries as `Low_Tree` because the rows correspond by

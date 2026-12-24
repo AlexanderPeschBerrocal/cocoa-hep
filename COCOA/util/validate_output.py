@@ -1188,10 +1188,19 @@ def run_checks(d: Data) -> Checker:
     # energy; its final energy is compared only if it never reached the
     # calorimeter (it may come back and lose energy after that). Files without
     # particle_calo_* (before #118) cannot tell, so all photons ending in the
-    # tracker are compared there.
+    # tracker are compared there. Particles started outside the region (#61) may
+    # have lost energy in the calorimeter before; on its boundary (1e-2 mm) the
+    # start can be on either side.
     with c.block():
+        prod_r, prod_z = np.hypot(a["particle_prod_x"], a["particle_prod_y"]), abs(a["particle_prod_z"])
+        from_inside = (prod_r < r_max - 1e-2) & (prod_z < z_max - 1e-2)
+        from_outside = (prod_r > r_max + 1e-2) | (prod_z > z_max + 1e-2)
+        if any(k in keys for k in OPTIONAL_GROUPS[0]):
+            with c.block():
+                c.check(bool(ak.all(a["particle_calo_reached"][from_outside] == 0)),
+                        "particle_calo_reached is 0 for particles started outside the tracker region")
         e0 = a["particle_e"]
-        unscattered = (a["particle_pdgid"] == 22) & (a["particle_n_scatters_tracker"] == 0)
+        unscattered = (a["particle_pdgid"] == 22) & (a["particle_n_scatters_tracker"] == 0) & from_inside
         stayed = unscattered & (a["particle_end_in_tracker"] == 1)
         if any(k in keys for k in OPTIONAL_GROUPS[0]):
             entered = unscattered & (a["particle_calo_reached"] == 1)

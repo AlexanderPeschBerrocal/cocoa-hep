@@ -294,10 +294,25 @@ void HepMCG4Interface::HepMC2G4(HepMC::GenEvent *hepmcevt,
 			// branch (issue #48); otherwise it is selected itself.
 			// Particles that Geant4 does not know are replaced by their decay
 			// products; a final-state particle has none, and would be missing
-			// from the output without a message (issue #61).
+			// from the output without a message (issue #61). An invisible one,
+			// e.g. a neutralino, leaves no signal: it is skipped and counted.
 			const HepMC::GenParticle *unknown = nullptr;
 			const std::vector<HepMC::GenParticle *> ancestors = m_truthrecordgraph.simulated_ancestors(*vpitr, &unknown);
-			if (unknown)
+			if (unknown && TruthRecordGraph::is_invisible(unknown->pdg_id()))
+			{
+				if (m_truthrecordgraph.run_summary.invisible_species.insert(unknown->pdg_id()).second)
+					G4cout << "COCOA: warning: final-state particles with PDG ID " << unknown->pdg_id()
+					       << " are invisible and not simulated; they are counted in gen_n_lost" << G4endl;
+				// In the truth graph, like a neutrino.
+				const HepMC::FourVector& pos = (*vpitr)->production_vertex()->position();
+				if (config_json_var.Save_truth_particle_graph &&
+				    CheckVertexInsideWorld(G4ThreeVector(pos.x(), pos.y(), pos.z()) * mm))
+				{
+					m_truthrecordgraph.add_to_vector(*vpitr, m_truthrecordgraph.m_interesting_particles);
+					m_truthrecordgraph.add_all_moving_parents(*vpitr, m_truthrecordgraph.m_interesting_particles);
+				}
+			}
+			else if (unknown)
 				throw std::runtime_error("HepMC event " + std::to_string(hepmcevt->event_number()) +
 				                         ": final-state particle " + std::to_string(unknown->barcode()) +
 				                         " passes the fiducial cuts, but Geant4 cannot transport its species (PDG ID " +

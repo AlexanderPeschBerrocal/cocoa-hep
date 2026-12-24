@@ -57,9 +57,11 @@ mark; zeros in any form and representable tiny values are read (issue #289: such
 a number became 0, which switches a limit off).
 
 The generator-input suite (about 20 seconds) runs the same cases through the
-executable: late decays of unknown particles, an unknown final-state particle, an
-orphan particle, weighted and unweighted HepMC files, Pythia with biased phase
-space and the particle gun. It also merges two weighted files, and checks
+executable: late decays of unknown particles, an unknown final-state particle,
+neutralinos in the final state, a carbon nucleus in the first event, photons
+that start in the calorimeter and cross the tracker, an orphan particle, weighted and unweighted HepMC files, Pythia with biased phase
+space and the particle gun. It also merges two weighted files, checks that files
+with other weight names are not merged, and checks
 that the validator accepts all outputs and reports corrupted `gen_*` values
 (issues #61, #112).
 
@@ -610,8 +612,9 @@ as HepMC writes it (`HepMC::Version 2.06.11`) separates events, so that
 `HepMC::VersionBogus` is an unexpected line (issue #265).
 `unknown_species` checks that an ancestor unknown to Geant4 is replaced by its
 decay products, the first in the chain that Geant4 can transport and decay, and
-that an unknown final-state particle is an error; `lost_particles` that particles
-without a start are skipped and counted; `neutrino_ancestor` that a neutrino
+that an unknown final-state particle is an error, but nuclei are not;
+`lost_particles` that particles without a start and invisible particles are
+skipped and counted; `neutrino_ancestor` that a neutrino
 selects the ancestor of a late decay (issue #61). `generator_weights` checks
 weights, their names, event numbers and cross sections (issue #112).
 Nonfinite x/y/z/ct values are checked for both source and ancestor vertices.

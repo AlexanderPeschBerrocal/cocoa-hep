@@ -9,6 +9,9 @@
 #include "G4MesonConstructor.hh"
 #include "G4LeptonConstructor.hh"
 #include "G4BaryonConstructor.hh"
+#include "G4IonConstructor.hh"
+#include "G4GenericIon.hh"
+#include "G4ProcessManager.hh"
 #include "G4ShortLivedConstructor.hh"
 #include "G4NistManager.hh"
 #include "G4PVPlacement.hh"
@@ -1231,6 +1234,14 @@ void unknown_species(Converter& converter, TruthRecordGraph& graph)
         expect_error([&] { convert(chain); }, "HepMC event 17: final-state particle");
     expect_error([&] { convert({{0., {{-heavy, 5000.}}}}); }, "cannot transport its species (PDG ID -9900015)");
     expect("cut away", {{0., {{22, 5000.}, {heavy, 100.}}}}, {{22, 0.}});
+    // A nucleus that Geant4 has not created yet, and its light siblings.
+    constexpr int carbon = 1000060120, alpha = 1000020040;
+    require(!G4ParticleTable::GetParticleTable()->FindParticle(carbon), "carbon exists before the test");
+    expect("nuclei", {{0., {{carbon, 20000.}, {alpha, 9000.}}}}, {{alpha, 0.}, {carbon, 0.}});
+    expect("late nucleus", {{0., {{heavy, 20000.}}}, {1800., {{1000080160, 9000.}}}}, {{1000080160, 1800.}});
+    expect("ancestor nucleus", {{0., {{1000070140, 20000.}}}, {1800., {{22, 9000.}}}}, {{1000070140, 0.}});
+    for (const int invalid : {-carbon, 1000000010, 1000120060, 1000010010, 2000060120})
+        expect_error([&] { convert({{0., {{invalid, 20000.}}}}); }, "cannot transport its species");
     // The replaced species are remembered (warning once per run).
     require(graph.run_summary.replaced_species == std::set<int>{chi, heavy}, "replaced species");
 
@@ -1330,12 +1341,22 @@ void lost_particles(Converter& converter, TruthRecordGraph& graph)
     convert("orphan neutrino", {{{1600., {{14, 7000.}}}}, good}, 1, 0, 0, 0., photon);
     // An unknown orphan is lost, not an error: its species does not matter.
     convert("unknown orphan", {{{1600., {{9900015, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
+    // Invisible particles that Geant4 does not know: prompt, with the opposite
+    // sign, below the cut and from a late decay. They stay in the truth graph.
+    const std::vector<Decay> late = {{0., {{1000023, 20000.}}}, {2000., {{1000022, 9000.}, {22, 7000.}}}};
+    convert("invisible", {{{0., {{1000022, 3000.}}}}, good}, 2, 0, 1, 3000., photon);
+    require(std::any_of(graph.m_interesting_particles.begin(), graph.m_interesting_particles.end(),
+                        [](const auto* p) { return p->pdg_id() == 1000022; }), "neutralino in the truth graph");
+    convert("invisible antiparticle", {{{0., {{-1000012, 3000.}, {52, 1000.}}}}, good}, 3, 0, 2, 4000., photon);
+    convert("invisible below the cut", {{{0., {{1000022, 100.}}}}, good}, 2, 1, 0, 0., photon);
+    convert("invisible from a late decay", {late}, 2, 0, 1, 9000., {{22, 2000.}});
+    require(graph.run_summary.invisible_species == std::set<int>{-1000012, 52, 1000022}, "invisible species");
     // Only a neutrino could be started: a muon from a neutrino interaction.
     convert("muon of a neutrino", {{{0., {{14, 9000.}}}, {1600., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
     // Decay products of an unknown particle outside the world (5000 mm).
     convert("decay outside the world", {{{0., {{1000022, 9000.}}}, {6000., {{22, 7000.}}}}, good}, 2, 0, 1, 7000., photon);
-    require(graph.run_summary.n_lost == 7, "run total: " + std::to_string(graph.run_summary.n_lost));
-    close(graph.run_summary.e_lost, 45000., "run energy total");
+    require(graph.run_summary.n_lost == 11, "run total: " + std::to_string(graph.run_summary.n_lost));
+    close(graph.run_summary.e_lost, 61000., "run energy total");
     // Outside the world, started directly.
     const float radius = graph.m_max_radius;
     graph.m_max_radius = 10000.;
@@ -1426,6 +1447,9 @@ int main(int argc, char** argv)
         G4LeptonConstructor().ConstructParticle();
         G4BaryonConstructor().ConstructParticle();
         G4ShortLivedConstructor().ConstructParticle();
+        // Geant4 creates heavier nuclei only for a GenericIon with a process manager.
+        G4IonConstructor().ConstructParticle();
+        G4GenericIon::Definition()->SetProcessManager(new G4ProcessManager(G4GenericIon::Definition()));
         G4ParticleTable::GetParticleTable()->SetReadiness(true);
         auto* material = G4NistManager::Instance()->FindOrBuildMaterial("G4_Galactic");
         auto* logical = new G4LogicalVolume(new G4Box("world", 5000., 5000., 5000.),

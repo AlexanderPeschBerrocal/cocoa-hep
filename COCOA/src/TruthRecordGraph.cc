@@ -2,6 +2,7 @@
 #include "OutputRunAction.hh"
 
 #include "G4DecayTable.hh"
+#include "G4IonTable.hh"
 #include "G4ParticleDefinition.hh"
 #include "G4ParticleTable.hh"
 #include "G4ios.hh"
@@ -36,12 +37,30 @@ public:
     ~AncestryGuard() { active.erase(particle); }
 };
 
+// Geant4 creates the definition of a nucleus heavier than the alpha when it is
+// first needed. Until then FindParticle() does not find it, so ask the ion table,
+// which creates it; otherwise the result would depend on the events before.
+const G4ParticleDefinition* Definition(const HepMC::GenParticle* particle)
+{
+    const int pdg = particle->pdg_id();
+    G4ParticleTable* table = G4ParticleTable::GetParticleTable();
+    const G4ParticleDefinition* definition = table->FindParticle(pdg);
+    // PDG ID 10LZZZAAAI. Geant4 would also create a nucleus with Z > A.
+    const int Z = pdg / 10000 % 1000, A = pdg / 10 % 1000;
+    if (definition || pdg / 100000000 != 10 || Z < 1 || Z > A)
+        return definition;
+    G4IonTable::GetIonTable()->GetIon(pdg);
+    // Looked up again by PDG ID, as G4PrimaryParticle does: Geant4 has the
+    // proton only as 2212, not as the nucleus 1000010010.
+    return table->FindParticle(pdg);
+}
+
 // Geant4 makes a track of a primary only if it has a definition that is not
 // short-lived without decay channels (G4PrimaryTransformer::IsGoodForTrack).
 // It drops the others without a message (issue #61).
 bool CanStart(const HepMC::GenParticle* particle)
 {
-    const G4ParticleDefinition* definition = G4ParticleTable::GetParticleTable()->FindParticle(particle->pdg_id());
+    const G4ParticleDefinition* definition = Definition(particle);
     return definition && (!definition->IsShortLived() || definition->GetDecayTable());
 }
 
@@ -50,7 +69,7 @@ bool CanStart(const HepMC::GenParticle* particle)
 // heavy hadrons without decay channels in Geant4) its own products are started.
 bool CanReplace(const HepMC::GenParticle* particle)
 {
-    const G4ParticleDefinition* definition = G4ParticleTable::GetParticleTable()->FindParticle(particle->pdg_id());
+    const G4ParticleDefinition* definition = Definition(particle);
     return definition && !definition->IsShortLived() && (definition->GetPDGStable() || definition->GetDecayTable());
 }
 }
@@ -175,6 +194,15 @@ void TruthRecordGraph::SumGeneratedEnergies()
 	gen_e_lost = static_cast<float>(e_lost);
 	run_summary.n_lost += gen_n_lost;
 	run_summary.e_lost += e_lost;
+}
+
+bool TruthRecordGraph::is_invisible(int pdgid)
+{
+	// Graviton, dark matter (spin 0, 1/2, 1), sneutrinos, lightest neutralino,
+	// gravitino and heavy right-handed neutrinos.
+	static const std::set<int> species = {39, 51, 52, 53, 1000012, 1000014, 1000016, 1000022, 1000039,
+	                                      9900012, 9900014, 9900016};
+	return species.count(std::abs(pdgid)) > 0;
 }
 
 bool TruthRecordGraph::isCharmHadron(int pdgid)

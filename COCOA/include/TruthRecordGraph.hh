@@ -55,7 +55,8 @@ public:
     }
     // A particle that passes the cuts, but for which Geant4 gets nothing to
     // start: no ancestor with a known origin in the tracker region, a start
-    // outside the world, or only a neutrino (issue #61).
+    // outside the world, only a neutrino, or an invisible particle that Geant4
+    // does not know (issue #61).
     void CountLost(double energy)
     {
         ++gen_n_lost;
@@ -73,6 +74,7 @@ public:
         long long n_lost = 0;
         double e_lost = 0;
         std::set<int> replaced_species;   // PDG IDs that Geant4 cannot start
+        std::set<int> invisible_species;  // invisible ones skipped in the final state
     };
     RunSummary run_summary;
     // Fills gen_e_final, gen_e_dropped and gen_e_lost. The energies are added in ascending
@@ -90,6 +92,10 @@ public:
     void link_to_particles(const std::vector<int> &particle_generator_idx,
                            std::vector<int> &particle_node_idx);
 
+    // Species that leave no signal in the detector and that Geant4 does not
+    // know. In the final state they are skipped and counted as lost; any other
+    // unknown species stops the run (issue #61).
+    static bool is_invisible(int pdgid);
     bool isCharmHadron(int pdgid);
     bool isBottomHadron(int pdgid);
     void add_to_vector(HepMC::GenParticle *to_add, std::vector<HepMC::GenParticle *> &add_to);

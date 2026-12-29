@@ -196,6 +196,7 @@ void template_event(Debug_Particle_Flow_data &data, const std::vector<int> &pion
 
 void test_template_output()
 {
+    const int failures_before = failures;
     Config_reader_var::GetInstance().Type_of_running = "PFlow_debug_E_p_template";
     TTree tree("Out_Tree", "");
     tree.SetDirectory(nullptr);
@@ -212,7 +213,7 @@ void test_template_output()
     require(tree.SetBranchAddress("pion_in_tracks_list", &index) >= 0, "type of pion_in_tracks_list");
     require(tree.SetBranchAddress("E_div_p_template", &ratio) >= 0, "type of E_div_p_template");
     require(tree.SetBranchAddress("LHED", &lhed) >= 0, "type of LHED");
-    if (failures > 0) return;
+    if (failures > failures_before) return; // the branches cannot be read
     for (size_t i = 0; i < events.size(); ++i)
     {
         tree.GetEntry(i);

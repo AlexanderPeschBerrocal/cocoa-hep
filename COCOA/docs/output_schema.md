@@ -295,7 +295,9 @@ the track that lies in the cell. Before issue #32 the distances to the cell edge
 sign, so the cell containing the track got too little weight, down to 0 with the track at
 its centre. A track is matched to the closest cluster if its distance is below the
 `delta_Rprime_threshold` of the first edge of `momentum_delta_Rprime_threshold` (MeV)
-that is not below its momentum, or the last threshold above all edges. Before issue #32
+that is not below its momentum, or the last threshold above all edges. The edges must
+increase, with one more threshold than edges; otherwise COCOA stops when it reads the
+configuration. Before issue #32
 tracks below the first edge got the threshold of the second one (1.25 instead of 2.4 up
 to 2 GeV). Both change `track_lhed`, `pflow_*` and `pflow_jet_*`. The shipped templates
 were not derived again.

@@ -44,7 +44,7 @@ const std::map<std::string, std::set<std::string>> &ConfigSchema()
           "Kill_particles_entering_calorimeter",
           "Max_eta_of_endcap_region", "Check_Geometry_overlap", "Check_Geometry_overlap_only",
           "Use_inner_detector", "Use_ID_support", "Use_detailed_tracker_material", "Tracker_geometry_variation",
-          "Layer_backing_material", "Layer_backing_thickness_mm", "Tracker_gdml",
+          "Layer_backing_material", "Layer_backing_thickness_mm", "Tracker_layout", "Tracker_gdml",
           "Detector_granularity", "High_Granularity_detector", "SamplingFraction_ECAL", "SamplingFraction_HCAL",
           "Noise_in_ECAL", "Noise_in_HCAL", "Material_for_ECAL", "Material_for_HCAL",
           "Characteristic_of_custom_material_for_ECAL", "Characteristic_of_custom_material_for_HCAL",
@@ -101,6 +101,7 @@ const std::map<std::string, Kind> &ConfigTypes()
         {"Geometry_definition.Tracker_geometry_variation", K::Free},   // file name or inline object
         {"Geometry_definition.Layer_backing_material", K::String},
         {"Geometry_definition.Layer_backing_thickness_mm", K::Number},
+        {"Geometry_definition.Tracker_layout", K::String},
         {"Geometry_definition.SamplingFraction_ECAL", K::Number}, {"Geometry_definition.SamplingFraction_HCAL", K::Number},
         {"Geometry_definition.Noise_in_ECAL", K::NumberList}, {"Geometry_definition.Noise_in_HCAL", K::NumberList},
         {"Geometry_definition.Material_for_ECAL", K::StringList}, {"Geometry_definition.Material_for_HCAL", K::StringList},
@@ -456,6 +457,34 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
             if ( !thickness.isNumeric() || !( thickness.asDouble() >= 0.001 ) || thickness.asDouble() > 9.0 )
                 ConfigFatal( path, "Geometry_definition.Layer_backing_thickness_mm must be a number in [0.001, 9]" );
             config_var.layer_backing_thickness = thickness.asDouble() * mm;
+        }
+    }
+
+    {
+        // Layout of COCOA's own tracker (docs/tracker_layouts.md): "toy", the
+        // original simplified tracker (default), or "lhc_like", which adds
+        // CMS/ATLAS-like services and material composition and a CMS/ATLAS-like
+        // endcap while keeping continuous cylinders and disks.
+        const Json::Value &geometry = configs["Geometry_definition"];
+        const Json::Value &layout = geometry["Tracker_layout"];
+        if ( !layout.isNull() ) {
+            const std::string value = layout.asString();
+            if ( value != "toy" && value != "lhc_like" )
+                ConfigFatal( path, "Geometry_definition.Tracker_layout must be \"toy\" or \"lhc_like\"" );
+            if ( !geometry["Tracker_gdml"].isNull() )
+                ConfigFatal( path, "Geometry_definition.Tracker_layout configures COCOA's tracker, which Tracker_gdml replaces; remove the key" );
+            config_var.tracker_layout = value;
+        }
+        if ( config_var.tracker_layout == "lhc_like" ) {
+            if ( !config_var.use_inner_detector || !config_var.use_detailed_tracker_material )
+                ConfigFatal( path, "Geometry_definition.Tracker_layout \"lhc_like\" needs Use_inner_detector and "
+                             "Use_detailed_tracker_material to be true" );
+            if ( !config_var.layer_backing_material.empty() )
+                ConfigFatal( path, "Geometry_definition.Layer_backing_material cannot be combined with Tracker_layout \"lhc_like\", "
+                             "whose layer backing is the tracker-module mixture; remove the key (Layer_backing_thickness_mm "
+                             "sets its thickness)" );
+            if ( !( config_var.layer_backing_thickness > 0 ) )
+                config_var.layer_backing_thickness = 3.5 * mm;   // lhc_like default
         }
     }
 

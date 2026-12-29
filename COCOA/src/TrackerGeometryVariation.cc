@@ -118,6 +118,13 @@ const std::vector<std::string> &TrackerGeometryVariation::DetailedComponentNames
         "cable_bundle",
         "service_endplates",
         "service_endplates_copper",
+        // Only built with Tracker_layout "lhc_like" (docs/tracker_layouts.md).
+        "strip_module_extra",
+        "barrel_cables",
+        "pixel_services",
+        "pixel_flange_services",
+        "transition_services",
+        "endcap_services",
     };
     return names;
 }

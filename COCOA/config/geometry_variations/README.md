@@ -64,6 +64,12 @@ and the material change would be nearly invisible. The amount of silicon in the
 sensors is well known. For a scale that includes both, use
 `"density_scale": { "all": 1.10 }`.
 
+With `"Tracker_layout": "lhc_like"` (`config/config_minbias_lhc_like.json`,
+`docs/tracker_layouts.md`) the variations act on the same components, plus the
+`lhc_like` service components `strip_module_extra`, `barrel_cables`,
+`pixel_services`, `pixel_flange_services`, `transition_services` and
+`endcap_services`. Configuring these with the toy layout is an error.
+
 ## Format
 
 All keys except `name` are optional. Lengths are in mm, angles in degrees.
@@ -130,7 +136,7 @@ error, so a typo cannot silently give the nominal geometry.
 | Component | Volumes | Can be switched off |
 | --- | --- | --- |
 | `silicon_layers` | silicon barrel layers and endcap disks | no |
-| `layer_backing` | backing behind each silicon layer and disk (350 µm iron, or `Layer_backing_material`/`Layer_backing_thickness_mm`: 4.25 mm G4_C in `config_minbias.json`) | no |
+| `layer_backing` | backing behind each silicon layer and disk (350 µm iron, or `Layer_backing_material`/`Layer_backing_thickness_mm`: 4.25 mm G4_C in `config_minbias.json`; the tracker-module mixture with `lhc_like`) | no |
 | `id_support` | iron ID support between tracker and calorimeter (off in `config_minbias.json`) | no (use `Use_ID_support`) |
 | `beam_pipe` | beryllium beam pipe | yes |
 | `pixel_support_tube` | carbon pixel support tube | yes |
@@ -144,6 +150,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `cable_bundle` | Kapton cable cylinder at r = 1010–1012 mm | yes |
 | `service_endplates` | polyethylene service endplates at \|z\| = 2700 mm | yes |
 | `service_endplates_copper` | copper layer of the service endplates | yes |
+| `strip_module_extra`, `barrel_cables`, `pixel_flange_services`, `pixel_services`, `transition_services`, `endcap_services` | only with `Tracker_layout` `"lhc_like"`, see `docs/tracker_layouts.md` | yes |
 
 `layer_backing`, `silicon_layers` and `id_support` also exist without
 `Use_detailed_tracker_material`; all other components need it.
@@ -185,5 +192,10 @@ pipes sit at eight φ positions only; between them the carbon support cylinder
 (0.5 mm, 0.2 mm behind the backing) is the last volume. The table was derived
 from the exported GDML (placed tube volumes); the overlap check at
 construction remains the authority.
+
+With `Tracker_layout` `"lhc_like"` less space is free: modules and cables take the
+18 mm in front of each strip layer, and other services are listed in
+`docs/tracker_layouts.md`. The transition services start at |z| = 1165 mm, 15 mm
+behind the support tube, which limits its `dz_mm`.
 
 Silicon layer positions are fixed in `include/DetectorGeometryDefinitions.hh`.

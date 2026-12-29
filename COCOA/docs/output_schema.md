@@ -426,6 +426,7 @@ A file written by COCOA has one entry; a file merged with
 | `calibration_paths` | string | Resolved absolute paths of the same tables, as a JSON list. Provenance only: `compare_outputs.py` and `merge_outputs.py` ignore it. |
 | `use_inner_detector`, `use_detailed_tracker_material`, `use_id_support` | int | Geometry switches. |
 | `layer_backing_material`, `layer_backing_thickness_mm` | string, float | Material actually placed behind every silicon layer and disk (after a variation's `material_override`/`density_scale`), and its thickness; empty and 0 when COCOA builds no backing (no inner detector, or a tracker imported with `Tracker_gdml`, whatever the imported volumes are called, issue #202). |
+| `tracker_layout` | string | Layout of COCOA's own tracker, `toy` or `lhc_like` (`Geometry_definition.Tracker_layout`, [tracker_layouts.md](tracker_layouts.md)); empty with `Tracker_gdml`. |
 | `tracker_gdml_file`, `tracker_gdml_md5`, `tracker_gdml_volumes`, `tracker_gdml_name_prefix` | string | Tracker imported from a GDML file (`Geometry_definition.Tracker_gdml`, [gdml_tracker.md](gdml_tracker.md)): resolved path, MD5 of the file, the placed volumes (comma-separated) and the name prefix; empty with COCOA's own tracker. |
 | `tracker_gdml_placements_checked`, `tracker_gdml_placements_overlapping` | int | Overlap check inside the imported volumes (`Check_Geometry_overlap`): number of placements checked, each once per distinct mother volume, and how many of them overlap another placement or stick out of their mother. −1 if no check was made (option off, or COCOA's own tracker). Overlaps there do not stop the run, see [gdml_tracker.md](gdml_tracker.md). The validator compares them with the run's configuration. Missing in files from before issue #341. |
 | `geometry_variation_name` | string | `name` of the tracker geometry variation; `nominal` if none is given. |
@@ -533,6 +534,14 @@ at |η| < 3, and about 85 % of the primary-photon conversions in the tracker
 simulation takes about 2.2 times as long per event. The per-event `gen_*`
 branches record the removed fraction.
 
+### Tracker layout
+
+`Geometry_definition.Tracker_layout` selects `toy` (default) or `lhc_like`, a
+CMS/ATLAS-like tracker with services, realistic material composition and
+endcap layout; see [tracker_layouts.md](tracker_layouts.md). `lhc_like` needs
+`Use_detailed_tracker_material`, uses a tracker-module mixture as layer backing
+(so `Layer_backing_material` is rejected) and defaults to 3.5 mm backing.
+
 ### Tracker iron and layer backing (issue #82)
 
 ```jsonc
@@ -546,7 +555,8 @@ branches record the removed fraction.
 Without the two backing keys every layer and disk has 350 µm of iron behind it
 (0.020 X0) and the geometry is unchanged. Each key falls back on its own, so
 omitting one keeps the other: `Layer_backing_material` alone keeps 350 µm,
-`Layer_backing_thickness_mm` alone keeps iron. An explicit `null` is an error,
+`Layer_backing_thickness_mm` alone keeps iron (with `Tracker_layout`
+`"lhc_like"`: the tracker-module mixture). An explicit `null` is an error,
 not a way to omit a key (issue #204). Below 1 µm the inner and outer surfaces of
 a backing are not distinct at Geant4 precision (issue #205). The paper-1 configuration
 (`config_minbias.json`, and `config_geantino_scan_minbias_geometry.json` for its

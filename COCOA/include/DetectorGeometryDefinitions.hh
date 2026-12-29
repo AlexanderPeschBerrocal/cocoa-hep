@@ -90,6 +90,9 @@ constexpr long double pos_EndCap_trkStr1 = 1600 * mm;
 constexpr long double pos_EndCap_trkStr2 = 1900 * mm;
 constexpr long double pos_EndCap_trkStr3 = 2250 * mm;
 constexpr long double pos_EndCap_trkStr4 = 2650 * mm;
+// Endcap disks of Tracker_layout "lhc_like" (docs/tracker_layouts.md).
+constexpr long double pos_EndCap_LhcPix[] = {350 * mm, 420 * mm, 530 * mm, 670 * mm};
+constexpr long double pos_EndCap_LhcStr[] = {1300 * mm, 1500 * mm, 1700 * mm, 1900 * mm, 2125 * mm, 2375 * mm, 2650 * mm};
 constexpr int NumberOfIronLayers = 2;
 
 // Central beam pipe around the interaction point. Dimensions follow typical

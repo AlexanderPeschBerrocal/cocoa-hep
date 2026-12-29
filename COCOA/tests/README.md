@@ -33,6 +33,7 @@ python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
 python COCOA/tests/test_generator_input.py /path/to/build/COCOA
+python COCOA/tests/test_tracker_layout.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_cms_dump_script.py
 python COCOA/tests/test_gdml_viewers.py
@@ -521,7 +522,7 @@ an empty nested macro is valid.
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every
 `track_{x,y,z}_layer_*` branch has one entry per track row and is empty
-without tracks (it repeated the previous event's coordinates). Forty events
+without tracks (it repeated the previous event's coordinates). 200 events
 with an electron and two photons, with superclustering and particle flow,
 give one `supercluster_topos` row per supercluster (also with two clusters),
 `supercluster_conv_track` either -1 or a track row (both occur), the same in a
@@ -530,6 +531,18 @@ failure without the #8, #25 and #26 exemptions.
 Every conversion partner must be the track of the other leg of the same
 conversion, and the validator must report missing seed tracks, self-linked or
 unrelated partners, a wrong `supercluster_N` and missing columns (issue #314).
+
+The tracker-layout suite (a few minutes) checks `Tracker_layout` "lhc_like"
+(`config/config_minbias_lhc_like.json`, docs/tracker_layouts.md): it builds
+without overlaps, records `RunInfo.tracker_layout`, the module-mixture backing and
+both mixtures, has a CMS-like X/X0 (0.33–0.42 at |eta| < 0.2, 1.3–2.3 at
+1.4 < |eta| < 1.8) while the toy layout keeps its values on the same rays, B4
+scales it by just under 1.10 (the beam pipe and the sensors stay nominal), and
+invalid layout settings stop the run with status 1, also a layout together with
+`Tracker_gdml` and a calorimeter too small for the added services. Both detector
+sides and 2 < |eta| < 3 are checked, and the exported GDML must contain every
+disk, service annulus, barrel cable cone and strip-module cylinder at its
+documented position. B1-B3 must build, and the services can be switched off.
 
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit

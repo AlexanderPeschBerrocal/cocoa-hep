@@ -9,7 +9,7 @@ track_{x,y,z}_layer_* branches has one entry per track row; in an event
 without tracks they are empty. Before the fix they repeated the previous
 event's coordinates.
 
-#26: 40 events with a 20 GeV electron and two 20 GeV photons each, with
+#26: 200 events with a 20 GeV electron and two 20 GeV photons each, with
 config_minbias.json (detailed tracker, conversions), superclustering and
 particle flow:
 - supercluster_topos has one row per supercluster (before: one row per
@@ -27,6 +27,7 @@ particle flow:
   exemptions.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import dataclasses
 import importlib.util
@@ -119,9 +120,12 @@ def main():
     config["Particle_flow"] = load("config/config_Wlep.json")["Particle_flow"]
     config["Do_superclustering"] = True
     config["Save_truth_particle_graph"] = False
-    events = [[(11, 20000.0, 0.511, -1.2 + 0.06 * i, 0.5 * i), (22, 20000.0, 0.0, 1.0 - 0.05 * i, 0.5 * i + 2.1),
-               (22, 20000.0, 0.0, -0.3 + 0.03 * i, 0.5 * i + 4.2)] for i in range(40)]
-    runs = [simulate(f"superclusters_{k}", config, events, 26) for k in range(2)]
+    # About one supercluster with two clusters per 40 events: use enough events that
+    # the sample has one whatever the random sequence (it changes with the geometry).
+    events = [[(11, 20000.0, 0.511, -1.2 + 0.06 * (i % 40), 0.5 * i), (22, 20000.0, 0.0, 1.0 - 0.05 * (i % 40), 0.5 * i + 2.1),
+               (22, 20000.0, 0.0, -0.3 + 0.03 * (i % 40), 0.5 * i + 4.2)] for i in range(200)]
+    with ThreadPoolExecutor(2) as pool:
+        runs = list(pool.map(lambda k: simulate(f"superclusters_{k}", config, events, 26), range(2)))
     a = runs[0]
     n_super = ak.to_numpy(ak.num(a["supercluster_e"], axis=1))
     assert ak.sum(a["supercluster_N"] >= 2) > 0, "no supercluster with two clusters: the row count is not tested"

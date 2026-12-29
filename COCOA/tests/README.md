@@ -521,7 +521,7 @@ an empty nested macro is valid.
 The output-buffer suite (about 2 minutes) covers issues #8 and #26. Six events
 alternate a pi+ (one track) and a photon (no track): every
 `track_{x,y,z}_layer_*` branch has one entry per track row and is empty
-without tracks (it repeated the previous event's coordinates). Forty events
+without tracks (it repeated the previous event's coordinates). 200 events
 with an electron and two photons, with superclustering and particle flow,
 give one `supercluster_topos` row per supercluster (also with two clusters),
 `supercluster_conv_track` either -1 or a track row (both occur), the same in a

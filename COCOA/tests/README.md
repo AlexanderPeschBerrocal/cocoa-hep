@@ -443,6 +443,8 @@ modes, including the explicit π⁺ π⁰ pair (`QuarkGluon 211111`).
 
 The runtime suite retains logs and ROOT/JSON/GDML outputs in a printed scratch
 directory. It checks B0–B4 and the no-services example, exact density scaling,
+the rail plates of the pixel support tube (size, carbon, y = ±295 mm, moved with
+the tube in B2 and B3),
 B4's scaling volume by volume (every inner-detector volume ×1.10 except the beam
 pipe and the silicon sensors) and its rejection without the detailed tracker,
 geometry fingerprints and variation metadata, the endcap silicon in the exported

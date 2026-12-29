@@ -109,6 +109,24 @@ def check_endcap_corruptions(gdml, declared, output):
             raise AssertionError(f"endcap silicon check accepts {name}")
 
 
+def check_rail_plates(folder, dr=0.0, dy=0.0):
+    """Rail plates of the pixel support tube: two carbon plates, 193 mm x 3.5 mm,
+    at phi = 90 and 270 degrees, moving with the tube."""
+    root = ET.parse(folder / "events.geometry.gdml").getroot()
+    bare = lambda name: re.sub(r"0x[0-9a-fA-F]+$", "", name)
+    volume = next(v for v in root.find("structure").iter("volume")
+                  if bare(v.get("name")) == "Inner_Detailed_PixelSupportTubeRail_LV")
+    solid = next(s for s in root.find("solids") if s.get("name") == volume.find("solidref").get("ref"))
+    size = [float(solid.get(axis)) for axis in "xyz"]
+    assert solid.tag == "box" and solid.get("lunit") == "mm" and np.allclose(size, [193, 3.5, 2300]), solid.attrib
+    assert bare(volume.find("materialref").get("ref")) == "G4_C", volume.find("materialref").attrib
+    placements = [p.find("position") for p in root.find("structure").iter("physvol")
+                  if p.find("volumeref").get("ref") == volume.get("name")]
+    centres = sorted((float(p.get("x", 0)), float(p.get("y", 0))) for p in placements)
+    assert np.allclose(centres, [(0, -295 - dr + dy), (0, 295 + dr + dy)], atol=1e-6), centres
+    print(f"PASS rail plates of {folder.name} at (x, y) = {centres} mm", flush=True)
+
+
 def check_uniform_scale(nominal, scaled):
     """B4: 10 % more density in every inner-detector volume except the beam pipe
     (it anchors the photon flux) and the silicon sensors; the calorimeter, the
@@ -205,6 +223,9 @@ def main():
     variants = {}
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)
+    check_rail_plates(nominal)
+    check_rail_plates(variants["B2_displaced_support"], dr=15.0)
+    check_rail_plates(variants["B3_complex"], dy=-8.0)
     # Same geometry (the fingerprint is compared), different variation label.
     compare(nominal, variants["B0_nominal"],
             ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json",

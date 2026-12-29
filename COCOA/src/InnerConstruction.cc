@@ -499,7 +499,7 @@ void InnerConstruction::BuildPixelSupportTube()
     const G4ThreeVector offset(pst.dx, pst.dy, pst.dz);
 
     auto* carbon = ComponentMaterial("pixel_support_tube", NistMaterial("G4_C"));
-    auto* railMaterial = ComponentMaterial("pixel_support_tube_rails", NistMaterial("G4_Fe"));
+    auto* railMaterial = ComponentMaterial("pixel_support_tube_rails", NistMaterial("G4_C"));
 
     auto* tubeVis = new G4VisAttributes(true, G4Colour(0.3, 0.3, 0.35));
     tubeVis->SetForceSolid(true);
@@ -534,29 +534,28 @@ void InnerConstruction::BuildPixelSupportTube()
     if (!variation.ComponentEnabled("pixel_support_tube_rails"))
         return;
 
-    // Guide rails the retractable pixel detector slides on, mounted on the
-    // inside of the tube at the horizontal ("3 o'clock"/"9 o'clock") positions.
-    const G4double railRadialHeight = 5 * mm;
-    const G4double railWidth = 15 * mm;
-    const G4double railMountingClearance = 0.1 * mm;
+    // Support structure of the guide rails the retractable pixel detector
+    // slides on: one flat horizontal plate each at the top and the bottom of
+    // the tube (phi = 90 and 270 degrees). Width, thickness and the carbon
+    // follow the CMS simulation, where the plates sit at y = +-192 mm in a tube
+    // of 217 mm radius; CMS measured them there with nuclear interactions
+    // (arXiv:1807.03289). The distance to the wall is chosen for this model's
+    // larger tube: the plates clear the services of the last pixel layer
+    // (r < 285.2 mm for the thickest layer backing) also when the tube sags.
+    const G4double railPlateWidth = 193 * mm;
+    const G4double railPlateThickness = 3.5 * mm;
+    const G4double railDistanceToWall = 29 * mm;   // plate centre to the wall at x = 0
     auto* railSolid = new G4Box(
         "Inner_Detailed_PixelSupportTubeRail_Solid",
-        0.5 * railRadialHeight, 0.5 * railWidth, pstHalfLength);
+        0.5 * railPlateWidth, 0.5 * railPlateThickness, pstHalfLength);
     auto* railLV = new G4LogicalVolume(
         railSolid, railMaterial, "Inner_Detailed_PixelSupportTubeRail_LV");
     railLV->SetVisAttributes(railVis);
 
-    // The rail's outer face is flat, but the tube's inner wall is curved, so
-    // the face would dip inside the wall away from the horizontal apex
-    // unless pulled in by the ellipse's sagitta over the rail's half-width.
-    const G4double railHalfWidthAtApex = 0.5 * railWidth / pstInnerSemiAxisY;
-    const G4double ellipseSagitta =
-        pstInnerSemiAxisX * (1.0 - std::sqrt(1.0 - railHalfWidthAtApex * railHalfWidthAtApex));
-    const G4double railCentreX =
-        pstInnerSemiAxisX - ellipseSagitta - railMountingClearance - 0.5 * railRadialHeight;
+    const G4double railCentreY = pstInnerSemiAxisY - railDistanceToWall;
     for (G4int side : {-1, 1}) {
         auto* railPV = new G4PVPlacement(
-            nullptr, G4ThreeVector(side * railCentreX, 0., 0.) + offset, railLV,
+            nullptr, G4ThreeVector(0., side * railCentreY, 0.) + offset, railLV,
             "Inner_Detailed_PixelSupportTubeRail_PL_" + std::to_string(side),
             MagFieldLV, false, side, fCheckOverlaps);
         if (moved) variationPlacements.push_back(railPV);

@@ -67,8 +67,8 @@ sensors is well known. For a scale that includes both, use
 With `"Tracker_layout": "lhc_like"` (`config/config_minbias_lhc_like.json`,
 `docs/tracker_layouts.md`) the variations act on the same components, plus the
 `lhc_like` service components `strip_module_extra`, `barrel_cables`,
-`pixel_services`, `pixel_flange_services`, `transition_services` and
-`endcap_services`. Configuring these with the toy layout is an error.
+`pixel_services`, `pixel_flange_services`, `transition_services`,
+`endcap_disk_services` and `endcap_services`. Configuring these with the toy layout is an error.
 
 ## Format
 
@@ -150,7 +150,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `cable_bundle` | Kapton cable cylinder at r = 1010–1012 mm | yes |
 | `service_endplates` | polyethylene service endplates at \|z\| = 2700 mm | yes |
 | `service_endplates_copper` | copper layer of the service endplates | yes |
-| `strip_module_extra`, `barrel_cables`, `pixel_flange_services`, `pixel_services`, `transition_services`, `endcap_services` | only with `Tracker_layout` `"lhc_like"`, see `docs/tracker_layouts.md` | yes |
+| `strip_module_extra`, `barrel_cables`, `pixel_flange_services`, `pixel_services`, `transition_services`, `endcap_disk_services`, `endcap_services` | only with `Tracker_layout` `"lhc_like"`, see `docs/tracker_layouts.md` | yes |
 
 `layer_backing`, `silicon_layers` and `id_support` also exist without
 `Use_detailed_tracker_material`; all other components need it.

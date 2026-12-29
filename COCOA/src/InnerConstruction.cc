@@ -1181,20 +1181,30 @@ struct LhcLikeTuning {
     // Cables along each strip layer: thickness grows linearly from z = 0 to the barrel end.
     double barrelCablesCentre = 1.0;
     double barrelCablesEnd = 12.0;
-    // Pixel services: flanges at the ends of the pixel barrel and a cylinder
-    // that carries them to the end of the tracker.
+    // Pixel services: flanges at the ends of the pixel barrel and two cylinders
+    // that carry them to the end of the tracker (CMS: connectors and port cards
+    // at r = 130-150 mm and 170-190 mm).
     double pixelFlange = 12.0;
-    double pixelServicesRadius = 205.0;
-    double pixelServicesThickness = 5.0;
+    double pixelServicesInnerRadius = 138.0;
+    double pixelServicesInnerThickness = 5.0;
+    double pixelServicesInnerZ = 950.0;
+    double pixelServicesOuterRadius = 172.0;
+    double pixelServicesOuterThickness = 8.0;
+    double pixelServicesOuterZ = 700.0;
     // Services leaving the barrel between barrel and endcap.
     double transitionZ = 1165.0;
-    double transitionInnermost = 30.0;   // r = 230-350 mm
-    double transitionInner = 120.0;   // r = 350-650 mm
-    double transitionOuter = 110.0;   // r = 650-1005 mm
+    double transitionInnermost = 20.0;   // r = 230-350 mm
+    double transitionInner = 60.0;   // r = 350-650 mm
+    double transitionOuter = 70.0;   // r = 650-1005 mm
+    // Cooling, cables and electronics on each strip disk but the last, which
+    // has the endcap services behind it.
+    double diskServicesOffset = 10.0;   // from the centre of the disk
+    double diskServicesInner = 7.0;   // r = 230-500 mm
+    double diskServicesOuter = 10.0;   // r = 500-1000 mm
     // Patch panels and services at the far ends of the tracker.
     double endcapServicesZ = 2720.0;
-    double endcapServicesInner = 110.0;   // r = 40-500 mm
-    double endcapServicesOuter = 40.0;   // r = 500-1050 mm
+    double endcapServicesInner = 40.0;   // r = 40-500 mm
+    double endcapServicesOuter = 30.0;   // r = 500-1050 mm
 };
 const LhcLikeTuning kLhcLike;
 }
@@ -1247,7 +1257,8 @@ void InnerConstruction::CheckLayoutComponents() const
         return;
     const auto& variation = config_obj.tracker_variation;
     for (const char* component : {"strip_module_extra", "barrel_cables", "pixel_services",
-                                  "pixel_flange_services", "transition_services", "endcap_services"}) {
+                                  "pixel_flange_services", "transition_services", "endcap_disk_services",
+                                  "endcap_services"}) {
         if (variation.components.count(component) || variation.density_scale.count(component) ||
             variation.material_override.count(component))
             throw std::runtime_error("Tracker geometry variation '" + variation.name + "' configures component '" +
@@ -1314,12 +1325,18 @@ void InnerConstruction::BuildLhcLikeServices()
     // Pixel services running along the tracker to its end (inside the strip endcap bore).
     if (variation.ComponentEnabled("pixel_services")) {
         auto* material = ComponentMaterial("pixel_services", TrackerServiceMixture());
-        const G4double z0 = 700 * mm, z1 = 2690 * mm;
-        auto* solid = new G4Tubs("Inner_Detailed_PixelServices_Solid", t.pixelServicesRadius * mm,
-                                 (t.pixelServicesRadius + t.pixelServicesThickness) * mm, 0.5 * (z1 - z0), 0.,
-                                 config_obj.max_phi);
-        for (int side : {1, -1})
-            place(solid, material, "PixelServices_" + std::to_string(side), side * 0.5 * (z0 + z1), serviceVis, side);
+        const G4double zEnd = 2690 * mm;
+        const std::array<std::tuple<const char*, double, double, double>, 2> cylinders = {{
+            {"PixelServicesInner", t.pixelServicesInnerRadius, t.pixelServicesInnerThickness, t.pixelServicesInnerZ},
+            {"PixelServicesOuter", t.pixelServicesOuterRadius, t.pixelServicesOuterThickness, t.pixelServicesOuterZ}}};
+        for (const auto& [name, radius, thickness, zStart] : cylinders) {
+            const G4double z0 = zStart * mm;
+            auto* solid = new G4Tubs(std::string("Inner_Detailed_") + name + "_Solid", radius * mm,
+                                     (radius + thickness) * mm, 0.5 * (zEnd - z0), 0., config_obj.max_phi);
+            for (int side : {1, -1})
+                place(solid, material, std::string(name) + "_" + std::to_string(side), side * 0.5 * (z0 + zEnd),
+                      serviceVis, side);
+        }
     }
 
     // Services leaving the barrel at the barrel/endcap transition.
@@ -1337,6 +1354,24 @@ void InnerConstruction::BuildLhcLikeServices()
             for (int side : {1, -1})
                 place(solid, material, std::string(name) + "_" + std::to_string(side),
                       side * (t.transitionZ + 0.5 * thickness) * mm, serviceVis, side);
+        }
+    }
+
+    // Services on the strip disks.
+    if (variation.ComponentEnabled("endcap_disk_services")) {
+        auto* material = ComponentMaterial("endcap_disk_services", TrackerServiceMixture());
+        const std::array<std::tuple<const char*, double, double, double>, 2> annuli = {{
+            {"EndcapDiskServicesInner", 230., 500., t.diskServicesInner},
+            {"EndcapDiskServicesOuter", 500., 1000., t.diskServicesOuter}}};
+        for (const auto& [name, rMin, rMax, thickness] : annuli) {
+            auto* solid = new G4Tubs(std::string("Inner_Detailed_") + name + "_Solid", rMin * mm, rMax * mm,
+                                     0.5 * thickness * mm, 0., config_obj.max_phi);
+            for (std::size_t i = 0; i + 1 < std::size(pos_EndCap_LhcStr); ++i) {
+                const G4double z = static_cast<G4double>(pos_EndCap_LhcStr[i]) + (t.diskServicesOffset + 0.5 * thickness) * mm;
+                for (int side : {1, -1})
+                    place(solid, material, std::string(name) + "_" + std::to_string(i) + "_" + std::to_string(side),
+                          side * z, serviceVis, side);
+            }
         }
     }
 

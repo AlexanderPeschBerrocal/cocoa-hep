@@ -133,7 +133,8 @@ def main():
 
     # ---- positions of the disks and services in the exported geometry ------------
     components = {"strip_module_extra": "StripModuleExtra", "barrel_cables": "BarrelCables", "pixel_flange_services": "PixelFlange",
-                  "pixel_services": "PixelServices", "transition_services": "Transition", "endcap_services": "EndcapServices"}
+                  "pixel_services": "PixelServices", "transition_services": "Transition",
+                  "endcap_disk_services": "EndcapDiskServices", "endcap_services": "EndcapServices"}
     def exported(name, variation=None):
         """{(volume name without side, r_min, r_max, |z| of the centre, length): signs of z} of the tracker volumes."""
         config = copy.deepcopy(lhc)
@@ -169,9 +170,12 @@ def main():
         [(z, 230.0, 1000.32, 0.32) for z in (1300, 1500, 1700, 1900, 2125, 2375, 2650)], disks
     # Name, r_min, r_max, first and last |z|.
     for label, rmin, rmax, first, last in (
-            ("PixelFlange", 45, 265, 290, 302), ("PixelServices", 205, 210, 700, 2690), ("TransitionInnermost", 230, 350, 1165, 1195),
-            ("TransitionInner", 350, 650, 1165, 1285), ("TransitionOuter", 650, 1005, 1165, 1275),
-            ("EndcapServicesInner", 40, 500, 2720, 2830), ("EndcapServicesOuter", 500, 1050, 2720, 2760)):
+            ("PixelFlange", 45, 265, 290, 302), ("PixelServicesInner", 138, 143, 950, 2690),
+            ("PixelServicesOuter", 172, 180, 700, 2690), ("TransitionInnermost", 230, 350, 1165, 1185),
+            ("TransitionInner", 350, 650, 1165, 1225), ("TransitionOuter", 650, 1005, 1165, 1235),
+            *((f"EndcapDiskServicesInner_{i}", 230, 500, z + 10, z + 17) for i, z in enumerate((1300, 1500, 1700, 1900, 2125, 2375))),
+            *((f"EndcapDiskServicesOuter_{i}", 500, 1000, z + 10, z + 20) for i, z in enumerate((1300, 1500, 1700, 1900, 2125, 2375))),
+            ("EndcapServicesInner", 40, 500, 2720, 2760), ("EndcapServicesOuter", 500, 1050, 2720, 2750)):
         key = f"Inner_Detailed_{label}", rmin, rmax, (first + last) / 2, last - first
         assert sorted(nominal.get(key, [])) == [-1, 1], (key, [k for k in nominal if label in k[0]])
     for radius in (405, 562, 762, 1000):
@@ -180,7 +184,7 @@ def main():
         assert len(cables) == 1 and sorted(cables[0]) == [-1, 1], (radius, cables)
         assert [k for k in nominal if "StripModuleExtra" in k[0] and k[1:] == (radius - 5.5, radius - 1, 0, 2300)], radius
     assert not [k for k in without if any(f"Inner_Detailed_{c}" in k[0] for c in components.values())]
-    print(f"PASS lhc_like: {len(disks)} disks and 7 service annuli per side, cables and strip modules at their positions; B1-B3 build; services can be switched off", flush=True)
+    print(f"PASS lhc_like: {len(disks)} disks and 20 service volumes per side, cables and strip modules at their positions; B1-B3 build; services can be switched off", flush=True)
 
     # ---- B4 scales the lhc_like components too -----------------------------------
     b4 = run("lhc_B4", lhc, transition, extra=("-g", str(cocoa / "config/geometry_variations/B4_uniform_scale.json")))
@@ -204,7 +208,7 @@ def main():
         bad["Geometry_definition"].update(Tracker_layout=layout, Tracker_gdml={"file": "none.gdml", "volumes": ["Tracker"]})
         run(f"bad_gdml_{layout}", bad, central, 1, "Tracker_layout configures COCOA's tracker, which Tracker_gdml replaces")
     bad = copy.deepcopy(lhc)
-    bad["Geometry_definition"]["Inner_calorimeter_layer"] = 1450
+    bad["Geometry_definition"]["Inner_calorimeter_layer"] = 1425
     run("bad_small_calorimeter", bad, central, 1, 'or added by Tracker_layout "lhc_like", overlap other volumes')
     variation = {"name": "toy_with_lhc_component", "density_scale": {"transition_services": 2.0}}
     bad = copy.deepcopy(toy)

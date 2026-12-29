@@ -115,19 +115,25 @@ def check_uniform_scale(nominal, scaled):
     cavities and the magnetic-field volume stay nominal."""
     def densities(folder):
         volumes = json.loads((folder / "events.geometry.json").read_text())["volumes"]
-        return {v["logical_name"]: (v["material"]["name"], v["material"]["density_g_per_cm3"]) for v in volumes}
+        # Layers share logical names, so the key includes the size.
+        result = {}
+        for v in volumes:
+            key = v["logical_name"], v["cubic_volume_mm3"]
+            value = v["material"]["name"], v["material"]["density_g_per_cm3"]
+            assert result.setdefault(key, value) == value, (key, value, result[key])
+        return result
     before, after = densities(nominal), densities(scaled)
     assert before.keys() == after.keys()
     changed = {name for name in before if not np.isclose(after[name][1], before[name][1], rtol=1e-9, atol=0)}
     for name in changed:
         assert np.isclose(after[name][1] / before[name][1], 1.10, rtol=1e-9, atol=0), (name, before[name], after[name])
     expected = {name for name, (material, density) in before.items()
-                if name.startswith("Inner_") and density > 1e-6   # not vacuum
+                if name[0].startswith("Inner_") and density > 1e-6   # not vacuum
                 and material not in ("G4_Si", "G4_Be")}
     assert changed == expected, f"scaled but should not be: {changed - expected}; not scaled: {expected - changed}"
-    assert "Inner_trkPix_LV_iron" in changed
+    assert "Inner_trkPix_LV_iron" in {name for name, _ in changed}
     assert any(material == "G4_Si" for material, _ in before.values())
-    assert "Inner_Detailed_BeamPipe_LV" in before.keys() - changed
+    assert "Inner_Detailed_BeamPipe_LV" in {name for name, _ in before.keys() - changed}
     print(f"PASS B4 scales {len(changed)} inner-detector volumes, not the beam pipe or the sensors", flush=True)
 
 

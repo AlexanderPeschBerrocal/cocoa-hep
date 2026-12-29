@@ -1,5 +1,5 @@
 {
     "name": "B4_uniform_scale",
-    "description": "Uniform variation: every inner-detector material actually built (silicon, the configured layer backing, e.g. 4.25 mm carbon in config_minbias, the ID support if Use_ID_support is set, all detailed passive material) has 10 % more density, as in the conventional uniform material variations the paper compares against. The factor is a placeholder.",
-    "density_scale": { "all": 1.10 }
+    "description": "Uniform variation: all inner-detector material except the beam pipe and the silicon sensors has 10 % more density (the configured layer backing, e.g. 4.25 mm carbon in config_minbias, the ID support if Use_ID_support is set, all other detailed passive material), as in the conventional uniform material variations the paper compares against. The beam pipe stays nominal because it anchors the photon flux: scaled along with the rest, the excess would be absorbed by the flux. The silicon sensors stay nominal because their thickness is well known. The factor is a placeholder.",
+    "density_scale": { "all": 1.10, "beam_pipe": 1.0, "silicon_layers": 1.0 }
 }

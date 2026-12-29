@@ -543,7 +543,7 @@ void InnerConstruction::BuildPixelSupportTube()
     // larger tube: the plates clear the services of the last pixel layer
     // (r < 285.2 mm for the thickest layer backing) also when the tube sags.
     const G4double railPlateWidth = 193 * mm;
-    const G4double railPlateThickness = 3.6 * mm;
+    const G4double railPlateThickness = 3.5 * mm;
     const G4double railDistanceToWall = 29 * mm;   // plate centre to the wall at x = 0
     auto* railSolid = new G4Box(
         "Inner_Detailed_PixelSupportTubeRail_Solid",

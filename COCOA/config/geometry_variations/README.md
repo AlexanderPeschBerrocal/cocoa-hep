@@ -127,7 +127,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `id_support` | iron ID support between tracker and calorimeter (off in `config_minbias.json`) | no (use `Use_ID_support`) |
 | `beam_pipe` | beryllium beam pipe | yes |
 | `pixel_support_tube` | carbon pixel support tube | yes |
-| `pixel_support_tube_rails` | two horizontal carbon plates (193 mm × 3.6 mm) that carry the guide rails, at the top and bottom inside the tube (y = ±295 mm) | yes |
+| `pixel_support_tube_rails` | two horizontal carbon plates (193 mm × 3.5 mm) that carry the guide rails, at the top and bottom inside the tube (y = ±295 mm) | yes |
 | `barrel_carbon_supports` | carbon support cylinder of each barrel layer | yes |
 | `cooling_pipes` | aluminium cooling pipes (8 per barrel layer) | yes |
 | `coolant` | water inside the cooling pipes (switched off, the bore holds the surrounding medium) | yes |
@@ -166,7 +166,10 @@ pixel and < 1150 mm for the strip layers), rounded inwards to whole mm:
 | strip layer 3 – cable bundle | none (< 1 mm) | 1006–1009 mm (bundle at 1010–1012 mm) |
 
 The rail plates take part of the space between pixel layer 4 and the support
-tube: r = 293–313 mm within 19° of φ = 90° and 270°, for |z| < 1150 mm.
+tube: r = 293–313 mm within 19° of φ = 90° and 270°, for |z| < 1150 mm. With the
+4.25 mm backing this limits `pixel_support_tube` to `dr_mm` ≥ −12.8 and
+|`dy_mm`| ≤ 12.8, and `barrel_service_dr_mm` of layer "4" to less than 13.3;
+larger shifts stop with an overlap error.
 
 Each range starts above the cooling pipes of the lower layer: the pipe centres
 are at r = layer outer radius + 3.35 mm + (backing − 0.35 mm), with an outer

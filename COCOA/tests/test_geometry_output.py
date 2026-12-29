@@ -110,7 +110,7 @@ def check_endcap_corruptions(gdml, declared, output):
 
 
 def check_rail_plates(folder, dr=0.0, dy=0.0):
-    """Rail plates of the pixel support tube: two carbon plates, 193 mm x 3.6 mm,
+    """Rail plates of the pixel support tube: two carbon plates, 193 mm x 3.5 mm,
     at phi = 90 and 270 degrees, moving with the tube."""
     root = ET.parse(folder / "events.geometry.gdml").getroot()
     bare = lambda name: re.sub(r"0x[0-9a-fA-F]+$", "", name)
@@ -118,7 +118,7 @@ def check_rail_plates(folder, dr=0.0, dy=0.0):
                   if bare(v.get("name")) == "Inner_Detailed_PixelSupportTubeRail_LV")
     solid = next(s for s in root.find("solids") if s.get("name") == volume.find("solidref").get("ref"))
     size = [float(solid.get(axis)) for axis in "xyz"]
-    assert solid.tag == "box" and solid.get("lunit") == "mm" and np.allclose(size, [193, 3.6, 2300]), solid.attrib
+    assert solid.tag == "box" and solid.get("lunit") == "mm" and np.allclose(size, [193, 3.5, 2300]), solid.attrib
     assert bare(volume.find("materialref").get("ref")) == "G4_C", volume.find("materialref").attrib
     placements = [p.find("position") for p in root.find("structure").iter("physvol")
                   if p.find("volumeref").get("ref") == volume.get("name")]

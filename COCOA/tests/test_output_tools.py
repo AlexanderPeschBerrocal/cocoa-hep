@@ -424,7 +424,7 @@ def check_rows(validate, data, new_failures):
                         (material + 1) % len(data.materials["material_idx"]), 0, 1)
     assert any("particle_end_material_idx is the material" in f and "(first at event 0, row 1)" in f for f in new_failures(shifted))
     # A secondary vertex in front of the primary whose incoming ID is wrong.
-    event = next(e for e, row in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if row)
+    event = next(e for e, row in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if row and row[0] >= 0)
     double = a
     for k in [k for k in a.fields if k.startswith("conv_vtx_")]:
         rows = ak.to_list(a[k])
@@ -961,8 +961,7 @@ def main():
     def vertex_outside_tracker(d):
         e = first("conv_vtx_volume_idx")
         return set_value(set_value(d, "conv_vtx_volume_idx", outside, e), "conv_vtx_material_idx", outside_material, e)
-    primary_nucl = first("nucl_vtx_in_particle_idx")
-    assert ak.to_list(a["nucl_vtx_in_particle_idx"])[primary_nucl][0] >= 0, "first nuclear vertex must be a primary's"
+    primary_nucl = next(e for e, row in enumerate(ak.to_list(a["nucl_vtx_in_particle_idx"])) if row and row[0] >= 0)
     corruptions.update({
         "conv_vtx_material_idx not the volume's material (#170)": shift_material("conv_vtx_material_idx"),
         "nucl_vtx_material_idx not the volume's material (#170)": shift_material("nucl_vtx_material_idx"),

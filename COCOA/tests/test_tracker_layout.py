@@ -8,17 +8,24 @@ Checks (reduced calorimeter segmentation):
   and records RunInfo.tracker_layout = "lhc_like", the tracker-module backing
   (3.5 mm) and both mixtures in the Materials tree;
 - its tracker X/X0 per |eta| window is CMS-like: 0.33-0.42 at |eta| < 0.2
-  (CMS Phase-1 0.38) and 1.3-2.3 at 1.4 < |eta| < 1.8 (CMS 1.6-1.9), against
+  (CMS 2018 0.40) and 1.3-2.3 at 1.4 < |eta| < 1.8 (CMS 1.6-1.9), against
   0.22-0.28 and below 0.6 for the toy layout with the same rays;
+- X/X0 is the same at positive and negative eta at the transition and at
+  2 < |eta| < 3, where it is 0.9-1.5 (CMS 1.4);
+- the exported GDML has every disk and service of docs/tracker_layouts.md at its
+  position on both sides; B1-B3 build without overlaps and each service
+  component can be switched off;
 - the toy layout records "toy";
 - B4 (x1.10 except the beam pipe and the sensors) scales the lhc_like X/X0 by
   1.09-1.10;
 - config_minbias_lhc_like.json is config_minbias.json plus the layout;
 - invalid settings stop the run with status 1: an unknown layout, lhc_like
-  without the detailed tracker material, lhc_like with Layer_backing_material,
+  without the detailed tracker material, lhc_like with Layer_backing_material, a
+  layout together with Tracker_gdml, a calorimeter that is too small for the services
   and a variation that configures an lhc_like component with the toy layout.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 from pathlib import Path
@@ -27,6 +34,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 import awkward as ak
 import numpy as np
@@ -112,6 +120,68 @@ def main():
     assert toy_transition.mean() < 0.6, toy_transition.mean()
     print("PASS lhc_like: CMS-like X/X0, RunInfo and materials recorded; toy layout recorded", flush=True)
 
+    # ---- both sides, and the forward region --------------------------------------
+    def side(name, lo, hi):
+        return x0(run(name, lhc, rays.format(lo=lo, hi=hi, n=300)))[1].mean()
+    with ThreadPoolExecutor(3) as pool:
+        backward, forward_plus, forward_minus = pool.map(
+            lambda a: side(*a), (("lhc_transition_minus", -1.8, -1.4), ("lhc_forward_plus", 2, 3), ("lhc_forward_minus", -3, -2)))
+    print(f"X/X0 at -1.8..-1.4: {backward:.3f}; 2..3: {forward_plus:.3f}; -3..-2: {forward_minus:.3f}", flush=True)
+    assert abs(backward / lhc_transition.mean() - 1) < 0.05, (backward, lhc_transition.mean())
+    assert abs(forward_minus / forward_plus - 1) < 0.05 and 0.9 < forward_plus < 1.5, (forward_plus, forward_minus)
+    print("PASS lhc_like: same X/X0 on both sides", flush=True)
+
+    # ---- positions of the disks and services in the exported geometry ------------
+    components = {"strip_module_extra": "StripModuleExtra", "barrel_cables": "BarrelCables", "pixel_flange_services": "PixelFlange",
+                  "pixel_services": "PixelServices", "transition_services": "Transition", "endcap_services": "EndcapServices"}
+    def exported(name, variation=None):
+        """{(volume name without side, r_min, r_max, |z| of the centre, length): signs of z} of the tracker volumes."""
+        config = copy.deepcopy(lhc)
+        config["Save_geometry_gdml"], config["Geometry_gdml_path"] = True, "geometry.gdml"
+        if variation:
+            config["Geometry_definition"]["Tracker_geometry_variation"] = variation
+        root = ET.parse(run(name, config, "/run/beamOn 0\n") / "geometry.gdml").getroot()
+        bare = lambda text: re.sub(r"0x[0-9a-fA-F]+$", "", text)
+        solids = {s.get("name"): s for s in root.find("solids")}
+        volumes = {v.get("name"): v for v in root.find("structure").iter("volume")}
+        found = {}
+        for placement in root.find("structure").iter("physvol"):
+            volume = volumes[placement.find("volumeref").get("ref")]
+            solid = solids[volume.find("solidref").get("ref")]
+            label = re.sub(r"(_-?1)?_LV$", "", bare(volume.get("name")))
+            if solid.tag not in ("tube", "cone") or not label.startswith("Inner_"):
+                continue
+            position = placement.find("position")
+            z = float(position.get("z", 0)) if position is not None else 0.0
+            # Cones (barrel cables): the largest radius, which is at the barrel end.
+            radii = [float(solid.get(k)) for k in (("rmin", "rmax") if solid.tag == "tube" else ("rmin1", "rmin2", "rmax1", "rmax2"))]
+            key = label, *(round(v, 2) for v in (min(radii), max(radii), abs(z), float(solid.get("z"))))
+            found.setdefault(key, []).append(int(np.sign(z)))
+        return found
+    variations = {name: json.loads((cocoa / f"config/geometry_variations/{name}.json").read_text())
+                  for name in ("B1_local_excess", "B2_displaced_support", "B3_complex")}
+    variations["no_services"] = {"name": "no_services", "components": {name: False for name in components}}
+    with ThreadPoolExecutor(5) as pool:
+        nominal, *_, without = pool.map(lambda a: exported(*a), [("lhc_gdml", None), *variations.items()])
+    disks = sorted((z, rmin, rmax, length) for (label, rmin, rmax, z, length), signs in nominal.items()
+                   if label == "Inner_Cone_Gap" and sorted(signs) == [-1, 1])
+    assert disks == [(z, 39.0, 271.15, 0.15) for z in (350, 420, 530, 670)] + \
+        [(z, 230.0, 1000.32, 0.32) for z in (1300, 1500, 1700, 1900, 2125, 2375, 2650)], disks
+    # Name, r_min, r_max, first and last |z|.
+    for label, rmin, rmax, first, last in (
+            ("PixelFlange", 45, 265, 290, 302), ("PixelServices", 205, 210, 700, 2690), ("TransitionInnermost", 230, 350, 1165, 1195),
+            ("TransitionInner", 350, 650, 1165, 1285), ("TransitionOuter", 650, 1005, 1165, 1275),
+            ("EndcapServicesInner", 40, 500, 2720, 2830), ("EndcapServicesOuter", 500, 1050, 2720, 2760)):
+        key = f"Inner_Detailed_{label}", rmin, rmax, (first + last) / 2, last - first
+        assert sorted(nominal.get(key, [])) == [-1, 1], (key, [k for k in nominal if label in k[0]])
+    for radius in (405, 562, 762, 1000):
+        cables = [signs for (label, *shape), signs in nominal.items()
+                  if "BarrelCables" in label and shape == [radius - 18, radius - 6, 575, 1150]]
+        assert len(cables) == 1 and sorted(cables[0]) == [-1, 1], (radius, cables)
+        assert [k for k in nominal if "StripModuleExtra" in k[0] and k[1:] == (radius - 5.5, radius - 1, 0, 2300)], radius
+    assert not [k for k in without if any(f"Inner_Detailed_{c}" in k[0] for c in components.values())]
+    print(f"PASS lhc_like: {len(disks)} disks and 7 service annuli per side, cables and strip modules at their positions; B1-B3 build; services can be switched off", flush=True)
+
     # ---- B4 scales the lhc_like components too -----------------------------------
     b4 = run("lhc_B4", lhc, transition, extra=("-g", str(cocoa / "config/geometry_variations/B4_uniform_scale.json")))
     _, b4_transition = x0(b4)
@@ -129,6 +199,13 @@ def main():
     bad = copy.deepcopy(lhc)
     bad["Geometry_definition"]["Layer_backing_material"] = "G4_C"
     run("bad_backing_material", bad, central, 1, "cannot be combined with Tracker_layout")
+    for layout in ("toy", "lhc_like"):
+        bad = copy.deepcopy(lhc)
+        bad["Geometry_definition"].update(Tracker_layout=layout, Tracker_gdml={"file": "none.gdml", "volumes": ["Tracker"]})
+        run(f"bad_gdml_{layout}", bad, central, 1, "Tracker_layout configures COCOA's tracker, which Tracker_gdml replaces")
+    bad = copy.deepcopy(lhc)
+    bad["Geometry_definition"]["Inner_calorimeter_layer"] = 1450
+    run("bad_small_calorimeter", bad, central, 1, 'or added by Tracker_layout "lhc_like", overlap other volumes')
     variation = {"name": "toy_with_lhc_component", "density_scale": {"transition_services": 2.0}}
     bad = copy.deepcopy(toy)
     bad["Geometry_definition"]["Tracker_geometry_variation"] = variation

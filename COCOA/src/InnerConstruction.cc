@@ -774,8 +774,9 @@ void InnerConstruction::CheckVariationOverlaps()
         // configuration error with exit status 1 instead of aborting.
         throw std::runtime_error(std::to_string(overlapping) + " volume(s) moved by tracker geometry variation '" +
                                  config_obj.tracker_variation.name + "' or by Layer_backing_thickness_mm (" +
-                                 std::to_string(static_cast<double>(backingThickness / mm)) +
-                                 " mm) overlap other volumes; see the warnings above.");
+                                 std::to_string(static_cast<double>(backingThickness / mm)) + " mm)" +
+                                 (config_obj.LhcLikeTracker() ? ", or added by Tracker_layout \"lhc_like\"," : "") +
+                                 " overlap other volumes; see the warnings above.");
     }
     if (!variationPlacements.empty())
         G4cout << "Tracker geometry variation '" << config_obj.tracker_variation.name
@@ -1201,9 +1202,9 @@ const LhcLikeTuning kLhcLike;
 std::vector<InnerConstruction::EndcapDisk> InnerConstruction::LhcLikeEndcapDisks() const
 {
     std::vector<EndcapDisk> disks;
-    for (long double z : {350 * mm, 420 * mm, 530 * mm, 670 * mm})
+    for (long double z : pos_EndCap_LhcPix)
         disks.push_back({r_inn_trkPix0, r_out_trkPix4, z, thiknesPix, false});
-    for (long double z : {1300 * mm, 1500 * mm, 1700 * mm, 1900 * mm, 2125 * mm, 2375 * mm, 2650 * mm})
+    for (long double z : pos_EndCap_LhcStr)
         disks.push_back({230 * mm, r_out_trkStr3, z, thiknesStr, true});
     return disks;
 }

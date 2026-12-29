@@ -147,7 +147,8 @@ public:
     double calorimeter_time_cut;              // outside the tracker region; 0: off
     bool kill_particles_entering_calorimeter;
     // Backing behind every silicon layer and disk (issue #82). Empty material:
-    // the nominal iron; thickness < 0: the nominal 350 um.
+    // the nominal iron; thickness < 0: the nominal 350 um. With tracker_layout
+    // "lhc_like" the material stays empty and is the tracker-module mixture.
     std::string layer_backing_material;
     double layer_backing_thickness;
     // Layout of COCOA's own tracker: "toy" (default) or "lhc_like".

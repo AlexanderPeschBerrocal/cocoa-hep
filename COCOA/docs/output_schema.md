@@ -555,7 +555,8 @@ endcap layout; see [tracker_layouts.md](tracker_layouts.md). `lhc_like` needs
 Without the two backing keys every layer and disk has 350 µm of iron behind it
 (0.020 X0) and the geometry is unchanged. Each key falls back on its own, so
 omitting one keeps the other: `Layer_backing_material` alone keeps 350 µm,
-`Layer_backing_thickness_mm` alone keeps iron. An explicit `null` is an error,
+`Layer_backing_thickness_mm` alone keeps iron (with `Tracker_layout`
+`"lhc_like"`: the tracker-module mixture). An explicit `null` is an error,
 not a way to omit a key (issue #204). Below 1 µm the inner and outer surfaces of
 a backing are not distinct at Geant4 precision (issue #205). The paper-1 configuration
 (`config_minbias.json`, and `config_geantino_scan_minbias_geometry.json` for its

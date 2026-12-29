@@ -120,8 +120,8 @@ def main():
     config["Particle_flow"] = load("config/config_Wlep.json")["Particle_flow"]
     config["Do_superclustering"] = True
     config["Save_truth_particle_graph"] = False
-    # About one supercluster with two clusters per 40 events: use enough events that
-    # the sample has one whatever the random sequence (it changes with the geometry).
+    # About one supercluster with two clusters per 40 events: with 200, fewer
+    # than 1 % of the random sequences have none (the sequence changes with the geometry).
     events = [[(11, 20000.0, 0.511, -1.2 + 0.06 * (i % 40), 0.5 * i), (22, 20000.0, 0.0, 1.0 - 0.05 * (i % 40), 0.5 * i + 2.1),
                (22, 20000.0, 0.0, -0.3 + 0.03 * (i % 40), 0.5 * i + 4.2)] for i in range(200)]
     with ThreadPoolExecutor(2) as pool:

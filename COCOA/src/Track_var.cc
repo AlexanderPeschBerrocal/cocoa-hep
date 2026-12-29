@@ -72,7 +72,8 @@ void Track_struct::IsProductInsideRadius()
     float Rtrack = sqrt(sqr(initX) + sqr(initY));
     if (is_conversion_track){
         //Allow for conversion tracks to originate as far out as between Str0 and Str1
-        if  ((Rtrack > r_inn_trkStr1) || (fabs(initZ) > pos_EndCap_trkStr1))
+        const long double z_max = Config_reader_var::GetInstance().LhcLikeTracker() ? pos_EndCap_LhcStr[1] : pos_EndCap_trkStr1;
+        if  ((Rtrack > r_inn_trkStr1) || (fabs(initZ) > z_max))
             Is_inside_R = false;
     }
     else if ((Rtrack > r_inn_trkPix1) || (fabs(initZ) > pos_EndCap_trkPix1))

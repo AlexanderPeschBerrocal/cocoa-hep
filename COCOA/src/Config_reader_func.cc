@@ -471,11 +471,11 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
             const std::string value = layout.asString();
             if ( value != "toy" && value != "lhc_like" )
                 ConfigFatal( path, "Geometry_definition.Tracker_layout must be \"toy\" or \"lhc_like\"" );
+            if ( !geometry["Tracker_gdml"].isNull() )
+                ConfigFatal( path, "Geometry_definition.Tracker_layout configures COCOA's tracker, which Tracker_gdml replaces; remove the key" );
             config_var.tracker_layout = value;
         }
         if ( config_var.tracker_layout == "lhc_like" ) {
-            if ( !geometry["Tracker_gdml"].isNull() )
-                ConfigFatal( path, "Geometry_definition.Tracker_layout configures COCOA's tracker, which Tracker_gdml replaces; remove the key" );
             if ( !config_var.use_inner_detector || !config_var.use_detailed_tracker_material )
                 ConfigFatal( path, "Geometry_definition.Tracker_layout \"lhc_like\" needs Use_inner_detector and "
                              "Use_detailed_tracker_material to be true" );

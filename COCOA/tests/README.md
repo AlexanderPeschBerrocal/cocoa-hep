@@ -537,7 +537,12 @@ The tracker-layout suite (a few minutes) checks `Tracker_layout` "lhc_like"
 without overlaps, records `RunInfo.tracker_layout`, the module-mixture backing and
 both mixtures, has a CMS-like X/X0 (0.33–0.42 at |eta| < 0.2, 1.3–2.3 at
 1.4 < |eta| < 1.8) while the toy layout keeps its values on the same rays, B4
-scales it by just under 1.10 (the beam pipe and the sensors stay nominal), and invalid layout settings stop the run with status 1.
+scales it by just under 1.10 (the beam pipe and the sensors stay nominal), and
+invalid layout settings stop the run with status 1, also a layout together with
+`Tracker_gdml` and a calorimeter too small for the added services. Both detector
+sides and 2 < |eta| < 3 are checked, and the exported GDML must contain every
+disk, service annulus, barrel cable cone and strip-module cylinder at its
+documented position. B1-B3 must build, and the services can be switched off.
 
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit

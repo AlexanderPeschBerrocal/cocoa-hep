@@ -33,13 +33,21 @@ toy layout stay. In addition:
 | `barrel_cables` | in front of each strip layer, thickness growing from 1 mm at z = 0 to 12 mm at \|z\| = 1150 mm | service mixture |
 | `pixel_flange_services` | disks r = 45–265 mm at \|z\| = 290–302 mm | service mixture |
 | `pixel_services` | cylinder r = 205–210 mm, \|z\| = 700–2690 mm | service mixture |
-| `transition_services` | annuli at \|z\| = 1165 mm: r = 230–350 mm (30 mm thick), 350–650 mm (120 mm), 650–1005 mm (110 mm) | service mixture |
-| `endcap_services` | annuli at \|z\| = 2720 mm: r = 40–500 mm (110 mm thick), 500–1050 mm (40 mm) | service mixture |
+| `transition_services` | annuli from \|z\| = 1165 mm outwards: r = 230–350 mm (30 mm thick), 350–650 mm (120 mm), 650–1005 mm (110 mm) | service mixture |
+| `endcap_services` | annuli from \|z\| = 2720 mm outwards: r = 40–500 mm (110 mm thick), 500–1050 mm (40 mm) | service mixture |
 
 The endcap is replaced by 4 pixel disks per side at \|z\| = 350, 420, 530 and
 670 mm (r = 39–271 mm) and 7 strip disks per side at \|z\| = 1300 to 2650 mm
 (r = 230–1000 mm), each with its backing and carbon support disk. The last strip
 disk is the outermost tracker layer.
+
+Conversion tracks are kept if they start before the second strip layer: r < 562 mm
+and \|z\| < 1500 mm (`toy`: 1600 mm).
+
+The endcap services end at \|z\| = 2830 mm, 9.5 mm before the end of the tracker
+volume for the shipped calorimeter (`Inner_calorimeter_layer` 1500,
+`Max_eta_of_barrel_region` 1.5). With a smaller calorimeter COCOA stops with an
+overlap error.
 
 Mass fractions of the two mixtures (Geant4 NIST materials, and the liquid CO₂
 at −20 °C that also fills the cooling pipes):
@@ -71,7 +79,7 @@ Straight rays from the origin through the exported GDML (ROOT radiation lengths,
 | CMS 2018 | 0.52 | 0.85 | 1.78 | 1.64 | 1.38 | 1.44 |
 | `lhc_like` / CMS | 0.80 | 0.76 | 0.89 | 1.02 | 0.80 | 0.86 |
 
-At η ≈ 0, `lhc_like` has 0.37 X0 (CMS 0.38, `toy` 0.25); its peak is 1.98 at
+At \|η\| < 0.2, `lhc_like` has 0.37 X0 (CMS 0.40, `toy` 0.25); its peak is 1.98 at
 \|η\| ≈ 1.7 (CMS 1.94 at 1.4).
 
 Share of X/X0 by element (each material's 1/X0 split by element):

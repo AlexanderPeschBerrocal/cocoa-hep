@@ -8,11 +8,14 @@ reads the exported geometry JSON.
 
 #166, coolant switched off ({"components": {"coolant": false}}):
 - every cooling pipe keeps its bore, now holding the pipe's surrounding medium
-  instead of water;
+  instead of the coolant;
 - the aluminium wall and end caps are unchanged (same pipe and bore volumes,
   same aluminium density);
-- each pipe gets lighter by exactly (rho_water - rho_medium) * V_bore.
+- each pipe gets lighter by exactly (rho_coolant - rho_medium) * V_bore.
 Before the fix the bore was omitted and filled with aluminium (+51 % mass).
+
+Coolant: liquid CO2 at -20 degrees C (1.032 g/cm3, X0 = 351 mm from the PDG value
+36.20 g/cm2). The material override G4_WATER changes the coolant volumes only.
 
 #174, two components built from G4_C in this order, barrel_carbon_supports and
 endcap_backing, with density scales that round alike (1.06251 and 1.0625,
@@ -90,6 +93,7 @@ def main():
         return json.loads((folder / "events.geometry.json").read_text())["volumes"]
 
     cases = {"nominal": None, "no_coolant": {"name": "no_coolant", "components": {"coolant": False}}}
+    cases["water"] = {"name": "water", "material_override": {"coolant": "G4_WATER"}}
     for i, (a, b) in enumerate(PAIRS):
         cases[f"scales_{i}"] = {"name": f"scales_{i}", "density_scale": {FIRST: a, SECOND: b}}
     cases["galactic_x2"] = {"name": "galactic_x2", "material_override": GALACTIC,
@@ -133,7 +137,7 @@ def main():
     assert nominal and nominal.keys() == dry.keys(), (sorted(nominal), sorted(dry))
     for name, wet in nominal.items():
         empty = dry[name]
-        assert wet["core"].startswith("Inner_Detailed_Coolant_LV_") and wet["core_material"] == "G4_WATER", wet
+        assert wet["core"].startswith("Inner_Detailed_Coolant_LV_") and wet["core_material"] == "CO2_liquid", wet
         assert empty["core"].startswith("Inner_Detailed_CoolingPipeBore_LV_"), empty
         assert empty["core_material"] == empty["medium"], empty
         for key in ("wall_material", "rho_wall", "v_pipe", "v_core"):
@@ -144,6 +148,18 @@ def main():
     print(f"PASS #166: {len(nominal)} pipe volumes keep their bore without coolant "
           f"({example}: {nominal[example]['mass']:.4f} g -> {dry[example]['mass']:.4f} g, "
           f"bore {dry[example]['core_material']})", flush=True)
+
+    coolant = next(v for v in geometry["nominal"] if v["material"]["name"] == "CO2_liquid")["material"]
+    assert np.isclose(coolant["density_g_per_cm3"], 1.032, rtol=1e-9), coolant
+    assert np.isclose(coolant["radiation_length_mm"], 10 * 36.20 / 1.032, rtol=0.01), coolant
+    materials = lambda volumes: {v["logical_name"]: v["material"] for v in volumes}
+    co2, water = materials(geometry["nominal"]), materials(geometry["water"])
+    assert co2.keys() == water.keys()
+    changed = {name for name in co2 if co2[name] != water[name]}
+    assert changed == {wet["core"] for wet in nominal.values()}, changed
+    assert all(water[name]["name"] == "G4_WATER" for name in changed), changed
+    print(f"PASS coolant: liquid CO2, {coolant['density_g_per_cm3']:.3f} g/cm3, X0 = "
+          f"{coolant['radiation_length_mm']:.1f} mm; G4_WATER override changes {len(changed)} volumes", flush=True)
 
     # Issue #174.
     def carbon(volumes, component):

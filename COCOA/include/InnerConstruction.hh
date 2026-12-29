@@ -45,6 +45,8 @@ class InnerConstruction {
         // user names the requester in error messages.
         G4Material* ScaledMaterial(G4Material* base, double scale, const std::string& user);
         G4Material* NistMaterial(const std::string& name);
+        // Nominal coolant of the detailed tracker's cooling pipes.
+        G4Material* LiquidCO2();
         // Placements that the variation added or moved; always checked for
         // overlaps, independent of Check_Geometry_overlap.
         std::vector<G4VPhysicalVolume*> variationPlacements;

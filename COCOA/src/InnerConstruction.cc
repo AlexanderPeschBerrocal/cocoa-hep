@@ -576,7 +576,8 @@ G4Material* InnerConstruction::NistMaterial(const std::string& name)
 G4Material* InnerConstruction::LiquidCO2()
 {
     // Coolant of two-phase CO2 systems such as the CMS Phase-1 pixel detector:
-    // saturated liquid at -20 degrees C. The NIST material
+    // saturated liquid at -20 degrees C. Used for all barrel layers as a
+    // simplification: the CMS strip tracker uses C6F14. The NIST material
     // G4_CARBON_DIOXIDE is the gas; only its composition is used.
     const G4String name = "CO2_liquid";
     if (auto* existing = G4Material::GetMaterial(name, false))

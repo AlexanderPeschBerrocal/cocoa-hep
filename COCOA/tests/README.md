@@ -97,7 +97,7 @@ PFlow templates with a negative width, a repeated or a missing bin (issue #32). 
 also with a relative output name and a CRLF table with a blank line, must still
 exit with 0.
 
-The output-tools suite (about 1 minute) simulates one small sample with
+The output-tools suite (a few minutes) simulates one small sample with
 every table (tracks, topo-clusters, particle flow, superclusters, jets,
 conversions, nuclear interactions, truth-graph edges). It requires
 `util/validate_output.py` to pass on it (the sample includes conversion-leg

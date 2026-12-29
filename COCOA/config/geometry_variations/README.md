@@ -137,7 +137,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `pixel_support_tube_rails` | iron guide rails inside the tube | yes |
 | `barrel_carbon_supports` | carbon support cylinder of each barrel layer | yes |
 | `cooling_pipes` | aluminium cooling pipes (8 per barrel layer) | yes |
-| `coolant` | water inside the cooling pipes (switched off, the bore holds the surrounding medium) | yes |
+| `coolant` | liquid CO₂ (−20 °C, 1.032 g/cm³) inside the cooling pipes (switched off, the bore holds the surrounding medium; `"material_override": { "coolant": "G4_WATER" }` gives the water of older samples) | yes |
 | `electronics_boards` | polyethylene front-end boards at the barrel ends | yes |
 | `electronics_copper` | copper layer of the front-end boards | yes |
 | `endcap_backing` | carbon backing disks of the endcap layers | yes |

@@ -97,7 +97,7 @@ PFlow templates with a negative width, a repeated or a missing bin (issue #32). 
 also with a relative output name and a CRLF table with a blank line, must still
 exit with 0.
 
-The output-tools suite (about 1 minute) simulates one small sample with
+The output-tools suite (a few minutes) simulates one small sample with
 every table (tracks, topo-clusters, particle flow, superclusters, jets,
 conversions, nuclear interactions, truth-graph edges). It requires
 `util/validate_output.py` to pass on it (the sample includes conversion-leg
@@ -266,8 +266,10 @@ The tracker-material suite (about 2 minutes) builds the detailed tracker of
 `config_minbias.json` and reads the exported geometry JSON. Without coolant
 (`"components": {"coolant": false}`) every cooling pipe keeps its bore, now
 filled with the surrounding medium: the aluminium is unchanged and each pipe is
-lighter by the water it held (issue #166: before, the bore was left out and
-filled with aluminium, +51 % mass). Two G4_C components with density scales
+lighter by the coolant it held (issue #166: before, the bore was left out and
+filled with aluminium, +51 % mass). The coolant must be liquid CO₂ (1.032 g/cm³,
+X0 within 1 % of the PDG value), and overriding it with G4_WATER must change the
+coolant volumes only. Two G4_C components with density scales
 that round alike (1.06251 and 1.0625, 0.000149 and 0.0001, in both orders) must
 each get their own density, and the same scale twice the same material (issue
 #174: before, the second could reuse the first one's material). So must scales

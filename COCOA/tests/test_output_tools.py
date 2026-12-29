@@ -102,6 +102,12 @@ def boost(rest, parent):
     return np.array([energy, *momentum])
 
 
+# Events of the common sample. The checks need every kind of row at least once
+# (nuclear interactions, conversion-leg tracks, ...). With 6 events that depended
+# on the random sequence, which any change of the nominal geometry shifts.
+N_EVENTS = 16
+
+
 def write_hepmc(path, n_events, seed):
     """Per event: a pi0 decaying 0.1 mm from the origin (graph edges), a pi+, an e- and a photon."""
     rng = random.Random(seed)
@@ -418,7 +424,7 @@ def check_rows(validate, data, new_failures):
                         (material + 1) % len(data.materials["material_idx"]), 0, 1)
     assert any("particle_end_material_idx is the material" in f and "(first at event 0, row 1)" in f for f in new_failures(shifted))
     # A secondary vertex in front of the primary whose incoming ID is wrong.
-    event = next(e for e, row in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if row)
+    event = next(e for e, row in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if row and row[0] >= 0)
     double = a
     for k in [k for k in a.fields if k.startswith("conv_vtx_")]:
         rows = ak.to_list(a[k])
@@ -716,8 +722,8 @@ def check_high_granularity(validate, sample):
         assert validate.table_rows(WithoutColumns(high, lambda k: k.startswith("cell_")), "cell") is None
     # One event too few: named with both counts, other checks go on.
     beyond = set_value(beyond, "particle_lambda_tracker", -5.0)
-    assert failures_of(low, beyond, n_high_cells=low.n_high_cells[:5])[0] == {
-        "High_Tree (cell_*) has as many events as Low_Tree (5 and 6)", "particle_lambda_tracker >= 0"}
+    assert failures_of(low, beyond, n_high_cells=low.n_high_cells[:-1])[0] == {
+        f"High_Tree (cell_*) has as many events as Low_Tree ({N_EVENTS - 1} and {N_EVENTS})", "particle_lambda_tracker >= 0"}
     a = data.a
     assert {"cell_parent_idx", "cell_parent_list", "cell_conv_el_idx", "cell_layer", "track_parent_idx", "particle_to_node_idx"} <= checker.columns.read
     # 3 + 3 layers in Low_Tree, 4 + 3 sublayers in High_Tree.
@@ -737,7 +743,7 @@ def check_high_granularity(validate, sample):
         # No count, or one event too few: one failure that says so, local checks go on.
         local = ak.with_field(a, 0 * a["cell_layer"] + 7, "cell_layer")
         for rows, message in ((None, f"Low_Tree has the table {table}_* that High_Tree points to"),
-                              (data.companion_rows[table][:5], f"Low_Tree ({table}_*) has as many events as High_Tree (5 and 6)")):
+                              (data.companion_rows[table][:-1], f"Low_Tree ({table}_*) has as many events as High_Tree ({N_EVENTS - 1} and {N_EVENTS})")):
             companion = {k: v for k, v in {**data.companion_rows, table: rows}.items() if v is not None}
             failures, printed, _ = failures_of(data, local, companion_rows=companion)
             assert failures == {message, "cell_layer in [0, 7)"} and f"the rows of Low_Tree {table}_*" in printed, (table, failures)
@@ -778,8 +784,8 @@ def main():
         "Number_of_pixels_ECAL": [[16, 16], [16], [16]], "Number_of_pixels_HCAL": [[16], [16], [16]],
         "Width_of_ECAL_layers_in_X0": [[2, 2], [16], [2]], "Width_of_HCAL_layers_in_Lambda_int": [[1.5], [4.1], [1.8]]}
     (output / "high.json").write_text(json.dumps(high))
-    write_hepmc(output / "events.hmc", 6, 7)
-    (output / "input.mac").write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n/run/beamOn 6\n")
+    write_hepmc(output / "events.hmc", N_EVENTS, 7)
+    (output / "input.mac").write_text(f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n/run/beamOn {N_EVENTS}\n")
     sample = output / "events.root"
     def simulate(config_name, root_file, log_name):
         with (output / log_name).open("w") as log:
@@ -801,8 +807,9 @@ def main():
     # --- Corruptions the validator must report -----------------------------------
     first = lambda branch: next(i for i, n in enumerate(ak.to_list(ak.num(a[branch], axis=1))) if n)
     # Two runs with different secondary-photon thresholds (#331). Use the
-    # same event twice and make one conversion in the second run secondary.
-    event = first("conv_vtx_in_e")
+    # same event twice and make one conversion in the second run secondary. The
+    # event must not have secondary conversions of its own.
+    event = next(i for i, p in enumerate(ak.to_list(a["conv_vtx_in_particle_idx"])) if p and min(p) >= 0)
     merged = copy.copy(data)
     merged.a = a[[event, event]]
     merged.a = ak.with_field(merged.a, [0, 0], "event_id")
@@ -954,8 +961,7 @@ def main():
     def vertex_outside_tracker(d):
         e = first("conv_vtx_volume_idx")
         return set_value(set_value(d, "conv_vtx_volume_idx", outside, e), "conv_vtx_material_idx", outside_material, e)
-    primary_nucl = first("nucl_vtx_in_particle_idx")
-    assert ak.to_list(a["nucl_vtx_in_particle_idx"])[primary_nucl][0] >= 0, "first nuclear vertex must be a primary's"
+    primary_nucl = next(e for e, row in enumerate(ak.to_list(a["nucl_vtx_in_particle_idx"])) if row and row[0] >= 0)
     corruptions.update({
         "conv_vtx_material_idx not the volume's material (#170)": shift_material("conv_vtx_material_idx"),
         "nucl_vtx_material_idx not the volume's material (#170)": shift_material("nucl_vtx_material_idx"),

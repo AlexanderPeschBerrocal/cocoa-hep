@@ -127,6 +127,34 @@ def check_rail_plates(folder, dr=0.0, dy=0.0):
     print(f"PASS rail plates of {folder.name} at (x, y) = {centres} mm", flush=True)
 
 
+def check_uniform_scale(nominal, scaled):
+    """B4: 10 % more density in every inner-detector volume except the beam pipe
+    (it anchors the photon flux) and the silicon sensors; the calorimeter, the
+    cavities and the magnetic-field volume stay nominal."""
+    def densities(folder):
+        volumes = json.loads((folder / "events.geometry.json").read_text())["volumes"]
+        # Layers share logical names, so the key includes the size.
+        result = {}
+        for v in volumes:
+            key = v["logical_name"], v["cubic_volume_mm3"]
+            value = v["material"]["name"], v["material"]["density_g_per_cm3"]
+            assert result.setdefault(key, value) == value, (key, value, result[key])
+        return result
+    before, after = densities(nominal), densities(scaled)
+    assert before.keys() == after.keys()
+    changed = {name for name in before if not np.isclose(after[name][1], before[name][1], rtol=1e-9, atol=0)}
+    for name in changed:
+        assert np.isclose(after[name][1] / before[name][1], 1.10, rtol=1e-9, atol=0), (name, before[name], after[name])
+    expected = {name for name, (material, density) in before.items()
+                if name[0].startswith("Inner_") and density > 1e-6   # not vacuum
+                and material not in ("G4_Si", "G4_Be")}
+    assert changed == expected, f"scaled but should not be: {changed - expected}; not scaled: {expected - changed}"
+    assert "Inner_trkPix_LV_iron" in {name for name, _ in changed}
+    assert any(material == "G4_Si" for material, _ in before.values())
+    assert "Inner_Detailed_BeamPipe_LV" in {name for name, _ in before.keys() - changed}
+    print(f"PASS B4 scales {len(changed)} inner-detector volumes, not the beam pipe or the sensors", flush=True)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -202,6 +230,12 @@ def main():
     compare(nominal, variants["B0_nominal"],
             ["geometry_variation_name", "geometry_variation_source", "geometry_variation_json",
              "run_key"])   # the variation is an input of the run key (issue #124)
+
+    check_uniform_scale(nominal, variants["B4_uniform_scale"])
+    # Without the detailed material there is no beam pipe to anchor the flux.
+    run("B4_not_detailed", cocoa / "config/geometry_variations/B4_uniform_scale.json", expected=1,
+        change=lambda c: c["Geometry_definition"].update(Use_detailed_tracker_material=False))
+    assert "Use_detailed_tracker_material" in (output / "B4_not_detailed/run.log").read_text()
 
     # config_minbias has no ID-support iron (issue #82); switch it on to test
     # its density scaling.

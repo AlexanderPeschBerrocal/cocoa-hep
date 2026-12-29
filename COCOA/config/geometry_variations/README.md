@@ -43,19 +43,26 @@ the exact geometry of a sample.
 | `B1_local_excess.json` | local defect | 6 mm Al segment, r = 180–186 mm, \|z\| < 150 mm, φ = 20–50° |
 | `B2_displaced_support.json` | displacement | pixel support tube 15 mm further out in radius |
 | `B3_complex.json` | complex | support tube sagged 8 mm, thin φ-local Cu excess, cable bundle ×1.5, smooth carbon perturbation at r = 470–473 mm |
-| `B4_uniform_scale.json` | uniform variation | all inner-detector material ×1.10 in density |
+| `B4_uniform_scale.json` | uniform variation | inner-detector material ×1.10 in density, except the beam pipe and the silicon sensors |
 | `example_no_services.json` | example | cooling, electronics, cables and endplates switched off |
 
 All sizes and positions are placeholders until they are fixed in the analysis
 (DoCo-exp-ind-analysis issue #8). Change them here, not in the code.
 
 The benchmarks are meant to be run with `"Use_detailed_tracker_material": true`
-(as in `config_minbias.json`). B2 and B3 change detailed-tracker components and
-stop with an error without it; B1 and B4 would also run without it. B4 scales
-the silicon layers, the configured layer backing (4.25 mm carbon in
-`config_minbias.json`, 350 µm iron without the backing keys) and, if
+(as in `config_minbias.json`). B2, B3 and B4 name detailed-tracker components
+and stop with an error without it; B1 would also run without it. B4 scales
+the configured layer backing (4.25 mm carbon in `config_minbias.json`, 350 µm
+iron without the backing keys), the detailed passive material and, if
 `Use_ID_support` is true, the ID-support iron as well (it is off in
 `config_minbias.json`).
+
+B4 leaves the beam pipe and the silicon sensors at nominal density. The beam
+pipe fixes the photon flux in the material inference. If it were scaled along
+with everything else, the 10 % more conversions would look like 10 % more flux,
+and the material change would be nearly invisible. The amount of silicon in the
+sensors is well known. For a scale that includes both, use
+`"density_scale": { "all": 1.10 }`.
 
 ## Format
 
@@ -130,7 +137,7 @@ error, so a typo cannot silently give the nominal geometry.
 | `pixel_support_tube_rails` | two horizontal carbon plates (193 mm × 3.5 mm) that carry the guide rails, at the top and bottom inside the tube (y = ±295 mm) | yes |
 | `barrel_carbon_supports` | carbon support cylinder of each barrel layer | yes |
 | `cooling_pipes` | aluminium cooling pipes (8 per barrel layer) | yes |
-| `coolant` | water inside the cooling pipes (switched off, the bore holds the surrounding medium) | yes |
+| `coolant` | liquid CO₂ (−20 °C, 1.032 g/cm³) inside the cooling pipes (switched off, the bore holds the surrounding medium; `"material_override": { "coolant": "G4_WATER" }` gives the water of older samples) | yes |
 | `electronics_boards` | polyethylene front-end boards at the barrel ends | yes |
 | `electronics_copper` | copper layer of the front-end boards | yes |
 | `endcap_backing` | carbon backing disks of the endcap layers | yes |

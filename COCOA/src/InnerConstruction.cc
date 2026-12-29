@@ -37,6 +37,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "G4Exception.hh"
@@ -65,7 +66,9 @@ InnerConstruction::InnerConstruction(G4LogicalVolume* expHallLV, G4Material* def
     // Layer_backing_thickness_mm (issue #82). Volumes placed behind the
     // backing move by backingExtra; the field volume and the ID support keep
     // their nominal positions.
-    iron = ComponentMaterial("layer_backing", config_obj.layer_backing_material.empty()
+    // Tracker_layout "lhc_like": the backing is the tracker-module mixture.
+    iron = ComponentMaterial("layer_backing", config_obj.LhcLikeTracker() ? TrackerModuleMixture()
+                                              : config_obj.layer_backing_material.empty()
                                                   ? Iron : NistMaterial(config_obj.layer_backing_material));
     backingThickness = config_obj.layer_backing_thickness > 0
                            ? static_cast<long double>(config_obj.layer_backing_thickness) : widthiron_add;
@@ -154,10 +157,13 @@ void InnerConstruction::BuildCocoaTracker()
 	                   "Use_detailed_tracker_material are not both enabled.").c_str());
 	  }
 
+	  CheckLayoutComponents();
 	  Barrel_Inner();
 	  EndCap_Inner();
 	  if ( config_obj.use_inner_detector && config_obj.use_detailed_tracker_material ) {
 	      BuildDetailedTrackerMaterial();
+	      if ( config_obj.LhcLikeTracker() )
+	          BuildLhcLikeServices();
 	  }
 	  BuildVariationVolumes();
 	  CheckVariationOverlaps();
@@ -411,9 +417,16 @@ void InnerConstruction::BuildDetailedTrackerMaterial()
         {r_inn_trkStr0, r_out_trkStr3, pos_EndCap_trkStr4}
     }};
 
+    std::vector<EndcapLayer> backingDisks(endcapLayers.begin(), endcapLayers.end());
+    if (config_obj.LhcLikeTracker()) {
+        backingDisks.clear();
+        for (const auto& disk : LhcLikeEndcapDisks())
+            backingDisks.push_back({static_cast<G4double>(disk.r_inn), static_cast<G4double>(disk.r_out),
+                                    static_cast<G4double>(disk.z)});
+    }
     if (variation.ComponentEnabled("endcap_backing")) {
-        for (std::size_t layerIndex = 0; layerIndex < endcapLayers.size(); ++layerIndex) {
-            const auto& layer = endcapLayers[layerIndex];
+        for (std::size_t layerIndex = 0; layerIndex < backingDisks.size(); ++layerIndex) {
+            const auto& layer = backingDisks[layerIndex];
             const std::string suffix = std::to_string(layerIndex);
             auto* backingSolid = new G4Tubs(
                 "Inner_Detailed_EndcapBacking_Solid_" + suffix,
@@ -844,7 +857,18 @@ void InnerConstruction::Barrel_Inner()
 void InnerConstruction::EndCap_Inner()
 {
 
-    if ( config_obj.use_inner_detector ) {
+    if ( config_obj.use_inner_detector && config_obj.LhcLikeTracker() ) {
+	// CMS/ATLAS-like endcap: a few pixel disks close to the interaction
+	// point, then strip disks out to the end of the tracker.
+	const auto disks = LhcLikeEndcapDisks();
+	for ( std::size_t i = 0; i < disks.size(); ++i ) {
+	    const auto& disk = disks[i];
+	    const bool outermost = i + 1 == disks.size();
+	    for ( int direction : { 1, -1 } )
+		PixelTrk_EndCap( disk.r_inn, disk.r_out, disk.thickness, disk.z,
+		                 disk.strip ? Str_VisAtt : Pix_VisAtt, direction, outermost );
+	}
+    } else if ( config_obj.use_inner_detector ) {
 	
 	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix0,Pix_VisAtt, 1);
 	PixelTrk_EndCap(r_inn_trkPix0,r_out_trkPix4,thiknesPix,pos_EndCap_trkPix0,Pix_VisAtt,-1);
@@ -1134,4 +1158,199 @@ void InnerConstruction::PixelTrk_Barrel(long double r_inn_trkPix, long double r_
 	VisAtt->SetForceSolid(true);
 	Inner_trkPix_LV_iron->SetVisAttributes(VisAtt);
 	
+}
+
+// ---------------------------------------------------------------------------
+// Tracker_layout "lhc_like" (docs/tracker_layouts.md)
+//
+// A CMS/ATLAS-like tracker at the level of continuous cylinders and disks:
+// the barrel layers are those of the toy layout, but the layers are backed by
+// a tracker-module mixture instead of pure carbon, the strip layers carry
+// double-sided modules, services run along the barrel and leave it at the
+// barrel/endcap transition and at the far ends, and the endcap has a few pixel
+// disks close to the interaction point followed by strip disks. The amounts are
+// tuned to bring X/X0 versus |eta| within a factor 1.5 of the CMS Phase-1
+// tracker, not to copy it.
+// ---------------------------------------------------------------------------
+namespace {
+// All lengths in mm.
+struct LhcLikeTuning {
+    // Double-sided strip modules: extra module mixture in front of each strip layer.
+    double stripModuleExtra = 4.5;
+    // Cables along each strip layer: thickness grows linearly from z = 0 to the barrel end.
+    double barrelCablesCentre = 1.0;
+    double barrelCablesEnd = 12.0;
+    // Pixel services: flanges at the ends of the pixel barrel and a cylinder
+    // that carries them to the end of the tracker.
+    double pixelFlange = 12.0;
+    double pixelServicesRadius = 205.0;
+    double pixelServicesThickness = 5.0;
+    // Services leaving the barrel between barrel and endcap.
+    double transitionZ = 1165.0;
+    double transitionInnermost = 30.0;   // r = 230-350 mm
+    double transitionInner = 120.0;   // r = 350-650 mm
+    double transitionOuter = 110.0;   // r = 650-1005 mm
+    // Patch panels and services at the far ends of the tracker.
+    double endcapServicesZ = 2720.0;
+    double endcapServicesInner = 110.0;   // r = 40-500 mm
+    double endcapServicesOuter = 40.0;   // r = 500-1050 mm
+};
+const LhcLikeTuning kLhcLike;
+}
+
+std::vector<InnerConstruction::EndcapDisk> InnerConstruction::LhcLikeEndcapDisks() const
+{
+    std::vector<EndcapDisk> disks;
+    for (long double z : {350 * mm, 420 * mm, 530 * mm, 670 * mm})
+        disks.push_back({r_inn_trkPix0, r_out_trkPix4, z, thiknesPix, false});
+    for (long double z : {1300 * mm, 1500 * mm, 1700 * mm, 1900 * mm, 2125 * mm, 2375 * mm, 2650 * mm})
+        disks.push_back({230 * mm, r_out_trkStr3, z, thiknesStr, true});
+    return disks;
+}
+
+G4Material* InnerConstruction::TrackerModuleMixture()
+{
+    // Smeared tracker module: carbon-fibre support, readout chips and hybrids
+    // (Si), copper and aluminium traces and pipes, polyimide flex and coolant.
+    // Mass fractions; the density averages over the module volume.
+    if (auto* existing = G4Material::GetMaterial("COCOA_TrackerModule", false))
+        return existing;
+    auto* m = new G4Material("COCOA_TrackerModule", 1.6 * g / cm3, 6);
+    m->AddMaterial(NistMaterial("G4_C"), 0.45);
+    m->AddMaterial(NistMaterial("G4_Si"), 0.15);
+    m->AddMaterial(NistMaterial("G4_Cu"), 0.08);
+    m->AddMaterial(NistMaterial("G4_Al"), 0.07);
+    m->AddMaterial(NistMaterial("G4_KAPTON"), 0.15);
+    m->AddMaterial(LiquidCO2(), 0.10);
+    return m;
+}
+
+G4Material* InnerConstruction::TrackerServiceMixture()
+{
+    // Smeared services: copper cables in polyimide, aluminium cooling pipes
+    // with coolant, carbon-fibre trays.
+    if (auto* existing = G4Material::GetMaterial("COCOA_TrackerServices", false))
+        return existing;
+    auto* m = new G4Material("COCOA_TrackerServices", 1.5 * g / cm3, 5);
+    m->AddMaterial(NistMaterial("G4_Cu"), 0.25);
+    m->AddMaterial(NistMaterial("G4_Al"), 0.20);
+    m->AddMaterial(NistMaterial("G4_KAPTON"), 0.25);
+    m->AddMaterial(LiquidCO2(), 0.20);
+    m->AddMaterial(NistMaterial("G4_C"), 0.10);
+    return m;
+}
+
+void InnerConstruction::CheckLayoutComponents() const
+{
+    if (config_obj.LhcLikeTracker())
+        return;
+    const auto& variation = config_obj.tracker_variation;
+    for (const char* component : {"strip_module_extra", "barrel_cables", "pixel_services",
+                                  "pixel_flange_services", "transition_services", "endcap_services"}) {
+        if (variation.components.count(component) || variation.density_scale.count(component) ||
+            variation.material_override.count(component))
+            throw std::runtime_error("Tracker geometry variation '" + variation.name + "' configures component '" +
+                                     component + "', which exists only with Tracker_layout \"lhc_like\"");
+    }
+}
+
+void InnerConstruction::BuildLhcLikeServices()
+{
+    const auto& variation = config_obj.tracker_variation;
+    const auto& t = kLhcLike;
+    auto* serviceVis = new G4VisAttributes(true, G4Colour(0.8, 0.5, 0.2));
+    auto* moduleVis = new G4VisAttributes(true, G4Colour(0.3, 0.6, 0.3));
+    serviceVis->SetForceSolid(true);
+    moduleVis->SetForceSolid(true);
+    auto place = [&](G4VSolid* solid, G4Material* material, const std::string& name, G4double z,
+                     G4VisAttributes* vis, G4int copy) {
+        auto* lv = new G4LogicalVolume(solid, material, "Inner_Detailed_" + name + "_LV");
+        lv->SetVisAttributes(vis);
+        // Always overlap-checked (CheckVariationOverlaps).
+        variationPlacements.push_back(new G4PVPlacement(nullptr, G4ThreeVector(0., 0., z), lv,
+                                                        "Inner_Detailed_" + name + "_PL", MagFieldLV, false, copy,
+                                                        fCheckOverlaps));
+    };
+
+    const std::array<long double, 4> stripRadii = {r_inn_trkStr0, r_inn_trkStr1, r_inn_trkStr2, r_inn_trkStr3};
+    const G4double stripHalfLength = 1150 * mm;
+
+    // Double-sided strip modules and cables, in front of each strip layer.
+    for (std::size_t i = 0; i < stripRadii.size(); ++i) {
+        const std::string suffix = std::to_string(i);
+        const G4double moduleOuter = stripRadii[i] - 1.0 * mm;
+        const G4double moduleInner = moduleOuter - t.stripModuleExtra * mm;
+        if (variation.ComponentEnabled("strip_module_extra"))
+            place(new G4Tubs("Inner_Detailed_StripModuleExtra_Solid_" + suffix, moduleInner, moduleOuter,
+                             stripHalfLength, 0., config_obj.max_phi),
+                  ComponentMaterial("strip_module_extra", TrackerModuleMixture()), "StripModuleExtra_" + suffix, 0.,
+                  moduleVis, static_cast<G4int>(i));
+        if (variation.ComponentEnabled("barrel_cables")) {
+            const G4double r0 = moduleInner - 0.5 * mm - t.barrelCablesEnd * mm;
+            auto* material = ComponentMaterial("barrel_cables", TrackerServiceMixture());
+            for (int side : {1, -1}) {
+                // G4Cons: radii 1 at -dz, radii 2 at +dz; thicker towards the barrel end.
+                const G4double rCentre = r0 + t.barrelCablesCentre * mm, rEnd = r0 + t.barrelCablesEnd * mm;
+                auto* solid = new G4Cons("Inner_Detailed_BarrelCables_Solid_" + suffix + "_" + std::to_string(side),
+                                         r0, side > 0 ? rCentre : rEnd, r0, side > 0 ? rEnd : rCentre,
+                                         0.5 * stripHalfLength, 0., config_obj.max_phi);
+                place(solid, material, "BarrelCables_" + suffix + "_" + std::to_string(side),
+                      side * 0.5 * stripHalfLength, serviceVis, side);
+            }
+        }
+    }
+
+    // Pixel service flanges at the ends of the pixel barrel.
+    if (variation.ComponentEnabled("pixel_flange_services")) {
+        auto* material = ComponentMaterial("pixel_flange_services", TrackerServiceMixture());
+        auto* solid = new G4Tubs("Inner_Detailed_PixelFlange_Solid", 45 * mm, 265 * mm, 0.5 * t.pixelFlange * mm,
+                                 0., config_obj.max_phi);
+        for (int side : {1, -1})
+            place(solid, material, "PixelFlange_" + std::to_string(side),
+                  side * (290 * mm + 0.5 * t.pixelFlange * mm), serviceVis, side);
+    }
+
+    // Pixel services running along the tracker to its end (inside the strip endcap bore).
+    if (variation.ComponentEnabled("pixel_services")) {
+        auto* material = ComponentMaterial("pixel_services", TrackerServiceMixture());
+        const G4double z0 = 700 * mm, z1 = 2690 * mm;
+        auto* solid = new G4Tubs("Inner_Detailed_PixelServices_Solid", t.pixelServicesRadius * mm,
+                                 (t.pixelServicesRadius + t.pixelServicesThickness) * mm, 0.5 * (z1 - z0), 0.,
+                                 config_obj.max_phi);
+        for (int side : {1, -1})
+            place(solid, material, "PixelServices_" + std::to_string(side), side * 0.5 * (z0 + z1), serviceVis, side);
+    }
+
+    // Services leaving the barrel at the barrel/endcap transition.
+    if (variation.ComponentEnabled("transition_services")) {
+        auto* material = ComponentMaterial("transition_services", TrackerServiceMixture());
+        // Annuli at increasing radius: thickest where the services of the
+        // inner layers leave the barrel (|eta| ~ 1.4-1.7).
+        const std::array<std::tuple<const char*, double, double, double>, 3> annuli = {{
+            {"TransitionInnermost", 230., 350., t.transitionInnermost},
+            {"TransitionInner", 350., 650., t.transitionInner},
+            {"TransitionOuter", 650., 1005., t.transitionOuter}}};
+        for (const auto& [name, rMin, rMax, thickness] : annuli) {
+            auto* solid = new G4Tubs(std::string("Inner_Detailed_") + name + "_Solid", rMin * mm, rMax * mm,
+                                     0.5 * thickness * mm, 0., config_obj.max_phi);
+            for (int side : {1, -1})
+                place(solid, material, std::string(name) + "_" + std::to_string(side),
+                      side * (t.transitionZ + 0.5 * thickness) * mm, serviceVis, side);
+        }
+    }
+
+    // Patch panels and services at the far ends; thicker at small radius.
+    if (variation.ComponentEnabled("endcap_services")) {
+        auto* material = ComponentMaterial("endcap_services", TrackerServiceMixture());
+        const std::array<std::tuple<const char*, double, double, double>, 2> annuli = {{
+            {"EndcapServicesInner", 40., 500., t.endcapServicesInner},
+            {"EndcapServicesOuter", 500., 1050., t.endcapServicesOuter}}};
+        for (const auto& [name, rMin, rMax, thickness] : annuli) {
+            auto* solid = new G4Tubs(std::string("Inner_Detailed_") + name + "_Solid", rMin * mm, rMax * mm,
+                                     0.5 * thickness * mm, 0., config_obj.max_phi);
+            for (int side : {1, -1})
+                place(solid, material, std::string(name) + "_" + std::to_string(side),
+                      side * (t.endcapServicesZ + 0.5 * thickness) * mm, serviceVis, side);
+        }
+    }
 }

@@ -150,6 +150,9 @@ public:
     // the nominal iron; thickness < 0: the nominal 350 um.
     std::string layer_backing_material;
     double layer_backing_thickness;
+    // Layout of COCOA's own tracker: "toy" (default) or "lhc_like".
+    std::string tracker_layout;
+    bool LhcLikeTracker() const { return tracker_layout == "lhc_like"; }
     long double max_eta_barrel;
     long double max_eta_endcap;
     long double max_phi;

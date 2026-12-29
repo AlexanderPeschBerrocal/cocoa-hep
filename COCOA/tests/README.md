@@ -33,6 +33,7 @@ python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
 python COCOA/tests/test_generator_input.py /path/to/build/COCOA
+python COCOA/tests/test_tracker_layout.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
 python COCOA/tests/test_cms_dump_script.py
 python COCOA/tests/test_gdml_viewers.py
@@ -530,6 +531,13 @@ failure without the #8, #25 and #26 exemptions.
 Every conversion partner must be the track of the other leg of the same
 conversion, and the validator must report missing seed tracks, self-linked or
 unrelated partners, a wrong `supercluster_N` and missing columns (issue #314).
+
+The tracker-layout suite (a few minutes) checks `Tracker_layout` "lhc_like"
+(`config/config_minbias_lhc_like.json`, docs/tracker_layouts.md): it builds
+without overlaps, records `RunInfo.tracker_layout`, the module-mixture backing and
+both mixtures, has a CMS-like X/X0 (0.33–0.42 at |eta| < 0.2, 1.3–2.3 at
+1.4 < |eta| < 1.8) while the toy layout keeps its values on the same rays, B4
+scales it by just under 1.10 (the beam pipe and the sensors stay nominal), and invalid layout settings stop the run with status 1.
 
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit

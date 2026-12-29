@@ -401,6 +401,7 @@ void Run_metadata::Write(int n_events_processed)
     float layer_backing_thickness = layer_backing_material.empty() ? 0.f
         : config.layer_backing_thickness > 0 ? config.layer_backing_thickness / mm : 0.35f;
     // Tracker read from a GDML file (empty file: COCOA's own tracker).
+    std::string tracker_layout = config.tracker_gdml.Enabled() ? "" : config.tracker_layout;
     std::string tracker_gdml_file = config.tracker_gdml.file;
     std::string tracker_gdml_md5 = config.tracker_gdml.md5;
     std::string tracker_gdml_name_prefix = config.tracker_gdml.name_prefix;
@@ -486,6 +487,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("use_id_support", &use_id_support, "use_id_support/I");
     run_info.Branch("layer_backing_material", &layer_backing_material);
     run_info.Branch("layer_backing_thickness_mm", &layer_backing_thickness, "layer_backing_thickness_mm/F");
+    run_info.Branch("tracker_layout", &tracker_layout);
     run_info.Branch("tracker_gdml_file", &tracker_gdml_file);
     run_info.Branch("tracker_gdml_md5", &tracker_gdml_md5);
     run_info.Branch("tracker_gdml_volumes", &tracker_gdml_volumes);

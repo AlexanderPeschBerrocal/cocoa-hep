@@ -34,6 +34,13 @@ class InnerConstruction {
         void ImportGdmlTracker();
         void BuildDetailedTrackerMaterial();
         void BuildPixelSupportTube();
+        // Tracker_layout "lhc_like" (docs/tracker_layouts.md)
+        struct EndcapDisk { long double r_inn, r_out, z, thickness; bool strip; };
+        std::vector<EndcapDisk> LhcLikeEndcapDisks() const;
+        void BuildLhcLikeServices();
+        G4Material* TrackerModuleMixture();
+        G4Material* TrackerServiceMixture();
+        void CheckLayoutComponents() const;
         // Volumes added by the tracker geometry variation (extra volumes and
         // modulated shells), see TrackerGeometryVariation.hh.
         void BuildVariationVolumes();

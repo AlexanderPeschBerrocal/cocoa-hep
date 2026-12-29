@@ -64,6 +64,12 @@ and the material change would be nearly invisible. The amount of silicon in the
 sensors is well known. For a scale that includes both, use
 `"density_scale": { "all": 1.10 }`.
 
+With `"Tracker_layout": "lhc_like"` (`config/config_minbias_lhc_like.json`,
+`docs/tracker_layouts.md`) the variations act on the same components, plus the
+`lhc_like` service components `strip_module_extra`, `barrel_cables`,
+`pixel_services`, `pixel_flange_services`, `transition_services` and
+`endcap_services`. Configuring these with the toy layout is an error.
+
 ## Format
 
 All keys except `name` are optional. Lengths are in mm, angles in degrees.

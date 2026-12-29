@@ -35,6 +35,7 @@ Config_reader_var::Config_reader_var()  :
     kill_particles_entering_calorimeter = false;
     layer_backing_material = "";
     layer_backing_thickness = -1.0;
+    tracker_layout = "toy";
     Material_ECAL = NULL;
     Material_HCAL = NULL;
 }

@@ -26,6 +26,9 @@ Checks:
   are rejected with the key and the expected count (issue #162: out-of-range
   reads, a bare vector::_M_range_check message, a silently changed material);
   the shipped mixture keeps 3.451 g/cm3 and X0 = 23.53 mm;
+- particle-flow matching thresholds that are not one more than the momentum
+  edges, and edges that do not increase, are rejected (issue #32: a segfault, a
+  bare vector::_M_range_check message, a threshold that was never used);
 - a nonzero number that is too small for a double (1e-400) is rejected with its
   key and literal, in lists, inline variations and variation files too, while
   zeros and tiny representable values are read (issue #289: it became 0, which
@@ -213,6 +216,18 @@ def main():
     cases["custom_zero_density"] = (setting("Geometry_definition", "Characteristic_of_custom_material_for_ECAL",
                                             [[18, 39.95, 0]]),
                                     [f"{custom}[0] ('Liquid_Argon') must be [Z in [1, 92], A > 0 (g/mole), density >= 1e-25 (g/cm3)]"])
+
+    thresholds, edges = "Particle_flow.delta_Rprime_threshold", "Particle_flow.momentum_delta_Rprime_threshold"
+    for label, values in (("empty", []), ("short", [2.4, 1.25]), ("long", [2.4, 1.25, 0.8, 0.5])):
+        cases[f"pflow_thresholds_{label}"] = (
+            setting("Particle_flow", {"delta_Rprime_threshold": values, "momentum_delta_Rprime_threshold": [2000, 5000]}),
+            [f"{thresholds} has {len(values)} entries, expected 3 (one more than {edges})"])
+    cases["pflow_thresholds_missing"] = (setting("Particle_flow", {}),
+                                         [f"{thresholds} has 0 entries, expected 1 (one more than {edges})"])
+    for label, values in (("decreasing", [5000, 2000]), ("repeated", [2000, 2000])):
+        cases[f"pflow_edges_{label}"] = (
+            setting("Particle_flow", {"delta_Rprime_threshold": [2.4, 1.25, 0.8], "momentum_delta_Rprime_threshold": values}),
+            [f"{edges} must be strictly increasing"])
 
     for name, (change, expected) in cases.items():
         config_path = mutated(name, change)

@@ -77,7 +77,11 @@ void Particle_flow_func::track_match_to_topoclusters(Track_struct &track)
     for (int ipar = 0; ipar < size_momentum_delta_Rprime_threshold; ipar++)
     {
         if (track.p_perigee <= pflow_param.momentum_delta_Rprime_threshold.at(ipar))
+        {
+            // The edges are increasing: the first one above the momentum gives the bin.
             delta_Rprime_threshold = pflow_param.delta_Rprime_threshold.at(ipar);
+            break;
+        }
     }
 
     for (int itopo_clust = 0; itopo_clust < size_topo_list; itopo_clust++)
@@ -109,6 +113,20 @@ void Particle_flow_func::track_match_to_topoclusters(Track_struct &track)
 }
 
 
+double Particle_flow_func::cell_weight(Cell &cell, double track_eta, double track_phi, double sigma)
+{
+    // Signed distances from the track to the cell edges: they have opposite
+    // signs when the track is inside the cell. The phi edges are taken around
+    // the wrapped distance to the cell centre, so both are on the same side of
+    // the phi = +-pi jump.
+    const double phi_centre = 0.5 * ((double)cell.get_abs_min_phi() + cell.get_abs_max_phi());
+    const double phi_half_width = 0.5 * ((double)cell.get_abs_max_phi() - cell.get_abs_min_phi());
+    const double dphi = std::remainder(phi_centre - track_phi, 2 * M_PI);
+    const double scale = 1 / (sqrt(2.) * sigma);
+    const double weight_eta = 0.5 * (erf((cell.get_abs_max_eta() - track_eta) * scale) - erf((cell.get_abs_min_eta() - track_eta) * scale));
+    const double weight_phi = 0.5 * (erf((dphi + phi_half_width) * scale) - erf((dphi - phi_half_width) * scale));
+    return weight_eta * weight_phi;
+}
 
 float Particle_flow_func::cell_volume(Cell &cell, Geometry_definition geometry_)
 {

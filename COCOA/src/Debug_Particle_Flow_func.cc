@@ -136,6 +136,8 @@ void Debug_Particle_Flow_func::PFlow_parameters(Debug_Particle_Flow_data &debug_
             for (int ipion = 0; ipion < size_charge_pions; ipion++)
             {
                 Pion_for_pflow_var &pion = debug_data.charge_pions.at(ipion);
+                E_div_p_template = 0;
+                layer_max = -1;
                 if (abs(pion.pdgcode) != 11 && pion.Is_Track_Useable())
                 {
                     for (int itopo = 0; itopo < size_topo_list; itopo++)

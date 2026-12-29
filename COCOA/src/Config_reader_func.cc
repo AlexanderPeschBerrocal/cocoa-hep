@@ -649,6 +649,16 @@ Config_reader_func::Config_reader_func(std::string path, Config_reader_var &conf
 	Fill_1D_vector(characters, config_var.particle_flow.delta_Rprime_threshold);
 	characters = configs["Particle_flow"]["momentum_delta_Rprime_threshold"];
 	Fill_1D_vector(characters, config_var.particle_flow.momentum_delta_Rprime_threshold);
+	// The track-cluster matching takes the threshold of the first edge that is
+	// not below the track momentum, and the last threshold above all edges.
+	const std::vector<float> &edges = config_var.particle_flow.momentum_delta_Rprime_threshold;
+	const size_t n_thresholds = config_var.particle_flow.delta_Rprime_threshold.size();
+	if ( n_thresholds != edges.size() + 1 )
+	    ConfigFatal( path, "Particle_flow.delta_Rprime_threshold has " + std::to_string( n_thresholds ) + " entries, expected " +
+	                 std::to_string( edges.size() + 1 ) + " (one more than Particle_flow.momentum_delta_Rprime_threshold)" );
+	for ( size_t i = 1; i < edges.size(); ++i )
+	    if ( !( edges[i] > edges[i - 1] ) )
+		ConfigFatal( path, "Particle_flow.momentum_delta_Rprime_threshold must be strictly increasing" );
     } else {
 	config_var.doPFlow = false;
 	config_var.particle_flow.delta_Rprime_threshold = { 2.4, 1.25, 0.8 };

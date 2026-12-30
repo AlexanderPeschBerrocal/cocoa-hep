@@ -373,6 +373,8 @@ strongly φ-dependent (cooling pipes, staves): at φ = 0 the tracker X0 at
 |η| < 0.5 is 2.7× its φ average. The shipped scan configs
 (`config_geantino_scan.json`, `config_geantino_scan_minbias_geometry.json`)
 build the same geometry as `config_default.json` and `config_minbias.json`.
+A cross-check of the scan with GeoModel's `gmgeantino` is described in
+[gmgeantino.md](gmgeantino.md).
 
 ## Run-level trees
 

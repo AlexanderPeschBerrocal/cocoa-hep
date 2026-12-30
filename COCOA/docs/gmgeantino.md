@@ -65,7 +65,7 @@ Rays from the origin with \|η\| < 0.87 cross the full support, and rays with
 
 gmgeantino stores no single rays, only profiles. The script therefore keeps one
 direction per η bin, so that each bin mean is the X/X0 of exactly one ray and
-nothing is averaged. Of COCOA's 401 rays, 275 remain; the others share a bin
+nothing is averaged. Of COCOA's 401 rays, 274 remain; the others share a bin
 with an earlier one or lie at a bin edge.
 
 COCOA has no r–z map to compare with. The location of the change comes from
@@ -87,13 +87,15 @@ Change of X/X0 (after − before), mean over the rays:
 
 | Rays | Number | Expected | COCOA | gmgeantino | Largest difference to expected |
 |---|---|---|---|---|---|
-| normal incidence | 1 | 0.0224812 | 0.0224812 | 0.0224812 | 1.7e-09 |
+| normal incidence (also in the next row) | 1 | 0.0224812 | 0.0224812 | 0.0224812 | 1.7e-09 |
 | through the support | 126 | 0.0256415 | 0.0256415 | 0.0256415 | 7.6e-09 |
 | control (misses it) | 148 | 0.0000000 | 0.0000000 | 0.0000000 | 0 |
 
 No ray of this sample left through the end face. "Expected" is the added path
 length, 2 mm × cosh η, divided by X0 of aluminium, 88.9632 mm in Geant4
-(24.01 g/cm² / 2.699 g/cm³ = 88.96 mm from the PDG). The total X/X0 of every ray
+(24.01 g/cm² / 2.699 g/cm³ = 88.96 mm from the PDG). It uses the X0 that COCOA
+reports, so the script also checks these values for Al, Be and Si against the
+PDG (within 0.1 %); otherwise a wrong X0 would cancel. The total X/X0 of every ray
 also agrees with the expected value of all four tubes, within 9e-9 in COCOA and
 2e-9 in gmgeantino. COCOA stores X/X0 in single precision, which
 explains differences of this size. The tolerance of the checks is 1e-6 per ray.
@@ -113,4 +115,5 @@ In the η profiles per material, only aluminium changes, by the expected amount.
 The checks were tested with wrong inputs. A support of 303 mm outer radius
 passed to gmgeantino only, and an outer silicon layer thickened by 0.1 mm passed
 to COCOA only, both fail; so does a pair of files that differ in a second
-volume.
+volume, and an aluminium of twice the density in COCOA, which only the check of
+X0 finds without gmgeantino.

@@ -46,6 +46,10 @@ GM_R = (-0.25, 499.75)
 GM_Z = (-1001, 999)
 GM_EVENTS = 5000       # each event picks one of the directions at random
 TOLERANCE = 1e-6        # X/X0, absolute, per ray
+# Radiation lengths in mm from the PDG (g/cm2 over g/cm3). The expected X/X0 uses
+# the X0 that COCOA reports, so a wrong X0 would cancel in the comparison.
+PDG_X0 = {"G4_Al": 10 * 24.01 / 2.699, "G4_Be": 10 * 65.19 / 1.848, "G4_Si": 10 * 21.82 / 2.329}
+X0_TOLERANCE = 1e-3     # relative
 
 
 def tubes(path):
@@ -183,21 +187,21 @@ def rz_changes(before, after):
     return out
 
 
-def plot(path, eta, expected, scans):
+def plot(path, eta, expected, scans, thickness):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     ink, grid = "#52514e", "#e1e0d9"
     fig, axes = plt.subplots(2, 1, figsize=(8, 6), sharex=True, gridspec_kw={"height_ratios": [3, 1.6]})
     order = np.argsort(eta)
-    axes[0].plot(eta[order], expected[order], color="0.45", lw=1.5, label="path length / X0 of aluminium")
+    axes[0].plot(eta[order], expected[order], color="0.45", lw=1.5, label="path length / X0")
     styles = {"COCOA": dict(color="#257de0", marker="o", ms=7, mfc="none"),
               "gmgeantino": dict(color="#f47230", marker="x", ms=4.5)}
     for name, delta in scans.items():
         axes[0].plot(eta, delta, ls="", label=name, **styles[name])
         axes[1].plot(eta, (delta - expected) * 1e9, ls="", label=name, **styles[name])
     axes[0].set_ylabel("change of X/X0 (after − before)")
-    axes[0].set_title("Aluminium support tube, 2 mm → 4 mm thick: same rays in both programs", fontsize=11, loc="left")
+    axes[0].set_title(f"Support tube, {thickness['before']:g} mm → {thickness['after']:g} mm thick: same rays in every scan", fontsize=11, loc="left")
     axes[0].legend(frameon=False, fontsize=9, loc="center", bbox_to_anchor=(0.5, 0.35))
     axes[1].axhline(0, color="0.45", lw=1)
     axes[1].set_ylabel("scan − expected\n[10⁻⁹ X/X0]")
@@ -261,10 +265,12 @@ def main():
     change = {name: t["after"] - t["before"] for name, t in totals.items()}
 
     support = {state: geometry[state][SUPPORT] for state in STATES}
+    thickness = {state: support[state][1] - support[state][0] for state in STATES}
     lengths = {state: path_length(support[state], eta) for state in STATES}
-    crosses = lengths["after"] > 0
-    full = crosses & np.isclose(lengths["after"], (support["after"][1] - support["after"][0]) * np.cosh(eta), rtol=1e-12)
-    regions = {"normal incidence": np.arange(len(eta)) == 0, "through the support": full,
+    crosses = (lengths["before"] > 0) | (lengths["after"] > 0)
+    # Through the full thickness of both supports, not out of an end face.
+    full = np.all([np.isclose(lengths[state], thickness[state] * np.cosh(eta), rtol=1e-12) for state in STATES], axis=0)
+    regions = {"normal incidence (also in the next row)": np.arange(len(eta)) == 0, "through the support": full,
                "leaves through its end face": crosses & ~full, "control (misses it)": ~crosses}
 
     failures = []
@@ -273,6 +279,13 @@ def main():
         if not ok:
             failures.append(message)
 
+    materials = sorted({t[3] for t in geometry["before"].values()})
+    for material in materials:
+        if material in PDG_X0:
+            check(abs(x0_mm[material] / PDG_X0[material] - 1) < X0_TOLERANCE,
+                  f"{material}: COCOA's X0 is {x0_mm[material]:.4f} mm, PDG {PDG_X0[material]:.4f} mm")
+        else:
+            print(f"NOTE: no reference X0 for {material}, not checked")
     check(full.sum() > 20 and (~crosses).sum() > 20, "too few rays in a region")
     lines = ["Change of X/X0 (after − before), mean over the rays:\n\n",
              "| Rays | Number | Expected | " + " | ".join(change) + " | Largest difference to expected |\n",
@@ -294,7 +307,7 @@ def main():
     if gm:
         lines.append("\nChange by material (gmgeantino η profiles), mean over the rays through the support and control rays:\n\n"
                      "| Material | Through the support | Control |\n|---|---|---|\n")
-        for material in sorted({t[3] for t in geometry["before"].values()}):
+        for material in materials:
             c = (gm["after"][f"M_{material}_RL"][0] - gm["before"][f"M_{material}_RL"][0])[bins] / 100
             lines.append(f"| {material} | {c[full].mean():z.7f} | {c[~crosses].mean():z.7f} |\n")
             wanted = expected_change if material == support["before"][3] else 0
@@ -311,7 +324,8 @@ def main():
             if name != element:
                 check(c["changed"] == 0, f"the r-z map of {name} changes")
             elif c["changed"]:
-                rmin, rmax, half, _ = support["after"]
+                rmin, _, half, _ = support["after"]
+                rmax = max(support[state][1] for state in STATES)
                 check(rmin - 0.5 <= c["r"][0] and c["r"][1] <= rmax + 0.5 and c["z"] <= half + 2,
                       f"the r-z map of {name} changes outside the support")
 
@@ -324,9 +338,9 @@ def main():
         writer.writerows([f"{v:.10g}" for v in row] for row in zip(*columns.values()))
     text = "".join(lines)
     (out / "comparison.md").write_text(text)
-    plot(out / "comparison.png", eta, expected_change, change)
+    plot(out / "comparison.png", eta, expected_change, change, thickness)
     print(text)
-    print("X0 used [mm]: " + ", ".join(f"{m} {x0_mm[m]:.4f}" for m in sorted({t[3] for t in geometry["before"].values()})))
+    print("X0 used [mm]: " + ", ".join(f"{m} {x0_mm[m]:.4f}" for m in materials))
     if failures:
         sys.exit("FAIL: " + "\nFAIL: ".join(failures))
     print(f"PASS: all changes and totals within {TOLERANCE:g} X/X0 per ray; output in {out}")

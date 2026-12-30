@@ -415,6 +415,9 @@ def check_accepted_tracks(validate, data):
     a = data.a
     rho = np.sin(a["track_theta"]) / abs(a["track_qoverp"] * float(data.run_info["magnetic_field_tesla"][0]) * 0.299792458)
     curling = 2 * rho + abs(a["track_d0"]) < r_max + 1
+    flags = a["track_in_acceptance"]
+    natural = [(e, i) for e, r in enumerate(ak.to_list(curling & (flags == 1))) for i, x in enumerate(r) if x]
+    assert natural, "sample has no accepted track that curls up"
     a = ak.with_field(a, ak.where(curling, 0, a["track_in_acceptance"]), "track_in_acceptance")
     layers = "accepted tracks cross the calorimeter layers"
     distance = "|track_d0| of accepted tracks <= distance of the production vertex from the beam axis"
@@ -476,14 +479,26 @@ def check_accepted_tracks(validate, data):
     far = scaled(set_value(a, "track_d0", 219450.0, event, row), 100.0, "xyz", event, row)
     parent = ak.to_list(a["track_parent_idx"])[event][row]
     carbon = set_value(far, "particle_q", 6, event, parent)
+    carbon = set_value(carbon, "track_qoverp", 6 * abs(ak.to_list(a["track_qoverp"])[event][row]), event, row)
     expected = {f"{message} (multiply charged particles){at(event, row)} (#362)" for message in (layers, distance)}
     assert new(carbon) == (set(), expected), new(carbon)
-    slow = scaled(set_value(a, "track_qoverp", 0.01, event, row), 100.0, "xyz", event, row)
-    assert new(slow) == (set(), {f"{curl_up}{at(event, row)} (#10)"}), new(slow)
+    slow = set_value(a, "track_in_acceptance", 1, *natural[0])
+    assert new(slow) == (set(), {f"{curl_up}{at(*natural[0])} (#10)"}), new(slow)
+    # A wrong q/p or field must not turn an impossible track into one that curls up.
+    momentum = "track_qoverp of accepted tracks is q/p of the particle or conversion leg"
+    leg = next((e, i) for e, (parents, flag) in enumerate(zip(ak.to_list(a["track_parent_idx"]), ak.to_list(a["track_in_acceptance"])))
+               for i, p in enumerate(parents) if p >= n_part[e] and flag[i] == 1)
+    for e, i in ((event, row), leg):
+        q_over_p = ak.to_list(a["track_qoverp"])[e][i]
+        for factor in (1000, -1, 1.0001):
+            broken = set_value(scaled(a, 100.0, "xyz", e, i), "track_qoverp", factor * q_over_p, e, i)
+            assert momentum + at(e, i) in new(broken)[0], (e, i, factor, new(broken))
+    info = dict(data.run_info, magnetic_field_tesla=np.array([3800.0], dtype=np.float32))
+    assert "RunInfo.magnetic_field_tesla is the configured field (3800 instead of 3.8 in row 0)" in new(a, run_info=info)[0]
     # They do not hide another impossible track.
     e, i, _ = forward
     both = scaled(slow, 100.0, "xyz", e, i)
-    assert new(both) == ({layers + at(e, i)}, {f"{curl_up}{at(event, row)} (#10)"}), new(both)
+    assert new(both) == ({layers + at(e, i)}, {f"{curl_up}{at(*natural[0])} (#10)"}), new(both)
     # The radii come from the configuration: other layers do not fit these tracks.
     config = validate.run_configuration(data.run_info)
     config["Geometry_definition"]["Layer_gap"] = 200
@@ -501,6 +516,9 @@ def check_modes(validate, output):
             with contextlib.redirect_stdout(io.StringIO()):
                 return validate.run_checks(dataclasses.replace(data, a=arrays, keys=list(arrays.fields))).failures
         assert not failures(data.a), (mode, failures(data.a))
+        # The list is what COCOA writes, not only what the validator knows.
+        written = {k for k in data.a.fields if not k.startswith(("event_", "run_", "gen_", "track_"))}
+        assert written == set(validate.MODE_COLUMNS[mode]), (mode, written ^ set(validate.MODE_COLUMNS[mode]))
         for column in validate.MODE_COLUMNS[mode]:
             assert failures(ak.without_field(data.a, column)) == [f"columns of {mode} present (missing: {column})"], (mode, column)
         column = validate.MODE_COLUMNS[mode][0]

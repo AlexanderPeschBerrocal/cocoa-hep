@@ -81,9 +81,14 @@ MODE_COLUMNS = {
     "Detector_Response": tuple(f"response_{charge}_{e}" for charge in ("charge", "neutral") for e in ("transverse_energy", "energy")),
     "Detector_Geantino": ("geantino_init_eta", "geantino_init_phi", *GEANTINO_LENGTHS),
     "TopoClustering_debug": CLUSTER_COUNTS,
-    "PFlow_debug": ("pion_in_tracks_list", "pion_eta", "pion_pt"),
-    "PFlow_debug_E_p_template": ("pion_in_tracks_list", "pion_eta", "pion_pt", "E_div_p_template", "LHED"),
+    "PFlow_debug": ("pion_in_tracks_list", "pion_eta", "pion_pt", "pion_epsilon_lead", "pion_n_90", "pion_rho",
+                    "E_p_prime_list", "E_p_second_list", "deltaRPrime_prime_list", "deltaRPrime_second_list", "deltaR_list",
+                    "S_prime_list", "is_leading_clust_eq_to_closest", "epsilon_matched_list", "rho_matched_list"),
+    "PFlow_debug_E_p_template": ("pion_in_tracks_list", "pion_eta", "pion_pt", "E_div_p_template", "LHED",
+                                 "pion_sigma_phi", "pion_sigma_eta"),
 }
+# Those with one value per event; the others have a list.
+SCALAR_COLUMNS = {*MODE_COLUMNS["Detector_Response"], *CLUSTER_COUNTS, "geantino_init_eta", "geantino_init_phi"}
 
 # Columns the checks read, by table. A column is required if its own table is in
 # the checked tree and the other tables named with it have rows in this tree or
@@ -647,7 +652,7 @@ def check_accepted_tracks(c: Checker, length: dict, field: np.ndarray, smeared: 
                 finite &= np.isfinite(flat(a[f"track_{k}"]))
             check(finite, "track_{d0,z0,theta,phi,qoverp} of accepted tracks finite")
 
-        # Charge and production radius of the particle, or of the conversion of a leg.
+        # Charge, q/p and production radius of the particle, or of the conversion of a leg.
         multiple, vertex_r = np.zeros(len(accepted), dtype=bool), None
         if "particle" in length:
             parent, n = a["track_parent_idx"], length["particle"]
@@ -656,13 +661,22 @@ def check_accepted_tracks(c: Checker, length: dict, field: np.ndarray, smeared: 
             to_particle = ak.where(parent < n, parent, -1)
             multiple = np.abs(flat(at_linked(a["particle_q"], to_particle, 1))) > 1
             vertex_r = at_linked(np.hypot(a["particle_prod_x"], a["particle_prod_y"]), to_particle, 0)
+            q_over_p = at_linked(a["particle_q"] / (a["particle_pt"] * np.cosh(a["particle_eta"])), to_particle, 0)
             if ak.any(parent >= n):
                 vertex = a["conv_el_vtx_idx"]
                 if not valid_index(vertex, length.get("conv_vtx", 0), 0):
                     return
                 leg_r = np.hypot(a["conv_vtx_x"], a["conv_vtx_y"])[vertex]
-                vertex_r = vertex_r + at_linked(leg_r, ak.where(parent < n, -1, parent - n), 0)
+                to_leg = ak.where(parent < n, -1, parent - n)
+                vertex_r = vertex_r + at_linked(leg_r, to_leg, 0)
+                leg_p = np.sqrt(a["conv_el_px"]**2 + a["conv_el_py"]**2 + a["conv_el_pz"]**2)
+                q_over_p = q_over_p + at_linked(a["conv_el_q"] / leg_p, to_leg, 0)
             vertex_r = flat(vertex_r)
+            if not smeared:
+                # Also decides below which tracks curl up, i.e. are excused by #10.
+                q_over_p = flat(q_over_p)
+                check(np.abs(flat(a["track_qoverp"]) - q_over_p) <= 1e-5 * np.abs(q_over_p),
+                      "track_qoverp of accepted tracks is q/p of the particle or conversion leg")
         d0 = np.abs(flat(a["track_d0"]))
         with np.errstate(divide="ignore", invalid="ignore"):   # radius of the helix; the charge cancels
             rho = np.sin(flat(a["track_theta"])) / np.abs(flat(a["track_qoverp"]) * per_track(field) * 0.299792458)
@@ -913,8 +927,7 @@ def run_checks(d: Data) -> Checker:
         # The other running modes write single columns instead of (or next to) tables (#363).
         lost = [k for k in MODE_COLUMNS[mode] if k not in keys]
         c.check(not lost, f"columns of {mode} present (missing: {', '.join(lost)})")
-        per_event = {k for k in MODE_COLUMNS[mode] if not k.startswith(("pion_", "E_div_p_", "LHED")) and k not in GEANTINO_LENGTHS}
-        wrong = [k for k in MODE_COLUMNS[mode] if k in keys and d.a[k].ndim != (1 if k in per_event else 2)]
+        wrong = [k for k in MODE_COLUMNS[mode] if k in keys and d.a[k].ndim != (1 if k in SCALAR_COLUMNS else 2)]
         c.check(not wrong, f"columns of {mode} have one value or one list per event (not: {', '.join(wrong)})")
         c.missing.update(lost + wrong)
     if mode == "Detector_Geantino":
@@ -1250,7 +1263,12 @@ def run_checks(d: Data) -> Checker:
         with c.block():
             if "magnetic_field_tesla" not in run_info:
                 raise MissingColumn("RunInfo.magnetic_field_tesla")
-            field = np.asarray(run_info["magnetic_field_tesla"], dtype=float)[event_run]
+            field = np.asarray(run_info["magnetic_field_tesla"], dtype=float)
+            wrong = [f"{value:g} instead of {expected:g} in row {i}" for i, (value, config) in enumerate(zip(field, configs))
+                     if (expected := configured_limit(config, "Magnetic_field", 0.0)) is not None
+                     and not abs(value - expected) <= 1e-6 * abs(expected)]
+            c.check(not wrong, f"RunInfo.magnetic_field_tesla is the configured field ({'; '.join(wrong)})")
+            field = field[event_run]
             check_accepted_tracks(c, length, field, mode != "Standard", radii, r_max, z_max)
 
     # ---- Physics consistency ---------------------------------------------------

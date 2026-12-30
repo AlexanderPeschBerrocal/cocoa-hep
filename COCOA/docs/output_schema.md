@@ -909,8 +909,9 @@ Mapping of the former photon branches:
     (issue #363): finite perigee parameters; projections on the calorimeter
     layers (radii from `config_json` and `Materials`), all in the barrel or all in
     one endcap, on a line that leaves the tracker region there; and, for tracks
-    without smearing (`Standard`), |`track_d0`| not larger than the distance of the
-    production vertex from the beam axis. Other tracks can have placeholders
+    without smearing (`Standard`), `track_qoverp` equal to q/p of the particle or
+    conversion leg and |`track_d0`| not larger than the distance of the production
+    vertex from the beam axis. `RunInfo.magnetic_field_tesla` is the configured field. Other tracks can have placeholders
     (−10⁷ for the perigee, −10⁶ for a projection) and are not checked. Tracks of
     multiply charged particles (#362) and tracks that curl up in front of the
     calorimeter (#10) are known defects, checked separately from the others.

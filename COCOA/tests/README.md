@@ -32,6 +32,7 @@ python COCOA/tests/test_geometry_fingerprint.py /path/to/build/COCOA
 python COCOA/tests/test_input_checks.py /path/to/build/COCOA
 python COCOA/tests/test_output_buffers.py /path/to/build/COCOA
 python COCOA/tests/test_cells_tracks.py /path/to/build/COCOA
+python COCOA/tests/test_track_perigee.py /path/to/build/COCOA
 python COCOA/tests/test_generator_input.py /path/to/build/COCOA
 python COCOA/tests/test_tracker_layout.py /path/to/build/COCOA
 python COCOA/tests/test_gdml_extract.py
@@ -163,6 +164,11 @@ photon linked to a muon must be named differences, without an exception; ignored
 links must not be checked (issues #275, #312). A configuration that differs only
 in comments or output paths must compare equal, `true` and 1 must not, and one
 that is not a JSON object must be named with its row and file (issue #312).
+The four running modes other than `Standard` and `Detector_Geantino` must pass with
+the columns they write. Impossible accepted tracks (wrong layer coordinates, a
+perigee farther from the axis than the vertex) must be failures, unusable tracks
+with placeholders must not, and tracks affected by #10 and #362 must be known
+defects that do not hide another impossible track (issue #363).
 
 The transport-limit suite (about 3 minutes) follows a 2 MeV electron produced
 at the origin without longitudinal momentum, which circles in the vacuum of the
@@ -401,7 +407,9 @@ directions (double, issue #198), the calorimeter material must switch once
 along them, and the two rays at the switch must replay from their stored
 direction. A fixed ray must keep its X0 and lambda per layer with
 `Calorimeter_time_cut_ns` or `Kill_particles_entering_calorimeter` set (issue
-#200).
+#200). `util/validate_output.py` must pass on both scans, accept a ray
+without material, and report each missing column, invalid directions, a wrong
+number of layers and negative or non-finite lengths (issue #363).
 
 The truth-graph suite (about 2 minutes) writes p p -> pi+ pi0 K0S with
 pi0 -> gamma gamma and a displaced K0S -> pi+ pi- twice: with the beams as
@@ -549,6 +557,13 @@ invalid layout settings stop the run with status 1, also a layout together with
 sides and 2 < |eta| < 3 are checked, and the exported GDML must contain every
 disk, service annulus, barrel cable cone and strip-module cylinder at its
 documented position. B1-B3 must build, and the services can be switched off.
+
+The track-perigee suite (about 1 minute, issue #363) compares `track_d0` (without
+its sign), `track_z0` and `track_phi` of single particles with the analytic helix
+from vertices in front of, behind and beside the beam axis. Values that are wrong
+because of an open issue (#361, #362, #10) are listed in `KNOWN`: they are printed
+and do not fail the suite, but the suite fails when one becomes right, so that the
+entry is removed with the fix.
 
 The cells-and-tracks suite (about 1 minute) covers issues #103, #101 and #88.
 Twenty 50 GeV positrons and pi+ at 2.86 < |eta| < 3 must lose no deposit

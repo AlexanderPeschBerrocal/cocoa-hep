@@ -903,6 +903,21 @@ Mapping of the former photon branches:
     event whose graph is missing; particle-gun runs are exempt. `config_json` is
     read as COCOA reads it (comments and trailing commas allowed); if it is
     missing or cannot be read, that is a failure;
+  - the tables and columns that the run's `Type_of_running` writes (issue #363:
+    the truth tables were required in every mode). For `Detector_Geantino`: |η| ≤ 10
+    and |φ| ≤ 2π, one value per calorimeter layer plus two in both length columns,
+    all finite and ≥ 0. A ray through a gap can have no material at all;
+  - tracks with `track_in_acceptance` 1 are possible in the configured detector
+    (issue #363): finite perigee parameters; projections on the calorimeter
+    layers (radii from `config_json` and `Materials`), all in the barrel or all in
+    one endcap, on a line that leaves the tracker region there; and, for tracks
+    without smearing (`Standard`), `track_qoverp` equal to q/p of the particle or
+    conversion leg and |`track_d0`| not larger than the distance of the production
+    vertex from the beam axis. `RunInfo.magnetic_field_tesla` is the configured field. Other tracks can have placeholders
+    (−10⁷ for the perigee, −10⁶ for a projection) and are not checked. Tracks of
+    multiply charged particles (#362) and tracks that curl up in front of the
+    calorimeter (#10) are known defects, checked separately from the others.
+    The sign and the value of `track_z0` are not checked (#361);
   - physics consistency of the truth record, e.g. leg energies sum to the
     photon energy, the legs of a conversion are e⁺e⁻ or (triplet) e⁺e⁻e⁻, the
     conversion point of a primary photon equals its `particle_end_*`, an

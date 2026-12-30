@@ -19,7 +19,8 @@ them with Beams:allowVertexSpread). Checks:
   into the beams);
 - if a zero-flight particle also leads from the status-2 protons around the
   beams to the collision, the protons are roots with edges to its products
-  (issue #301: two nodes without edges);
+  (issue #301: two nodes without edges); also if a kaon that flies lies between
+  such a proton and the beams, so that comparing its daughters meets the beams;
 - beams with status 2 instead of 4 give the same graph, and the validator
   rejects an edge into them, and into a parentless particle with a production
   vertex, for which it needs node_is_root (issue #301);
@@ -95,6 +96,19 @@ def write_hepmc(path, beams_with_vertex, upstream=False, bypass=False, beam_stat
         f.write("HepMC::IO_GenEvent-END_EVENT_LISTING\n")
 
 
+def write_kaon_before_beams(path):
+    """p -> K0S (flies 1 mm) + photon (zero flight); K0S -> two beams + pi-; beams + photon -> pi+ pi- (#301)."""
+    with open(path, "w") as f:
+        f.write("HepMC::Version 2.06.11\nHepMC::IO_GenEvent-START_EVENT_LISTING\nE 0 -1 -1.0 -1.0 -1.0 0 0 3 0 0 0 0\nU MEV MM\n"
+                + "V -1 0 0 0 0 0 1 2 0\n" + particle(101, 2212, (0.0, 0.0, 7.0e6), 2, -1)
+                + particle(102, 310, (300.0, 0.0, 0.0), 2, -2) + particle(103, 22, (10.0, 0.0, 0.0), 2, -3)
+                + "V -2 0 1 0 0 1 0 3 0\n" + particle(1, 2212, (0.0, 0.0, 7.0e6), 4, -3)
+                + particle(2, 2212, (0.0, 0.0, -7.0e6), 4, -3) + particle(3, -211, (0.0, 900.0, 0.0), 1)
+                + "V -3 0 0 0 0 0 0 2 0\n" + particle(4, 211, (800.0, 0.0, 0.0), 1) + particle(5, -211, (-700.0, 0.0, 0.0), 1)
+                + "E 1 -1 -1.0 -1.0 -1.0 0 0 1 0 0 0 0\nU MEV MM\nV -1 0 0 0 0 0 0 1 0\n"
+                + particle(10001, 22, (3000.0, 4000.0, 1000.0), 1) + "HepMC::IO_GenEvent-END_EVENT_LISTING\n")
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -108,13 +122,13 @@ def main():
     base["Fiducial_cuts"]["pt_min_gev"] = 0.0
     base["Fiducial_cuts"]["eta_max"] = 4.0
 
-    def run(name, beams_with_vertex, save_graph=True, **event):
+    def run(name, beams_with_vertex=None, save_graph=True, write=write_hepmc, **event):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
             (folder / asset).symlink_to(cocoa / asset, target_is_directory=True)
         hepmc = folder / "events.hmc"
-        write_hepmc(hepmc, beams_with_vertex, **event)
+        write(hepmc, **event) if beams_with_vertex is None else write(hepmc, beams_with_vertex, **event)
         config = copy.deepcopy(base)
         config["Output_file_path"] = str(folder / "unused.root")
         config["Save_truth_particle_graph"] = save_graph
@@ -175,6 +189,15 @@ def main():
     assert graph(bypass, 0)[1] == sorted(expected_edges + [(2212, 211), (2212, 111), (2212, 310)] * 2), graph(bypass, 0)
     assert graph(bypass, 1) == ([22], []), graph(bypass, 1)
     print("PASS path around the beams: upstream protons are roots with edges to the collision products (#301)", flush=True)
+
+    kaon = run("kaon_before_beams", write=write_kaon_before_beams)
+    label = [f"{p}/{round(t)}" if abs(p) == 211 else f"{p}/status {s}"
+             for p, t, s in zip(*(ak.to_list(kaon[f"node_{k}"][0]) for k in ("pdg_id", "pt", "isfinal")))]
+    edges = sorted((label[s], label[e]) for s, e in zip(ak.to_list(kaon["node_edge_start"][0]), ak.to_list(kaon["node_edge_end"][0])))
+    products = ("211/800", "-211/700")
+    assert edges == sorted([("2212/status 2", "310/status 2"), ("310/status 2", "-211/900")]
+                           + [("2212/status 2", p) for p in products] + [("2212/status 4", p) for p in products] * 2), edges
+    print("PASS kaon before the beams: ancestry is not followed through a beam (#301)", flush=True)
 
     status_2 = run("beams_status_2", beams_with_vertex=False, beam_status=2)
     assert graph(status_2, 0) == graph(incoming, 0), graph(status_2, 0)

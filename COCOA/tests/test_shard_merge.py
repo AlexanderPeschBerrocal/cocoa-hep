@@ -29,7 +29,7 @@ Checks:
   Volumes repeated) and of "a" and "varied" (two geometries in one file);
 - a muon and a pion job that stage different files as input.hmc in their own
   working directory have different run_key and merge; a rerun of either is
-  still a duplicate, also if later events were added to its file (issue #365:
+  still a duplicate, also if later events or other text were added to its file (issue #365:
   both jobs had the same run_key);
 - RunInfo.hepmc_events_md5 is the MD5 of the records the job reads, empty for a
   particle gun and for a named pipe, which can be read only once.
@@ -186,17 +186,20 @@ def main():
     staged_macro = "/generator/select hepmcAscii\n/generator/hepmcAscii/open input.hmc\n/run/beamOn 1\n"
     muon, pion = ((pdg, p, 0, 0, math.sqrt(p * p + m * m), m) for pdg, p, m in ((13, 20000, 105.6583755), (211, 10000, 139.57039)))
     texts = {"mu": listing([muon]), "pion": listing([pion]), "mu_again": listing([muon]),
-             "mu_extended": listing([muon, pion]).replace("\n", "\r\n\n")}
+             "mu_extended": listing([muon, pion]).replace("\n", "\r\n\n"),
+             # Never read: an event ends at the listing marker.
+             "mu_trailer": listing([muon]) + "text after the listing\nHepMC::IO_Ascii-START_PARTICLE_DATA\nD 13 mu-\n"}
     for name, text in texts.items():
         files[name] = run(name, 0, 1, 11, staged=text, macro=staged_macro)
     files["pipe"] = run("pipe", 0, 1, 11, staged=texts["mu"], macro=staged_macro, pipe=True)
     files["gun"] = run("gun", 0, 1, 11, macro="/generator/select particleGun\n/run/beamOn 1\n")
     info = {name: read(path)[0] for name, path in files.items()}
     keys = {name: int(i["run_key"][0]) for name, i in info.items()}
-    assert keys["mu"] != keys["pion"] and keys["mu"] == keys["mu_again"] == keys["mu_extended"], keys
+    assert keys["mu"] != keys["pion"] and keys["mu"] == keys["mu_again"] == keys["mu_extended"] == keys["mu_trailer"], keys
     photons = (output / "events.hmc").read_text()
     for name, expected in {"whole": events_md5(photons, 0, 4), "a": events_md5(photons, 0, 2), "b": events_md5(photons, 2, 2),
-                           **{name: events_md5(text, 0, 1) for name, text in texts.items()}, "pipe": "", "gun": ""}.items():
+                           **{name: events_md5(text, 0, 1) for name, text in texts.items() if name != "mu_trailer"},
+                           "mu_trailer": events_md5(texts["mu"], 0, 1), "pipe": "", "gun": ""}.items():
         assert str(info[name]["hepmc_events_md5"][0]) == expected, (name, info[name]["hepmc_events_md5"], expected)
     assert "cannot be read twice" in (output / "pipe/run.log").read_text()
     for name in ("mu", "pion", "pipe", "gun"):
@@ -210,7 +213,7 @@ def main():
     with uproot.open(target, handler=uproot.source.file.MultithreadedFileSource) as f:
         pdg = [row.tolist() for row in f["Out_Tree/particle_pdgid"].array(library="np")]
     assert pdg == [[13], [211]], pdg
-    for name in ("mu_again", "mu_extended"):
+    for name in ("mu_again", "mu_extended", "mu_trailer"):
         target = output / f"rejected_{name}.root"
         result = subprocess.run(merge + [str(target), str(files["mu"]), str(files["pion"]), str(files[name])],
                                 capture_output=True, text=True, timeout=120)

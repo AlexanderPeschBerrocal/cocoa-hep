@@ -227,9 +227,20 @@ std::string HepMCG4AsciiReader::NextEventsMD5(long n_events)
 
   TMD5 md5;
   std::string line;
-  for (long events = 0; NextLine(line);) {
-    if (IsBlank(line) || IsBoundary(line)) continue;
-    if (IsRecord(line, 'E') && ++events > n_events) break;
+  // As in ReadEventRecord(), an event ends at the next E record or at a listing
+  // marker. Text after the marker is never read by the job, so it must not count.
+  long events = 0;
+  bool in_event = false;
+  while (NextLine(line)) {
+    if (IsBoundary(line)) {
+      if (events == n_events) break;
+      in_event = false;
+    }
+    if (IsRecord(line, 'E')) {
+      if (++events > n_events) break;
+      in_event = true;
+    }
+    if (!in_event || IsBlank(line)) continue;
     line += '\n';
     md5.Update(reinterpret_cast<const UChar_t*>(line.data()), line.size());
   }

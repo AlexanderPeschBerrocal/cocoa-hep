@@ -49,6 +49,11 @@ def main():
         "pythia_large_seed": ["--seed", "1800000000"],
     }
 
+    # The fixture's event twice; the second time its V record lacks the counts.
+    event = fixture_lines[2:-1]
+    bad_second = fixture_lines[:-1] + ["V -1 0 0 0 0\n" if line.startswith("V ") else line for line in event] + fixture_lines[-1:]
+    bad_line = bad_second.index("V -1 0 0 0 0\n")
+
     def run(case):
         name, contents, events, diagnostic = case
         folder = output / name
@@ -126,6 +131,7 @@ def main():
         ("truncated_particle", "".join(fixture_lines[:6]), 1, "is incomplete"),
         # The file ends before the event's only vertex. HepMC2 itself hangs.
         ("truncated_vertex", "".join(fixture_lines[:4]), 1, "is incomplete"),
+        ("malformed_second_event", "".join(bad_second), 2, f"has a malformed V record at line {bad_line + 1}"),
         ("valid_default_seed", None, 1, None),
         ("pythia_valid", None, 2, None),
         ("pythia_default_seed", None, 1, None),

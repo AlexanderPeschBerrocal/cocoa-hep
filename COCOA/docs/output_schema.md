@@ -504,7 +504,8 @@ only: two of them with the same `run_key` can hold different events if different
 inputs were staged under one relative name, which their `particle_*` rows or
 generator records show. The merger rejects such files, and it does not mix older
 files with newer ones because their `RunInfo` fields differ. Rerun the jobs to merge
-them; do not edit the keys.
+them; do not edit the keys. `compare_outputs.py` reports `run_key` as a difference
+between files from before and after #365 with HepMC input; add `--ignore run_key`.
 
 ## Configuration keys
 
@@ -901,7 +902,9 @@ Mapping of the former photon branches:
     every `RunInfo` field has a value in every row; `root_random_seed` is the one
     that belongs to `run_seed`, and exists in every file with a `run_key`;
     `calibration_*` all or none (files from before #102), with the MD5 values
-    that belong to the recorded tables;
+    that belong to the recorded tables; `hepmc_events_md5`, if present (files
+    since #365), is 32 hex digits or empty, and empty for generators other than
+    `hepmcAscii`;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
     both or neither (files from before #171), and both if there is a `run_key`;
     the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in

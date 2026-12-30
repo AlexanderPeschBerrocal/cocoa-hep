@@ -42,6 +42,7 @@
 #include "Randomize.hh"
 #include "Config_reader_var.hh"
 
+#include <filesystem>
 #include <stdexcept>
 
 
@@ -106,7 +107,8 @@ std::string PrimaryGeneratorAction::HepMCEventsMD5(G4int n_events) const
 	if (!reader)
 		return "";
 	const std::string md5 = reader->NextEventsMD5(n_events);
-	if (md5.empty())
+	// Reading a directory fails with its own error at the first event.
+	if (md5.empty() && !std::filesystem::is_directory(reader->GetFileName().c_str()))
 		G4cout << "COCOA: warning: the HepMC input " << reader->GetFileName() << " cannot be read twice (a pipe?); "
 		       << "run_key identifies it by its name only, not by its events" << G4endl;
 	return md5;

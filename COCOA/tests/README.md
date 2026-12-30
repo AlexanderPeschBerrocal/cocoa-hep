@@ -336,6 +336,12 @@ not match it, a failed checksum must stop the run before publication (issue
 (issue #235), and only
 documented scenarios and valid `--with-timing` requests are accepted (issue #236).
 
+`util/geomodel/compare_gmgeantino.py` is not a suite but a cross-check with an
+external program: it compares COCOA's scan of two small GDML files with GeoModel's
+`gmgeantino` and with the expected path length
+([docs/gmgeantino.md](../docs/gmgeantino.md), issue #325; half a minute). Without
+`--gmgeantino` it needs only COCOA.
+
 The tkLayout-material suite (a few seconds, needs PyROOT and numpy) checks
 `util/tklayout/trace_regions.py` and `compare_material.py`
 ([docs/tklayout.md](../docs/tklayout.md), issue #140) on a synthetic tracker

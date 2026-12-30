@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixture of compare_gmgeantino.py (issue #325), see docs/gmgeantino.md.
+     support_before.gdml and support_after.gdml differ only in rmax of SupportTube.
+     The support is the only aluminium. All tubes are centred at the origin. -->
+<gdml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="gdml.xsd">
+  <define/>
+  <materials/>
+  <solids>
+    <box name="WorldBox" x="2500" y="2500" z="2500" lunit="mm"/>
+    <tube name="PipeTube" rmin="25" rmax="26" z="1900" deltaphi="360" aunit="deg" lunit="mm"/>
+    <tube name="InnerTube" rmin="100" rmax="100.5" z="1000" deltaphi="360" aunit="deg" lunit="mm"/>
+    <tube name="SupportTube" rmin="300" rmax="302" z="600" deltaphi="360" aunit="deg" lunit="mm"/>
+    <tube name="OuterTube" rmin="450" rmax="450.5" z="1800" deltaphi="360" aunit="deg" lunit="mm"/>
+  </solids>
+  <structure>
+    <volume name="Pipe"><materialref ref="G4_Be"/><solidref ref="PipeTube"/></volume>
+    <volume name="Inner"><materialref ref="G4_Si"/><solidref ref="InnerTube"/></volume>
+    <volume name="Support"><materialref ref="G4_Al"/><solidref ref="SupportTube"/></volume>
+    <volume name="Outer"><materialref ref="G4_Si"/><solidref ref="OuterTube"/></volume>
+    <volume name="World"><materialref ref="G4_Galactic"/><solidref ref="WorldBox"/>
+      <physvol name="Pipe_PV"><volumeref ref="Pipe"/></physvol>
+      <physvol name="Inner_PV"><volumeref ref="Inner"/></physvol>
+      <physvol name="Support_PV"><volumeref ref="Support"/></physvol>
+      <physvol name="Outer_PV"><volumeref ref="Outer"/></physvol>
+    </volume>
+  </structure>
+  <setup name="Default" version="1.0"><world ref="World"/></setup>
+</gdml>

@@ -55,6 +55,9 @@ public:
   // OutputRunAction before the ROOT output is opened (issue #317), and for
   // every event.
   void CheckGeneratorForRunType() const;
+  // MD5 of the HepMC events the coming run reads (RunInfo.hepmc_events_md5,
+  // issue #365); empty for other generators and for a pipe.
+  std::string HepMCEventsMD5(G4int n_events) const;
 
   // Direction ranges of the geantino scan (particleGun), uniform in eta and phi.
   void SetGeantinoEtaRange(G4double eta_min, G4double eta_max);

@@ -463,6 +463,18 @@ def calibration_problems(run_info: dict) -> list[str]:
     return problems
 
 
+def hepmc_md5_problems(run_info: dict) -> list[str]:
+    """Why RunInfo.hepmc_events_md5 is not what a run writes (#365). Empty is valid for
+    HepMC input from a pipe, which COCOA cannot read twice."""
+    problems = []
+    for row, digest in enumerate(map(str, run_info["hepmc_events_md5"])):
+        if digest and not re.fullmatch("[0-9a-f]{32}", digest):
+            problems.append(f"'{digest}' in row {row} is not an MD5 digest")
+        elif digest and generator(run_info, row) not in ("hepmcAscii", None):
+            problems.append(f"set in row {row}, whose generator is not hepmcAscii")
+    return problems
+
+
 def missing_rows(run_info: dict) -> list[str]:
     """RunInfo fields with fewer entries than the tree has rows."""
     n_rows = max(map(len, run_info.values()))
@@ -810,6 +822,11 @@ def run_checks(d: Data) -> Checker:
     if any(k in run_info for k in CALIBRATION_FIELDS):
         problems = calibration_problems(run_info)
         c.check(not problems, f"RunInfo.calibration_* valid ({'; '.join(problems)})")
+
+    # Files from before issue #365 do not have it.
+    if "hepmc_events_md5" in run_info:
+        problems = hepmc_md5_problems(run_info)
+        c.check(not problems, f"RunInfo.hepmc_events_md5 valid ({'; '.join(problems)})")
 
     # Written since the first schema-2 file, and valid because COCOA read it.
     # Missing or unreadable means that the layer and truth-graph checks below

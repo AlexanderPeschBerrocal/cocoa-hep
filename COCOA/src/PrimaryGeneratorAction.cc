@@ -100,6 +100,18 @@ void PrimaryGeneratorAction::CheckGeneratorForRunType() const
 		                         "(geantinos from the origin), not '" + fCurrentGeneratorName + "'");
 }
 
+std::string PrimaryGeneratorAction::HepMCEventsMD5(G4int n_events) const
+{
+	auto *reader = fCurrentGeneratorName == "hepmcAscii" ? dynamic_cast<HepMCG4AsciiReader *>(fHepMCGen) : nullptr;
+	if (!reader)
+		return "";
+	const std::string md5 = reader->NextEventsMD5(n_events);
+	if (md5.empty())
+		G4cout << "COCOA: warning: the HepMC input " << reader->GetFileName() << " cannot be read twice (a pipe?); "
+		       << "run_key identifies it by its name only, not by its events" << G4endl;
+	return md5;
+}
+
 void PrimaryGeneratorAction::GeneratePrimaries(G4Event *anEvent)
 {
 	// auto runAction = (OutputRunAction *)G4RunManager::GetRunManager()->GetUserRunAction();

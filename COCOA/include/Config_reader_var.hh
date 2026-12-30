@@ -183,6 +183,9 @@ public:
     // Identity of the run's inputs (RunInfo.run_key, Out_Tree.run_key), set when
     // the run starts; (run_key, event_id) identifies an event (issue #124).
     long long   run_key = -1;
+    // MD5 of the HepMC events of the run (issue #365); empty for other
+    // generators and for input that cannot be read twice.
+    std::string hepmc_events_md5;
     // Outputs of the job (role, path), checked by COCOAMain before the run. The
     // HepMC reader refuses to open one of them as input (issue #309).
     std::vector<std::pair<std::string, std::string>> job_outputs;

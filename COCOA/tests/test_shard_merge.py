@@ -26,23 +26,48 @@ Checks:
 - it rejects "a" with "varied" (another geometry fingerprint), "a" with
   "a_again" (the same run twice) and "a" given twice, and writes nothing;
 - util/validate_output.py rejects the plain hadd of "a" and "b" (Materials and
-  Volumes repeated) and of "a" and "varied" (two geometries in one file).
+  Volumes repeated) and of "a" and "varied" (two geometries in one file);
+- a muon and a pion job that stage different files as input.hmc in their own
+  working directory have different run_key and merge; a rerun of either is
+  still a duplicate, also if later events were added to its file (issue #365:
+  both jobs had the same run_key);
+- RunInfo.hepmc_events_md5 is the MD5 of the records the job reads, empty for a
+  particle gun and for a named pipe, which can be read only once.
 """
 
 import copy
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 import numpy as np
 import uproot
 
 ENERGIES = [12000, 16000, 22000, 28000]
+
+
+def listing(events):
+    """HepMC2 file with one particle (pdg, px, py, pz, energy, mass) per event."""
+    lines = ["HepMC::Version 2.06.11", "HepMC::IO_GenEvent-START_EVENT_LISTING"]
+    for i, (pdg, px, py, pz, energy, mass) in enumerate(events):
+        lines += [f"E {701 + 137 * i} -1 -1 -1 -1 0 0 1 0 0 0 0", "U MEV MM", "V -1 0 0 0 0 0 0 1 0",
+                  f"P 10001 {pdg} {px:.17g} {py:.17g} {pz:.17g} {energy!r} {mass} 1 0 0 0 0"]
+    return "\n".join(lines + ["HepMC::IO_GenEvent-END_EVENT_LISTING"]) + "\n"
+
+
+def events_md5(text, first, count):
+    """RunInfo.hepmc_events_md5 as documented in docs/output_schema.md."""
+    records = "".join(line.rstrip("\r") + "\n" for line in text.split("\n") if line.strip() and not line.startswith("HepMC::"))
+    starts = [i for i in range(len(records)) if records.startswith("E ", i) and (i == 0 or records[i - 1] == "\n")] + [len(records)]
+    return hashlib.md5(records[starts[first]:starts[first + count]].encode()).hexdigest()
 
 
 def main():
@@ -52,21 +77,19 @@ def main():
     print(f"Artifacts: {output}", flush=True)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
-    lines = ["HepMC::Version 2.06.11", "HepMC::IO_GenEvent-START_EVENT_LISTING"]
-    for i, energy in enumerate(ENERGIES):
+    photons = []
+    for energy in ENERGIES:
         eta, phi = 0.3, 0.35
         pt = energy / math.cosh(eta)
         px, py, pz = pt * math.cos(phi), pt * math.sin(phi), pt * math.sinh(eta)
-        lines += [f"E {701 + 137 * i} -1 -1 -1 -1 0 0 1 0 0 0 0", "U MEV MM", "V -1 0 0 0 0 0 0 1 0",
-                  f"P 10001 22 {px:.17g} {py:.17g} {pz:.17g} {energy} 0 1 0 0 0 0"]
-    lines.append("HepMC::IO_GenEvent-END_EVENT_LISTING")
-    (output / "events.hmc").write_text("\n".join(lines) + "\n")
+        photons.append((22, px, py, pz, energy, 0))
+    (output / "events.hmc").write_text(listing(photons))
 
     base = json.loads((cocoa / "config/config_default.json").read_text())
     for system, n in (("ECAL", 8), ("HCAL", 8)):
         base["Geometry_definition"]["Detector_granularity"]["Number_of_pixels_" + system] = [n, n, n]
 
-    def run(name, first, count, seed, variation=None, graph=True):
+    def run(name, first, count, seed, variation=None, graph=True, staged=None, macro=None, pipe=False):
         folder = output / name
         folder.mkdir()
         for asset in ("tracking_configuration", "pflow_configuration", "macro"):
@@ -78,7 +101,12 @@ def main():
         if variation:
             config["Geometry_definition"]["Tracker_geometry_variation"] = variation
         (folder / "config.json").write_text(json.dumps(config))
-        (folder / "input.mac").write_text(
+        if pipe:
+            os.mkfifo(folder / "input.hmc")
+            threading.Thread(target=(folder / "input.hmc").write_text, args=(staged,), daemon=True).start()
+        elif staged:
+            (folder / "input.hmc").write_text(staged)
+        (folder / "input.mac").write_text(macro or
             f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {output / 'events.hmc'}\n"
             f"/generator/hepmcAscii/first_event {first}\n/run/beamOn {count}\n")
         # The same output file name in every job, as in a batch system.
@@ -153,6 +181,48 @@ def main():
         assert result.returncode == 1 and expected in result.stderr, (name, result.returncode, result.stderr)
         assert not target.exists(), name
         print(f"PASS merge rejects {name}: {result.stderr.strip()}", flush=True)
+
+    # Different events staged under the same relative name (#365).
+    staged_macro = "/generator/select hepmcAscii\n/generator/hepmcAscii/open input.hmc\n/run/beamOn 1\n"
+    muon, pion = ((pdg, p, 0, 0, math.sqrt(p * p + m * m), m) for pdg, p, m in ((13, 20000, 105.6583755), (211, 10000, 139.57039)))
+    texts = {"mu": listing([muon]), "pion": listing([pion]), "mu_again": listing([muon]),
+             "mu_extended": listing([muon, pion]).replace("\n", "\r\n\n")}
+    for name, text in texts.items():
+        files[name] = run(name, 0, 1, 11, staged=text, macro=staged_macro)
+    files["pipe"] = run("pipe", 0, 1, 11, staged=texts["mu"], macro=staged_macro, pipe=True)
+    files["gun"] = run("gun", 0, 1, 11, macro="/generator/select particleGun\n/run/beamOn 1\n")
+    info = {name: read(path)[0] for name, path in files.items()}
+    keys = {name: int(i["run_key"][0]) for name, i in info.items()}
+    assert keys["mu"] != keys["pion"] and keys["mu"] == keys["mu_again"] == keys["mu_extended"], keys
+    photons = (output / "events.hmc").read_text()
+    for name, expected in {"whole": events_md5(photons, 0, 4), "a": events_md5(photons, 0, 2), "b": events_md5(photons, 2, 2),
+                           **{name: events_md5(text, 0, 1) for name, text in texts.items()}, "pipe": "", "gun": ""}.items():
+        assert str(info[name]["hepmc_events_md5"][0]) == expected, (name, info[name]["hepmc_events_md5"], expected)
+    assert "cannot be read twice" in (output / "pipe/run.log").read_text()
+    for name in ("mu", "pion", "pipe", "gun"):
+        result = subprocess.run(validate + [str(files[name])], capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, (name, result.stdout[-3000:] + result.stderr)
+    target = output / "mu_pion.root"
+    result = subprocess.run(merge + [str(target), str(files["mu"]), str(files["pion"])], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and "hepmc_events_md5" not in result.stdout, result.stdout + result.stderr
+    result = subprocess.run(validate + [str(target)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr
+    with uproot.open(target, handler=uproot.source.file.MultithreadedFileSource) as f:
+        pdg = [row.tolist() for row in f["Out_Tree/particle_pdgid"].array(library="np")]
+    assert pdg == [[13], [211]], pdg
+    for name in ("mu_again", "mu_extended"):
+        target = output / f"rejected_{name}.root"
+        result = subprocess.run(merge + [str(target), str(files["mu"]), str(files["pion"]), str(files[name])],
+                                capture_output=True, text=True, timeout=120)
+        assert result.returncode == 1 and "the same run twice" in result.stderr and not target.exists(), (name, result.stderr)
+    print("PASS different HepMC events under one name: distinct run_key, merged and validated; reruns rejected (#365)", flush=True)
+
+    sys.path.insert(0, str(cocoa / "util"))
+    from validate_output import hepmc_md5_problems
+    for name, digest, expected in (("mu", "0" * 31, "'" + "0" * 31 + "' in row 0 is not an MD5 digest"),
+                                   ("gun", "0" * 32, "set in row 0, whose generator is not hepmcAscii")):
+        assert hepmc_md5_problems(dict(info[name], hepmc_events_md5=[digest])) == [expected], name
+        assert hepmc_md5_problems(info[name]) == [], name
 
     hadd = shutil.which("hadd")
     assert hadd, "hadd not found"

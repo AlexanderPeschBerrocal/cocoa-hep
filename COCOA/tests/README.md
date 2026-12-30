@@ -301,7 +301,11 @@ must also reject the first `hadd` as its only input and a file with fewer
 `High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
 field, and one that is invalid or differs in the second row of an input
 (issue #295), and files with different `RunInfo` fields or field types (issue #257). Two shards with truth graph recording
-on and off must merge and validate in either order (#331).
+on and off must merge and validate in either order (#331). Two jobs that stage
+different events as `input.hmc` in their own directory must have different
+`run_key` and merge, and a rerun of either must be rejected, also if its file has
+more events after those the job reads. `hepmc_events_md5` must be the MD5 of the
+records read, and empty for a named pipe and a particle gun (issue #365).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
 photons each. Cells without any deposit in clusters around a shower hold only

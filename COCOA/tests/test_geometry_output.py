@@ -5,6 +5,7 @@ Requires uproot, awkward and numpy. Retains artifacts in a temporary directory.
 """
 
 import copy
+import functools
 import json
 import re
 from pathlib import Path
@@ -18,6 +19,20 @@ import awkward as ak
 import numpy as np
 import uproot
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "util"))
+from gdml_viewer import placement_matrix
+
+SENSOR, BACKING = "Inner_Cone_Gap", "Inner_trkPix_LV_iron"
+# Gap between an endcap disk and its backing (mm): 350 um from the disk centre
+# to the centre of a 350 um backing. A thicker backing extends outwards only.
+BACKING_GAP = {"pixel": 0.100, "strip": 0.015}
+GAP_TOLERANCE = 0.001
+
+
+def bare_name(name):
+    """Name without the pointer that Geant4 appends in GDML."""
+    return re.sub(r"0x[0-9a-fA-F]+$", "", name)
+
 
 def declared_disk_positions(cocoa):
     """|z| of the endcap disks declared in DetectorGeometryDefinitions.hh, in mm."""
@@ -26,80 +41,206 @@ def declared_disk_positions(cocoa):
             for kind, tag in (("pixel", "Pix"), ("strip", "Str"))}
 
 
+def placed_volumes(root, names):
+    """Every placement of the volumes with these names, as (bare name, volume,
+    matrix to the world frame), through all levels of the hierarchy."""
+    volumes = {v.get("name"): v for v in root.find("structure").iter("volume")}
+    definitions = {d.get("name"): d for d in root.iterfind("define/*")}
+    placed = []
+
+    def visit(volume, matrix):
+        for placement in volume.findall("physvol"):
+            daughter = volumes[placement.find("volumeref").get("ref")]
+            if not contains(daughter.get("name")):
+                continue
+            assert placement.find("scale") is None and placement.find("scaleref") is None, \
+                f"scaled placement {placement.get('name')} is not supported"
+            world = matrix @ np.array(placement_matrix(placement, definitions))
+            if bare_name(daughter.get("name")) in names:
+                placed.append((bare_name(daughter.get("name")), daughter, world))
+            visit(daughter, world)
+
+    @functools.lru_cache(maxsize=None)
+    def contains(name):
+        return bare_name(name) in names or any(contains(p.find("volumeref").get("ref"))
+                                               for p in volumes[name].findall("physvol"))
+
+    visit(volumes[root.find("setup/world").get("ref")], np.eye(4))
+    return placed
+
+
 def check_endcap_silicon(gdml, declared):
-    """Endcap silicon disks (#40, #190): every placed disk is G4_Si, 150 um (pixel)
-    or 320 um (strip) thick, one disk at each declared position on each side,
-    and a backing behind it with a positive gap. Raises AssertionError naming
+    """Endcap silicon disks (#40, #190, #305): every placed disk is G4_Si, 150 um
+    (pixel) or 320 um (strip) thick, centred on and perpendicular to the beam
+    axis, one disk at each declared position on each side. Each has exactly one
+    backing of its own: on the axis, with the same radii, on the side away from
+    the interaction point, at the expected gap. Raises AssertionError naming
     the disk."""
     root = ET.parse(gdml).getroot()
-    bare = lambda name: re.sub(r"0x[0-9a-fA-F]+$", "", name)
     solids = {s.get("name"): s for s in root.find("solids")}
-    volumes = {v.get("name"): v for v in root.find("structure").iter("volume")}
     sensors, backings = [], []
-    for mother in volumes.values():
-        for placement in mother.findall("physvol"):
-            volume = volumes[placement.find("volumeref").get("ref")]
-            name = bare(volume.get("name"))
-            if name not in ("Inner_Cone_Gap", "Inner_trkPix_LV_iron"):
-                continue
-            tube = solids[volume.find("solidref").get("ref")]
-            if tube.tag != "tube" or float(tube.get("z")) >= 20:
-                continue   # barrel backings are long tubes
-            assert tube.get("lunit") == "mm", (name, tube.attrib)
-            position = placement.find("position")
-            assert position is None or position.get("unit") in (None, "mm"), position.attrib
-            disk = dict(z=float(position.get("z", 0)) if position is not None else 0.0,
-                        rmin=float(tube.get("rmin")), rmax=float(tube.get("rmax")), length=float(tube.get("z")),
-                        material=bare(volume.find("materialref").get("ref")))
-            # Strip disks start at r_inn_trkStr0 = 405 mm, pixel disks at <= 271 mm.
-            disk["kind"] = "strip" if disk["rmin"] >= 405 else "pixel"
-            (sensors if name == "Inner_Cone_Gap" else backings).append(disk)
+    for name, volume, matrix in placed_volumes(root, (SENSOR, BACKING)):
+        tube = solids[volume.find("solidref").get("ref")]
+        if tube.tag != "tube" or float(tube.get("z")) >= 20:
+            continue   # barrel backings are long tubes
+        assert tube.get("lunit") == "mm" and tube.get("aunit") == "deg", (name, tube.attrib)
+        disk = dict(centre=matrix[:3, 3], axis=matrix[:3, 2], z=float(matrix[2, 3]), phi=float(tube.get("deltaphi")),
+                    rmin=float(tube.get("rmin")), rmax=float(tube.get("rmax")), length=float(tube.get("z")),
+                    material=bare_name(volume.find("materialref").get("ref")))
+        # Strip disks start at r_inn_trkStr0 = 405 mm, pixel disks at <= 271 mm.
+        disk["kind"] = "strip" if disk["rmin"] >= 405 else "pixel"
+        (sensors if name == SENSOR else backings).append(disk)
     describe = lambda d: f"{d['kind']} disk at z = {d['z']:+.3f} mm"
+    vector = lambda v: "(" + ", ".join(f"{x:.6g}" for x in v) + ")"
+
+    def placement_problem(disk):
+        """A rotation about z or by 180 degrees leaves a disk unchanged."""
+        if np.hypot(*disk["centre"][:2]) > 1e-6 or np.hypot(*disk["axis"][:2]) > 1e-6:
+            return f"off the beam axis or tilted: centre {vector(disk['centre'])} mm, axis {vector(disk['axis'])}"
+        if abs(disk["phi"] - 360) > 1e-9:
+            return f"not a full disk: deltaphi = {disk['phi']} deg"
+        return None
+
     for disk in sensors:
         assert disk["material"] == "G4_Si", f"{describe(disk)} is {disk['material']}, not G4_Si"
         expected = 0.150 if disk["kind"] == "pixel" else 0.320
         assert abs(disk["length"] - expected) < 1e-9, f"{describe(disk)} is {disk['length']} mm thick, not {expected}"
+        problem = placement_problem(disk)
+        assert problem is None, f"{describe(disk)} is {problem}"
     for kind, positions in declared.items():
         placed = sorted(round(d["z"], 6) for d in sensors if d["kind"] == kind)
         expected = sorted([-z for z in positions] + positions)
         assert placed == expected, (f"{kind} disks at z = {placed} mm, declared +-{positions} mm "
                                     f"(missing {sorted(set(expected) - set(placed))}, "
                                     f"extra or duplicate {sorted(z for z in placed if placed.count(z) > expected.count(z))})")
+
+    # Every backing belongs to the nearest disk of its kind (the disks are at
+    # least 70 mm apart), so none serves two disks and none is left over.
+    matches = [[] for _ in sensors]
+    for backing in backings:
+        nearest = min((i for i, d in enumerate(sensors) if d["kind"] == backing["kind"]),
+                      key=lambda i: abs(sensors[i]["z"] - backing["z"]))
+        matches[nearest].append(backing)
     gaps = {"pixel": [], "strip": []}
-    for disk in sensors:
-        behind = [b for b in backings if b["kind"] == disk["kind"] and abs(b["rmin"] - disk["rmin"]) < 1e-6
-                  and np.sign(b["z"]) == np.sign(disk["z"]) and abs(b["z"]) > abs(disk["z"])]
-        assert behind, f"{describe(disk)} has no backing behind it"
-        nearest = min(behind, key=lambda b: abs(b["z"] - disk["z"]))
-        gap = abs(nearest["z"] - disk["z"]) - (nearest["length"] + disk["length"]) / 2
-        assert gap > 0, f"{describe(disk)} overlaps its backing (gap {gap * 1e3:.1f} um)"
+    problems = []
+    for disk, own in zip(sensors, matches):
+        if len(own) != 1:
+            problems.append(f"{describe(disk)} has {len(own)} backings, not 1"
+                            + (f" (at z = {[round(b['z'], 6) for b in own]} mm)" if own else ""))
+            continue
+        backing, = own
+        distance = np.sign(disk["z"]) * (backing["z"] - disk["z"])   # > 0: behind the disk
+        gap = distance - (backing["length"] + disk["length"]) / 2
         gaps[disk["kind"]].append(gap)
-    print(f"PASS endcap silicon: {sum(d['kind'] == 'pixel' for d in sensors)} pixel disks 150 um, "
-          f"{sum(d['kind'] == 'strip' for d in sensors)} strip disks 320 um, all G4_Si, one per declared z on each side, "
-          f"backing gaps {min(gaps['pixel']) * 1e3:.0f} um (pixel) and {min(gaps['strip']) * 1e3:.0f} um (strip)",
+        name = f"the backing of the {describe(disk)}, at z = {backing['z']:+.3f} mm,"
+        problem = placement_problem(backing)
+        if problem:
+            problems.append(f"{name} is {problem}")
+        if max(abs(backing[r] - disk[r]) for r in ("rmin", "rmax")) > 1e-6:
+            problems.append(f"{name} covers r = {backing['rmin']}-{backing['rmax']} mm, "
+                            f"the disk {disk['rmin']}-{disk['rmax']} mm")
+        if distance <= 0:
+            problems.append(f"{name} is in front of the disk")
+        elif abs(gap - BACKING_GAP[disk["kind"]]) > GAP_TOLERANCE:
+            problems.append(f"{name} has a gap of {gap * 1e3:.1f} um, "
+                            f"not {BACKING_GAP[disk['kind']] * 1e3:.0f} +- {GAP_TOLERANCE * 1e3:.0f} um")
+    assert not problems, "; ".join(problems)
+    print(f"PASS endcap silicon: {len(gaps['pixel'])} pixel disks 150 um, {len(gaps['strip'])} strip disks 320 um, "
+          f"all G4_Si, on the beam axis, one per declared z on each side, each with its own backing "
+          f"({'/'.join(sorted({b['material'] for b in backings}))}, "
+          + ", ".join(f"{kind} gap {min(g) * 1e3:.1f}-{max(g) * 1e3:.1f} um" for kind, g in gaps.items()) + ")",
           flush=True)
 
+
 def check_endcap_corruptions(gdml, declared, output):
-    """Each corruption of the export must be rejected, naming the disk (#190)."""
-    text = gdml.read_text()
-    strip_tube = re.search(r'<tube[^>]*rmin="405"[^>]*z="0\.32"[^>]*/>', text).group(0)
-    material_si = re.search(r'<materialref ref="(G4_Si[^"]*)"/>', text).group(1)
-    # Another material for a sensor: iron if the export has it, else the backing's.
-    other = re.search(r'<material [^>]*name="(G4_Fe[^"]*)"', text) or \
-        re.search(r'<volume name="Inner_trkPix_LV_iron[^"]*">\s*<materialref ref="([^"]*)"/>', text)
-    sensor_volume = re.search(r'<volume name="Inner_Cone_Gap[^"]*">\s*<materialref ref="G4_Si[^"]*"/>', text).group(0)
+    """Each corruption of the export must be rejected, naming the disk (#190,
+    #305); placements that leave the disk unchanged must be accepted."""
+
+    def find(root, name, z, kind="pixel"):
+        """(mother, placement, volume, solid) of the disk of this kind nearest to z."""
+        volumes = {v.get("name"): v for v in root.find("structure").iter("volume")}
+        solids = {s.get("name"): s for s in root.find("solids")}
+        found = []
+        for mother in volumes.values():
+            for placement in mother.findall("physvol"):
+                volume = volumes[placement.find("volumeref").get("ref")]
+                solid = solids[volume.find("solidref").get("ref")]
+                if bare_name(volume.get("name")) == name and placement.find("position") is not None \
+                        and (float(solid.get("rmin")) >= 405) == (kind == "strip"):
+                    found.append((mother, placement, volume, solid))
+        return min(found, key=lambda f: abs(float(f[1].find("position").get("z")) - z))
+
+    def move(name, z, kind="pixel", /, **shift):
+        def change(root):
+            position = find(root, name, z, kind)[1].find("position")
+            for axis, value in shift.items():
+                position.set(axis, repr(float(position.get(axis)) + value))
+        return change
+
+    def rotate(name, z, /, **angles):
+        return lambda root: ET.SubElement(find(root, name, z)[1], "rotation", unit="deg",
+                                          **{axis: str(angles.get(axis, 0)) for axis in "xyz"})
+
+    def resize(name, z, kind="pixel", /, **size):
+        return lambda root: find(root, name, z, kind)[3].attrib.update({k: str(v) for k, v in size.items()})
+
+    def sensor_material(root):
+        backing = find(root, BACKING, -350)[2].find("materialref").get("ref")
+        find(root, SENSOR, -350)[2].find("materialref").set("ref", backing)
+
+    def remove_backing(root):
+        mother, placement, *_ = find(root, BACKING, -350)
+        mother.remove(placement)
+
+    def duplicate_backing(root):
+        mother, placement, *_ = find(root, BACKING, -350)
+        mother.append(copy.deepcopy(placement))
+
+    def shift_mother(root):
+        mother = find(root, SENSOR, -350)[0].get("name")
+        placement = next(p for p in root.find("structure").iter("physvol")
+                         if p.find("volumeref").get("ref") == mother)
+        assert placement.find("position") is None, "the mother volume is not at the origin"
+        ET.SubElement(placement, "position", unit="mm", x="1", y="0", z="0")
+
+    def backing_in_front(root):
+        find(root, BACKING, -350)[1].find("position").set("z", "-349")
+
+    pixel = "pixel disk at z = -350.000 mm"
     corruptions = {
-        "strip thickness 150 um": (text.replace(strip_tube, strip_tube.replace('z="0.32"', 'z="0.15"')), "thick"),
-        "first disk at z = 2650 mm moved to 1300 mm": (re.sub(r'(<physvol[^>]*>\s*<volumeref ref="Inner_Cone_Gap[^"]*"/>\s*'
-                                                 r'<position [^>]*z=")2650(")', r"\g<1>1300\g<2>", text, count=1),
-                                          "duplicate"),
+        "strip thickness 150 um": (resize(SENSOR, -1300, "strip", z=0.15), "strip disk at z = -1300.000 mm is 0.15 mm thick"),
+        "sensor of the backing material": (sensor_material, "not G4_Si"),
+        "strip disk at z = 2650 mm moved to 1300 mm": (move(SENSOR, 2650, "strip", z=-1350), "duplicate [1300.0, 1300.0]"),
+        "sensor displaced by 200 mm": (move(SENSOR, -350, x=200), f"{pixel} is off the beam axis or tilted: centre (200, 0, -350)"),
+        "sensor tilted by 5 degrees": (rotate(SENSOR, -350, x=5), f"{pixel} is off the beam axis or tilted"),
+        "half a sensor": (resize(SENSOR, -350, deltaphi=180), f"{pixel} is not a full disk"),
+        "mother volume displaced by 1 mm": (shift_mother, "is off the beam axis or tilted: centre (1, 0, "),
+        "backing removed": (remove_backing, f"{pixel} has 0 backings"),
+        "backing duplicated": (duplicate_backing, f"{pixel} has 2 backings"),
+        "backing in front of the sensor": (backing_in_front, "at z = -349.000 mm, is in front of the disk"),
+        "backing outer radius 40 mm": (resize(BACKING, -350, rmax=40), "covers r = 39.0-40.0 mm"),
+        "backing displaced by 200 mm": (move(BACKING, -350, x=200), "is off the beam axis or tilted: centre (200, 0, "),
+        "backing tilted by 5 degrees": (rotate(BACKING, -350, y=5), "is off the beam axis or tilted"),
+        "pixel gap 150 um": (move(BACKING, -350, z=-0.05), "has a gap of 150.0 um, not 100 +- 1 um"),
+        "strip gap 65 um": (move(BACKING, 1300, "strip", z=0.05), "has a gap of 65.0 um, not 15 +- 1 um"),
     }
-    corruptions[f"sensor of {re.sub(r'0x[0-9a-fA-F]+$', '', other.group(1))}"] = (
-        text.replace(sensor_volume, sensor_volume.replace(material_si, other.group(1))), "not G4_Si")
-    for name, (corrupted, message) in corruptions.items():
-        assert corrupted != text, f"corruption '{name}' did not apply"
-        path = output / f"corrupted_{name.replace(' ', '_')}.gdml"
-        path.write_text(corrupted)
+    equivalents = {
+        "sensor rotated by 37 degrees about z": rotate(SENSOR, -350, z=37),
+        "sensor rotated by 180 degrees about x": rotate(SENSOR, -350, x=180),
+        "backing rotated by 180 degrees about y": rotate(BACKING, -350, y=180),
+    }
+
+    def write(name, change):
+        tree = ET.parse(gdml)
+        before = ET.tostring(tree.getroot())
+        change(tree.getroot())
+        assert ET.tostring(tree.getroot()) != before, f"change '{name}' did not apply"
+        path = output / f"changed_{name.replace(' ', '_')}.gdml"
+        tree.write(path)
+        return path
+
+    for name, (change, message) in corruptions.items():
+        path = write(name, change)
         try:
             check_endcap_silicon(path, declared)
         except AssertionError as error:
@@ -107,6 +248,9 @@ def check_endcap_corruptions(gdml, declared, output):
             print(f"PASS endcap silicon check rejects {name}: {error}", flush=True)
         else:
             raise AssertionError(f"endcap silicon check accepts {name}")
+    for name, change in equivalents.items():
+        check_endcap_silicon(write(name, change), declared)
+        print(f"PASS endcap silicon check accepts {name}", flush=True)
 
 
 def check_rail_plates(folder, dr=0.0, dy=0.0):
@@ -216,10 +360,14 @@ def main():
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
 
     nominal = run("nominal")
-    gdml = nominal / "events.geometry.gdml"
     declared = declared_disk_positions(cocoa)
-    check_endcap_silicon(gdml, declared)
-    check_endcap_corruptions(gdml, declared, output)
+    # The nominal backing is 4.25 mm of carbon; without these keys it is 350 um
+    # of iron. The gap to the disk is the same.
+    iron = run("iron_backing", change=lambda c: [c["Geometry_definition"].pop(key) for key in
+                                                 ("Layer_backing_material", "Layer_backing_thickness_mm")])
+    for folder in (nominal, iron):
+        check_endcap_silicon(folder / "events.geometry.gdml", declared)
+        check_endcap_corruptions(folder / "events.geometry.gdml", declared, folder)
     variants = {}
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)

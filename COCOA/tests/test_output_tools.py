@@ -42,6 +42,10 @@ Then:
 - against a synthetic schema-1 reference, the comparator reports a named
   failure, without raising, for each out-of-range or negative link of the
   schema-1 mapping, and accepts a valid secondary-photon leg (#184);
+- every other running mode passes with the columns it writes, and a missing one
+  is named; accepted tracks with an impossible perigee or projection are
+  failures, unusable ones with placeholders are not, and tracks affected by
+  #10 and #362 are known defects that do not hide the others (#363);
 - transport limits that are negative, not finite, off although they killed
   tracks, or different from the configured value or the default are failures;
   limits stored as float are compared in float precision (#289);
@@ -106,6 +110,7 @@ def boost(rest, parent):
 # (nuclear interactions, conversion-leg tracks, ...). With 6 events that depended
 # on the random sequence, which any change of the nominal geometry shifts.
 N_EVENTS = 16
+MODES = ("Detector_Response", "TopoClustering_debug", "PFlow_debug", "PFlow_debug_E_p_template")
 
 
 def write_hepmc(path, n_events, seed):
@@ -401,6 +406,115 @@ def check_tracks(validate, data, new_failures):
     wrong = set_value(a, "track_pdgid", 11, event, first)
     assert new_failures(wrong) == {f"track_pdgid is 22 for the track of a conversion leg (first at event {event}, row {first})"}
     print("PASS validator: one track per particle or leg, with its PDG ID; a leg without track is valid (#272)", flush=True)
+
+
+def check_accepted_tracks(validate, data):
+    """Impossible accepted tracks (#363)."""
+    # The sample can have tracks affected by #10 itself; leave them out.
+    r_max, z_max = (float(data.run_info[f"tracker_region_{k}_max_mm"][0]) for k in ("r", "abs_z"))
+    a = data.a
+    rho = np.sin(a["track_theta"]) / abs(a["track_qoverp"] * float(data.run_info["magnetic_field_tesla"][0]) * 0.299792458)
+    curling = 2 * rho + abs(a["track_d0"]) < r_max + 1
+    a = ak.with_field(a, ak.where(curling, 0, a["track_in_acceptance"]), "track_in_acceptance")
+    layers = "accepted tracks cross the calorimeter layers"
+    distance = "|track_d0| of accepted tracks <= distance of the production vertex from the beam axis"
+    curl_up = f"{layers} (tracks curling up in front of the calorimeter)"
+    def reports(arrays, **changes):
+        changed = dataclasses.replace(data, a=arrays, keys=list(arrays.fields), **changes)
+        with contextlib.redirect_stdout(io.StringIO()):
+            c = validate.run_checks(changed)
+        return set(c.failures), set(c.known)
+    valid = reports(a)
+    assert not valid[0] and not any(layers in k or distance in k for k in valid[1]), valid
+    def new(arrays, **changes):
+        failures, known = reports(arrays, **changes)
+        return failures - valid[0], known - valid[1]
+    radii = validate.layer_radii(validate.run_configuration(data.run_info), data.tree, r_max, data.materials)
+    assert len(radii) == 6 and r_max < radii[0] and np.all(np.diff(radii) > 0), radii
+    n_part = ak.to_list(ak.num(a["particle_e"], axis=1))
+    tracks = [(e, i, abs(z) < 0.99 * radii[0] * z_max / r_max)
+              for e, (parents, flags, zs) in enumerate(zip(*(ak.to_list(a[f"track_{k}"]) for k in ("parent_idx", "in_acceptance", "z_layer_0"))))
+              for i, (p, flag, z) in enumerate(zip(parents, flags, zs)) if flag == 1 and p < n_part[e]]
+    event, row, _ = next(t for t in tracks if t[2])
+    forward = next(t for t in tracks if not t[2])
+    at = lambda e, i: f" (first at event {e}, row {i})"
+    def scaled(d, factor, axes, e, i, only=range(6)):
+        for axis in axes:
+            for layer in only:
+                k = f"track_{axis}_layer_{layer}"
+                d = set_value(d, k, factor * ak.to_list(a[k])[e][i], e, i)
+        return d
+    # Barrel and endcap tracks: too far away or too close, in one or all layers.
+    for e, i, barrel in ((event, row, True), forward):
+        for name, broken in {
+                "all layers x 100": scaled(a, 100.0, "xyz", e, i),
+                "first layer x 1.01": scaled(a, 1.01, "xyz", e, i, [0]),
+                "last layer x 0.99": scaled(a, 0.99, "xyz", e, i, [5]),
+                "projection missing": ak.with_field(scaled(a, 1.0, "xyz", e, i), scaled(a, 0.0, "x", e, i, [2])["track_x_layer_2"] - 1e6, "track_x_layer_2"),
+                "projection NaN": set_value(a, "track_y_layer_3", float("nan"), e, i),
+                # On the layers, but on a line that does not come from the tracker region.
+                "outside in z" if barrel else "outside in r": scaled(a, 1e4, "z" if barrel else "xy", e, i)}.items():
+            failures, known = new(broken)
+            assert any(f.startswith(layers + " (first") for f in failures) and not known, (name, barrel, failures, known)
+    # The perigee is not farther from the axis than the vertex.
+    assert new(set_value(a, "track_d0", 219450.0, event, row))[0] >= {distance + at(event, row)}
+    vertex = float(np.hypot(*(ak.to_list(a[f"particle_prod_{k}"])[event][ak.to_list(a["track_parent_idx"])[event][row]] for k in "xy")))
+    assert new(set_value(a, "track_d0", -vertex - 1.0, event, row)) == ({distance + at(event, row)}, set())
+    for k in ("d0", "z0", "theta", "phi", "qoverp"):
+        assert "track_{d0,z0,theta,phi,qoverp} of accepted tracks finite" + at(event, row) in new(
+            set_value(a, f"track_{k}", float("nan"), event, row))[0], k
+    assert new(set_value(a, "track_in_acceptance", 2, event, row))[0] == {"track_in_acceptance is 0 or 1" + at(event, row)}
+    # An unusable track has placeholders; with track_in_acceptance 1 they are impossible.
+    unusable = a
+    for k in ("d0", "z0", "theta", "phi", "qoverp"):
+        unusable = set_value(unusable, f"track_{k}", -1e7, event, row)
+    for k in [f"track_{axis}_layer_{i}" for axis in "xyz" for i in range(6)]:
+        unusable = set_value(unusable, k, -1e6, event, row)
+    assert {layers + at(event, row), distance + at(event, row)} <= new(unusable)[0]
+    assert new(set_value(unusable, "track_in_acceptance", 0, event, row)) == (set(), set())
+    # Open issues: carbon (#362) and a track that cannot reach the calorimeter (#10).
+    far = scaled(set_value(a, "track_d0", 219450.0, event, row), 100.0, "xyz", event, row)
+    parent = ak.to_list(a["track_parent_idx"])[event][row]
+    carbon = set_value(far, "particle_q", 6, event, parent)
+    expected = {f"{message} (multiply charged particles){at(event, row)} (#362)" for message in (layers, distance)}
+    assert new(carbon) == (set(), expected), new(carbon)
+    slow = scaled(set_value(a, "track_qoverp", 0.01, event, row), 100.0, "xyz", event, row)
+    assert new(slow) == (set(), {f"{curl_up}{at(event, row)} (#10)"}), new(slow)
+    # They do not hide another impossible track.
+    e, i, _ = forward
+    both = scaled(slow, 100.0, "xyz", e, i)
+    assert new(both) == ({layers + at(e, i)}, {f"{curl_up}{at(event, row)} (#10)"}), new(both)
+    # The radii come from the configuration: other layers do not fit these tracks.
+    config = validate.run_configuration(data.run_info)
+    config["Geometry_definition"]["Layer_gap"] = 200
+    info = dict(data.run_info, config_json=np.array([json.dumps(config)], dtype=object))
+    assert any(f.startswith(layers) for f in new(a, run_info=info)[0])
+    print(f"PASS validator: impossible accepted tracks are failures ({len(tracks)} valid ones pass), "
+          "unusable tracks are not; #10 and #362 are known and hide nothing (#363)", flush=True)
+
+
+def check_modes(validate, output):
+    """The columns of each running mode (#363); Detector_Geantino is in test_geantino_scan.py."""
+    for mode in MODES:
+        data = validate.load(str(output / f"{mode}.root"))
+        def failures(arrays):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return validate.run_checks(dataclasses.replace(data, a=arrays, keys=list(arrays.fields))).failures
+        assert not failures(data.a), (mode, failures(data.a))
+        for column in validate.MODE_COLUMNS[mode]:
+            assert failures(ak.without_field(data.a, column)) == [f"columns of {mode} present (missing: {column})"], (mode, column)
+        column = validate.MODE_COLUMNS[mode][0]
+        assert failures(ak.with_field(data.a, [[[0]]] * len(data.a), column)) == [
+            f"columns of {mode} have one value or one list per event (not: {column})"], failures(ak.with_field(data.a, [[[0]]] * len(data.a), column))
+        if mode == "PFlow_debug_E_p_template":
+            assert int(ak.sum(ak.num(data.a["track_d0"], axis=1))) > 0, "no tracks"
+            assert "table track_* present" in failures(data.a[[k for k in data.a.fields if not k.startswith("track_")]])
+        # Another mode writes other columns: the recorded mode decides.
+        config = dict(validate.run_configuration(data.run_info), Type_of_running="Standard")
+        standard = dataclasses.replace(data, run_info=dict(data.run_info, config_json=np.array([json.dumps(config)], dtype=object)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert "table particle_* present" in validate.run_checks(standard).failures
+    print(f"PASS validator: {', '.join(MODES)} pass with the columns they write, and each missing one is named (#363)", flush=True)
 
 
 def check_rows(validate, data, new_failures):
@@ -793,8 +907,12 @@ def main():
                                      "-s", "5", "-o", str(root_file)], cwd=output, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
         assert result.returncode == 0, f"simulation failed, see {output / log_name}"
     high_sample = output / "high.root"
-    with ThreadPoolExecutor(2) as pool:
-        list(pool.map(simulate, ("config.json", "high.json"), (sample, high_sample), ("run.log", "high.log")))
+    for mode in MODES:
+        (output / f"{mode}.json").write_text(json.dumps(dict(config, Type_of_running=mode, Do_superclustering=False)))
+    with ThreadPoolExecutor(2 + len(MODES)) as pool:
+        list(pool.map(simulate, ("config.json", "high.json", *(f"{mode}.json" for mode in MODES)),
+                      (sample, high_sample, *(output / f"{mode}.root" for mode in MODES)),
+                      ("run.log", "high.log", *(f"{mode}.log" for mode in MODES))))
 
     data = validate.load(str(sample))
     a = data.a
@@ -1082,6 +1200,8 @@ def main():
     check_limits(validate, data, new_failures)
     check_graph(validate, data, new_failures)
     check_tracks(validate, data, new_failures)
+    check_accepted_tracks(validate, data)
+    check_modes(validate, output)
     check_rows(validate, data, new_failures)
     check_fingerprint(validate, compare, data, sample)
     check_damaged_columns(validate, data, new_failures)

@@ -28,10 +28,17 @@ segmentation):
   as float all 100 were stored as 1.5);
 - with Calorimeter_time_cut_ns or Kill_particles_entering_calorimeter set, a
   fixed-direction ray gets the same X0 and lambda per layer as without (issue
-  #200: geantinos were cut and the layers behind written as 0).
+  #200: geantinos were cut and the layers behind written as 0);
+- util/validate_output.py passes on both scans, accepts a ray without material
+  and reports each missing column, invalid directions, a wrong number of
+  layers and lengths that are negative or not finite (issue #363).
 """
 
+import contextlib
 import copy
+import dataclasses
+import importlib.util
+import io
 import json
 import math
 from pathlib import Path
@@ -41,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 
+import awkward as ak
 import numpy as np
 import uproot
 
@@ -124,6 +132,53 @@ def trace_closure(root_file, gdml, layers, iron_gap_index):
     return np.array(worst)
 
 
+def check_validator(cocoa, scans):
+    """util/validate_output.py knows what a material scan contains (#363)."""
+    spec = importlib.util.spec_from_file_location("validate_output", cocoa / "util/validate_output.py")
+    validate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = validate   # dataclasses look up their module while it executes
+    spec.loader.exec_module(validate)
+
+    def failures(data, **columns):
+        arrays = data.a
+        for name, values in columns.items():
+            arrays = ak.without_field(arrays, name) if values is None else ak.with_field(arrays, values, name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            c = validate.run_checks(dataclasses.replace(data, a=arrays, keys=list(arrays.fields)))
+        return c.failures + c.known
+
+    for scan in scans:
+        data = validate.load(str(scan / "events.root"))
+        assert not failures(data), (scan, failures(data))
+    a = data.a
+    x0, lam = "geantino_radiation_length_layers", "geantino_interaction_length_layers"
+    n_layers = len(a[x0][0])
+    assert n_layers == 8, n_layers
+    def changed(column, value):
+        """The value in event 3 (of its layer 2)."""
+        rows = ak.to_list(a[column])
+        if isinstance(rows[3], list):
+            rows[3][2] = value
+        else:
+            rows[3] = value
+        return {column: ak.Array(rows)}
+    zeros = ak.Array([[0.0] * n_layers] * len(a))
+    assert not failures(data, **{x0: zeros, lam: zeros}), "ray without material rejected"
+    for column in validate.MODE_COLUMNS["Detector_Geantino"]:
+        assert failures(data, **{column: None}) == [f"columns of Detector_Geantino present (missing: {column})"], column
+    for column in (x0, lam):
+        for value in (-0.1, float("nan"), float("inf")):
+            assert failures(data, **changed(column, value)) == [f"{column} finite and >= 0 (first at event 3, row 2)"], (column, value)
+        assert failures(data, **{column: a[column][:, :-1]}) == [f"{column} has 8 values (first at event 0)"], column
+        assert failures(data, **{column: a[column][:, 0]}) == [
+            f"columns of Detector_Geantino have one value or one list per event (not: {column})"], column
+    for column, limit, bad in (("geantino_init_eta", "10", 10.1), ("geantino_init_phi", "2 pi", 6.3)):
+        for value in (bad, -bad, float("nan")):
+            assert failures(data, **changed(column, value)) == [f"|{column}| <= {limit} (first at event 3)"], (column, value)
+    print("PASS validator: accepts the scans and a ray without material, reports missing columns, "
+          "invalid directions, layer counts and lengths (#363)", flush=True)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     cocoa = Path(__file__).resolve().parents[1]
@@ -160,6 +215,7 @@ def main():
                   f"/generator/geantino/phi {PHI_RANGE[0]} {PHI_RANGE[1]}\n/run/beamOn {N_EVENTS}\n")
     physics_macro = (f"/generator/select hepmcAscii\n/generator/hepmcAscii/open {cocoa / 'tests/fixtures/photon.hmc'}\n"
                      "/run/beamOn 1\n")
+    scans = []
     for scan_name, physics_name in PAIRS:
         scan_config = load_config(cocoa / "config" / scan_name)
         physics_config = load_config(cocoa / "config" / physics_name)
@@ -171,6 +227,7 @@ def main():
 
         stem = scan_name.removesuffix(".json")
         scan = run(stem, scan_config, scan_macro)
+        scans.append(scan)
         physics = run(stem + "_physics", physics_config, physics_macro)
         with uproot.open(scan / "events.root", handler=LOCAL) as f, uproot.open(physics / "events.root", handler=LOCAL) as g:
             assert f["RunInfo"]["geometry_fingerprint"].array(library="np")[0] == \
@@ -189,6 +246,8 @@ def main():
             (np.median(worst), np.mean(worst > 1e-4), worst.max())
         print(f"PASS {stem}: X0/lambda per layer match a GDML ray trace along the recorded direction "
               f"(median {np.median(worst):.1e}, worst {worst.max():.1e})", flush=True)
+
+    check_validator(cocoa, scans)
 
     base = load_config(cocoa / "config/config_geantino_scan.json")
     run("bad_eta_order", base, "/generator/select particleGun\n/generator/geantino/eta 2 1\n/run/beamOn 1\n", expected=1)

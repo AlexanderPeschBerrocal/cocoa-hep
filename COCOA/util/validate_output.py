@@ -57,6 +57,32 @@ KNOWN_DEFECTS = {
     "cell_pflow_object_idx has one row per cell": ("#37", "all"),
     "topo_* has one row per cell_topo_idx label": ("#15", "high_granularity"),
     "topo_jet_constituents_jetIndex has one row per topo_* row": ("#15", "high_granularity"),
+    "accepted tracks cross the calorimeter layers (multiply charged particles)": ("#362", "all"),
+    "accepted tracks cross the calorimeter layers (tracks curling up in front of the calorimeter)": ("#10", "all"),
+    "|track_d0| of accepted tracks <= distance of the production vertex from the beam axis (multiply charged particles)":
+        ("#362", "all"),
+}
+
+# What each Type_of_running writes to the event tree in every run, if only with
+# empty rows (OutputRunAction::BeginOfRunAction, issue #363): tables, and single
+# columns. node_* depends on Save_truth_particle_graph and is checked with it.
+TRUTH_RECORD = ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")
+MODE_TABLES = {
+    "Standard": (*TRUTH_RECORD, "cell", "track", "topo"),
+    "Detector_Response": (),
+    "Detector_Geantino": (),
+    "TopoClustering_debug": (),
+    "PFlow_debug": (),
+    "PFlow_debug_E_p_template": ("track",),
+}
+GEANTINO_LENGTHS = ("geantino_radiation_length_layers", "geantino_interaction_length_layers")
+CLUSTER_COUNTS = tuple(f"{kind}_number_of_clusters_idx" for kind in ("neutral", "charge", "noise"))
+MODE_COLUMNS = {
+    "Detector_Response": tuple(f"response_{charge}_{e}" for charge in ("charge", "neutral") for e in ("transverse_energy", "energy")),
+    "Detector_Geantino": ("geantino_init_eta", "geantino_init_phi", *GEANTINO_LENGTHS),
+    "TopoClustering_debug": CLUSTER_COUNTS,
+    "PFlow_debug": ("pion_in_tracks_list", "pion_eta", "pion_pt"),
+    "PFlow_debug_E_p_template": ("pion_in_tracks_list", "pion_eta", "pion_pt", "E_div_p_template", "LHED"),
 }
 
 # Columns the checks read, by table. A column is required if its own table is in
@@ -84,7 +110,7 @@ REQUIRED_COLUMNS = {
     ("cell", "conv_el"): ("conv_el_idx",),
     ("cell", "topo"): ("topo_idx",),
     ("cell", "pflow"): ("pflow_object_idx",),
-    ("track",): ("d0", "parent_idx", "pdgid"),
+    ("track",): ("d0", "z0", "theta", "phi", "qoverp", "in_acceptance", "parent_idx", "pdgid"),
     ("track", "pflow"): ("pflow_object_idx",),
     ("supercluster",): ("topos", "N"),
     ("supercluster", "track"): ("track", "conv_track"),
@@ -450,7 +476,8 @@ def first_event(ok) -> str:
 
 
 def is_link(column: str) -> bool:
-    return column.endswith(LINK_ENDINGS) and column not in FLOAT_LINKS
+    # <kind>_number_of_clusters_idx (TopoClustering_debug) is a count per event.
+    return column.endswith(LINK_ENDINGS) and column not in FLOAT_LINKS and column not in CLUSTER_COUNTS
 
 
 def link_type_problem(column: ak.Array) -> str | None:
@@ -532,6 +559,160 @@ def layer_count(config: dict | None, tree: str) -> int | None:
         return sum(len(geometry["Detector_granularity"]["Number_of_pixels_" + system]) for system in ("ECAL", "HCAL"))
     except (TypeError, KeyError):
         return None
+
+
+def layer_radii(config: dict | None, tree: str, r_inner: float, materials: dict) -> np.ndarray | None:
+    """Radius of the middle of every calorimeter layer in the barrel (mm), to which COCOA extrapolates
+    the tracks, computed as in Config_reader_func.cc; None if it cannot be determined. In the endcaps
+    the layers have the same thickness in units of the tracker region's length, i.e. |z| = radius * z_max / r_max."""
+    try:
+        geometry = config["Geometry_definition"]
+        layers = geometry["High_Granularity_detector" if tree == "High_Tree" else "Detector_granularity"]
+        names = [str(name) for name in materials["name"]]
+        radii, inner = [], r_inner
+        for widths, material, unit in (("Width_of_ECAL_layers_in_X0", "Material_ECAL", "x0_mm"),
+                                       ("Width_of_HCAL_layers_in_Lambda_int", "Material_HCAL", "lambda_mm")):
+            if radii:
+                inner += geometry.get("Layer_gap") or 0.0
+            length = float(materials[unit][names.index(material)])
+            for width in np.concatenate([np.atleast_1d(w) for w in layers[widths]]).astype(float):
+                radii.append(inner + 0.5 * width * length)
+                inner += width * length
+        return np.array(radii)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def on_layers(points: np.ndarray, radii: np.ndarray, r_max: float, z_max: float, slack: np.ndarray) -> np.ndarray:
+    """For each track, whether its points (track, layer, xyz) lie on the calorimeter layers, all in the
+    barrel or all in one endcap, on a line that leaves the tracker region through that surface.
+    slack: tolerance of each track in mm, in addition to the rounding.
+
+    The radius in an endcap is not limited by itself: a track that curls up in the field enters
+    it at a large angle to the axis, and its line can end far outside. Its entry point cannot."""
+    x, y, z = (points[..., i].astype(np.float64) for i in range(3))
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        r = np.hypot(x, y)
+        depth = radii * z_max / r_max
+        # Single precision of the extrapolation, which grows with the distance.
+        tol = slack[:, None] + 1e-5 * np.sqrt(r**2 + z**2)
+        barrel = np.all(np.abs(r - radii) < tol, axis=1)
+        endcap = np.all(np.abs(np.abs(z) - depth) < tol, axis=1) & (np.abs(np.sum(np.sign(z), axis=1)) == len(radii))
+        if len(radii) > 1:
+            dx, dy, dz = (v[:, 1] - v[:, 0] for v in (x, y, z))
+            tol = tol[:, 0]
+            # Barrel: the outward crossing of the line with r = r_max.
+            a, b = dx**2 + dy**2, x[:, 0] * dx + y[:, 0] * dy
+            t = (-b + np.sqrt(np.maximum(b**2 - a * (r[:, 0]**2 - r_max**2), 0))) / a
+            barrel &= np.abs(z[:, 0] + t * dz) <= z_max + tol
+            # Endcap: the crossing with |z| = z_max.
+            t = (z_max - np.abs(z[:, 0])) / (np.abs(z[:, 1]) - np.abs(z[:, 0]))
+            endcap &= np.hypot(x[:, 0] + t * dx, y[:, 0] + t * dy) <= r_max + tol * (1 + np.abs(t))
+    return barrel | endcap
+
+
+def check_accepted_tracks(c: Checker, length: dict, field: np.ndarray, smeared: bool, radii: np.ndarray | None,
+                          r_max: float, z_max: float) -> None:
+    """Tracks with track_in_acceptance 1 are possible in the configured detector (#363).
+
+    Other tracks are not checked: a track that misses the calorimeter has placeholders
+    (-1e7 for the perigee, -1e6 for a projection). field is the magnetic field (T) of each event;
+    without a field, d0 and z0 are always placeholders."""
+    a = c.columns
+    n_tracks = ak.to_numpy(length["track"])
+    per_track = lambda values: np.repeat(values, n_tracks)
+    flat = lambda column: ak.to_numpy(ak.flatten(column)).astype(np.float64)
+    with c.block():
+        flag = a["track_in_acceptance"]
+        valid = (flag == 0) | (flag == 1)
+        c.check(bool(ak.all(valid)), "track_in_acceptance is 0 or 1" + first_failure(valid))
+    with c.block():
+        accepted = flat(a["track_in_acceptance"]) == 1
+        in_field = per_track(field) != 0
+
+        def check(ok, message, **known):
+            """ok for every accepted track. The tracks of each known defect (label=mask) are
+            checked separately, so that it does not hide a failure of the others."""
+            rest = accepted.copy()
+            for label, mask in known.items():
+                selected, rest = rest & mask, rest & ~mask
+                if np.any(selected):
+                    name = f"{message} ({label.replace('_', ' ')})"
+                    c.check(bool(np.all(ok[selected])), name + first_failure(ak.unflatten(ok | ~selected, n_tracks)), name)
+            c.check(bool(np.all(ok[rest])), message + first_failure(ak.unflatten(ok | ~rest, n_tracks)))
+
+        with c.block():
+            finite = np.ones(len(accepted), dtype=bool)
+            for k in ("d0", "z0", "theta", "phi", "qoverp"):
+                finite &= np.isfinite(flat(a[f"track_{k}"]))
+            check(finite, "track_{d0,z0,theta,phi,qoverp} of accepted tracks finite")
+
+        # Charge and production radius of the particle, or of the conversion of a leg.
+        multiple, vertex_r = np.zeros(len(accepted), dtype=bool), None
+        if "particle" in length:
+            parent, n = a["track_parent_idx"], length["particle"]
+            if not valid_index(parent, n + length.get("conv_el", 0), 0):
+                return   # reported by the link checks
+            to_particle = ak.where(parent < n, parent, -1)
+            multiple = np.abs(flat(at_linked(a["particle_q"], to_particle, 1))) > 1
+            vertex_r = at_linked(np.hypot(a["particle_prod_x"], a["particle_prod_y"]), to_particle, 0)
+            if ak.any(parent >= n):
+                vertex = a["conv_el_vtx_idx"]
+                if not valid_index(vertex, length.get("conv_vtx", 0), 0):
+                    return
+                leg_r = np.hypot(a["conv_vtx_x"], a["conv_vtx_y"])[vertex]
+                vertex_r = vertex_r + at_linked(leg_r, ak.where(parent < n, -1, parent - n), 0)
+            vertex_r = flat(vertex_r)
+        d0 = np.abs(flat(a["track_d0"]))
+        with np.errstate(divide="ignore", invalid="ignore"):   # radius of the helix; the charge cancels
+            rho = np.sin(flat(a["track_theta"])) / np.abs(flat(a["track_qoverp"]) * per_track(field) * 0.299792458)
+
+        if radii is not None:
+            columns = [[f"track_{axis}_layer_{i}" for axis in "xyz"] for i in range(len(radii))]
+            usable = all(k in a.keys and k not in a.unusable and same_rows(a[k], a["track_in_acceptance"])
+                         for layer in columns for k in layer)   # else reported with the table
+            if usable:
+                points = np.stack([np.stack([flat(a[k]) for k in layer], axis=1) for layer in columns], axis=1)
+                # COCOA leaves out d0 where the helix reaches r_max if rounding puts
+                # d0 beyond the vertex: up to d0^2 / (2 r_max) in radius.
+                offset = vertex_r if vertex_r is not None else np.nan_to_num(np.minimum(d0, r_max))
+                ok = on_layers(points, radii, r_max, z_max, 1.0 + offset**2 / (2 * r_max))
+                # Without a field: straight from the vertex over the length R of
+                # the layer, also beyond the barrel's length.
+                if vertex_r is not None:
+                    off = np.abs(np.hypot(points[..., 0], points[..., 1]) - radii)
+                    straight = np.all((off <= vertex_r[:, None] + 1.0) & np.isfinite(points[..., 2]), axis=1)
+                    ok = np.where(in_field, ok, straight)
+                else:
+                    ok |= ~in_field
+                # The largest distance of the helix from the axis, as the extrapolation takes it.
+                curling = in_field & (2 * rho + d0 < r_max + 1.0)
+                check(ok, "accepted tracks cross the calorimeter layers", multiply_charged_particles=multiple,
+                      tracks_curling_up_in_front_of_the_calorimeter=curling)
+        if vertex_r is not None and not smeared:
+            # The vertex is on the circle, so the closest approach to the axis is
+            # not farther away. COCOA computes d0 as the difference of the circle's
+            # radius rho and the distance of its centre, in single precision.
+            check(~in_field | (d0 <= vertex_r + 0.01 + 1e-6 * np.where(np.isfinite(rho), rho, 0)),
+                  "|track_d0| of accepted tracks <= distance of the production vertex from the beam axis",
+                  multiply_charged_particles=multiple)
+
+
+def check_geantino(c: Checker, d: Data, n_layers: int | None) -> None:
+    """The material scan (Detector_Geantino, #363). A ray through a gap may have no material in any layer."""
+    a = c.columns
+    usable = {k for k in MODE_COLUMNS["Detector_Geantino"] if k in d.keys and k not in c.missing}
+    for column, limit, name in (("geantino_init_eta", 10.0, "10"), ("geantino_init_phi", 2 * np.pi, "2 pi")):
+        if column in usable:
+            ok = np.abs(ak.to_numpy(a[column])) <= limit   # false for NaN
+            c.check(bool(np.all(ok)), f"|{column}| <= {name}" + first_event(ok))
+    for column in (k for k in GEANTINO_LENGTHS if k in usable):
+        if n_layers is not None:
+            # In front of the calorimeter, then the ECAL layers, the iron gap and the HCAL layers.
+            ok = ak.to_numpy(ak.num(a[column], axis=1)) == n_layers + 2
+            c.check(bool(np.all(ok)), f"{column} has {n_layers + 2} values" + first_event(ok))
+        ok = np.isfinite(a[column]) & (a[column] >= 0)
+        c.check(bool(ak.all(ok)), f"{column} finite and >= 0" + first_failure(ok))
 
 
 def run_checks(d: Data) -> Checker:
@@ -627,9 +808,13 @@ def run_checks(d: Data) -> Checker:
         c.check(not problems, f"RunInfo.{limit[0]} valid ({'; '.join(problems)})")
     c.check("in_tracker" in volumes, "Volumes.in_tracker present")
     # COCOA's default is Standard. RunInfo has the mode also without a configuration.
-    standard = all((config.get("Type_of_running", "Standard") if config is not None
-                    else str(run_info["type_of_running"][i]) if "type_of_running" in run_info else None) == "Standard"
-                   for i, config in enumerate(configs))
+    modes = {config.get("Type_of_running", "Standard") if config is not None
+             else str(run_info["type_of_running"][i]) if "type_of_running" in run_info else None
+             for i, config in enumerate(configs)}
+    mode = modes.pop() if len(modes) == 1 else None
+    if mode not in MODE_TABLES:
+        mode = None
+        print("  note: running mode undetermined; the truth tables are required")
 
     # ---- Event-level and table structure --------------------------------------
     print("Structure")
@@ -704,7 +889,7 @@ def run_checks(d: Data) -> Checker:
         if table == "supercluster":
             branches = [b for b in branches if b != "supercluster_topos"]
         if not branches:
-            if table in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau") and d.tree != "High_Tree":
+            if table in MODE_TABLES.get(mode, TRUTH_RECORD) and not (table in TRUTH_RECORD + ("topo",) and d.tree == "High_Tree"):
                 c.check(False, f"table {table}_* present")
             continue
         branches = [b for b in branches if b not in wrong_nesting]
@@ -724,10 +909,16 @@ def run_checks(d: Data) -> Checker:
             + ", ".join(f"{k} ({t})" for k, t in wrong_type.items()) + ")")
     a.unusable.update(wrong_type)
     c.missing.update(wrong_type)
-    if standard:
-        # Written in every Standard run, if only with empty rows.
-        for table in ("cell", "track") if d.tree == "High_Tree" else ("cell", "track", "topo"):
-            c.check(table in length, f"table {table}_* present")
+    if mode in MODE_COLUMNS:
+        # The other running modes write single columns instead of (or next to) tables (#363).
+        lost = [k for k in MODE_COLUMNS[mode] if k not in keys]
+        c.check(not lost, f"columns of {mode} present (missing: {', '.join(lost)})")
+        per_event = {k for k in MODE_COLUMNS[mode] if not k.startswith(("pion_", "E_div_p_", "LHED")) and k not in GEANTINO_LENGTHS}
+        wrong = [k for k in MODE_COLUMNS[mode] if k in keys and d.a[k].ndim != (1 if k in per_event else 2)]
+        c.check(not wrong, f"columns of {mode} have one value or one list per event (not: {', '.join(wrong)})")
+        c.missing.update(lost + wrong)
+    if mode == "Detector_Geantino":
+        check_geantino(c, d, layer_count(configs[0], d.tree))
     if d.tree != "High_Tree" and any(config and config.get("Type_of_running", "Standard") == "Standard"
                                      and config.get("Do_superclustering", False) for config in configs):
         c.check("supercluster" in length, "table supercluster_* present (Do_superclustering)")   # #314
@@ -975,8 +1166,11 @@ def run_checks(d: Data) -> Checker:
         with c.block():
             n_legs = rows("conv_el")
             # Conversion-leg tracks (superclustering) have track_parent_idx = <particle rows> + conv_el row.
-            parent_ok = valid_index(a["track_parent_idx"], rows("particle") + n_legs, 0)
-            c.check(parent_ok, "track_parent_idx -> particle_* (+ conv_el_* legs)")
+            if mode == "PFlow_debug_E_p_template":   # has no particle_* to point to
+                c.check(bool(ak.all(a["track_parent_idx"] >= 0)), "track_parent_idx >= 0")
+            else:
+                parent_ok = valid_index(a["track_parent_idx"], rows("particle") + n_legs, 0)
+                c.check(parent_ok, "track_parent_idx -> particle_* (+ conv_el_* legs)")
             # The tracking makes at most one track per particle or leg (#272).
             single = ak.Array([[p not in row[:i] for i, p in enumerate(row)] for row in ak.to_list(a["track_parent_idx"])])
             c.check(bool(ak.all(single)), "every particle or conversion leg has at most one track" + first_failure(single))
@@ -1047,6 +1241,17 @@ def run_checks(d: Data) -> Checker:
                                               & (at_linked(vertex, partner, -1) == vertex[seed]))
                         c.check(bool(ak.all(ok)), "supercluster_track and supercluster_conv_track are different legs of one conversion"
                                 + first_failure(ok))
+
+    # ---- Accepted tracks (#363) ------------------------------------------------
+    if "track" in length:
+        radii = layer_radii(configs[0], d.tree, r_max, materials)
+        if configs[0] is not None:
+            c.check(radii is not None, "calorimeter layer radii known from RunInfo.config_json and Materials (needed to check the tracks)")
+        with c.block():
+            if "magnetic_field_tesla" not in run_info:
+                raise MissingColumn("RunInfo.magnetic_field_tesla")
+            field = np.asarray(run_info["magnetic_field_tesla"], dtype=float)[event_run]
+            check_accepted_tracks(c, length, field, mode != "Standard", radii, r_max, z_max)
 
     # ---- Physics consistency ---------------------------------------------------
     if not all(t in length for t in ("particle", "conv_vtx", "conv_el", "nucl_vtx", "nucl_dau")):

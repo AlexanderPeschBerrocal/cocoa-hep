@@ -180,6 +180,7 @@ def check_columns(validate, data, new_failures):
     a = data.a
     with contextlib.redirect_stdout(io.StringIO()):
         read = validate.run_checks(data).columns.read | {"cell_e", "track_d0"}   # read by the loader for the other tree
+    read.remove("node_is_root")   # missing in files from before #301; test_truth_graph.py
     layers = {f"track_{axis}_layer_{i}" for axis in "xyz" for i in range(6)}
     # At least the columns whose absence went unnoticed or raised.
     assert layers | {"nucl_vtx_in_g4_track_id", "conv_vtx_material_idx", "conv_vtx_volume_idx", "particle_g4_track_id",

@@ -243,7 +243,9 @@ have no graph, so their `particle_*` rows have no node. One row per generator
 particle of interest: every particle passed to Geant4 (so every `particle_*` row
 of a HepMC event has a node), the incoming beams as roots (HepMC status 4 or no parents, also
 when the beam spot gives them a production vertex; generator history upstream of
-a beam is not part of the graph and no edge ends at a beam, issue #197), and the ancestors that
+a beam is not part of the graph and no edge ends at a beam, issue #197; a
+parentless particle that also reaches the collision products on a path around
+the beams is a root with edges to them, issue #301), and the ancestors that
 flew a non-zero distance, charm and bottom hadrons, and top quarks and W bosons.
 A node can have no edge, e.g. a particle without parents in a hand-written
 HepMC event. Neutrinos can be nodes without a `particle_*` row.
@@ -255,6 +257,7 @@ HepMC event. Neutrinos can be nodes without a `particle_*` row.
 | `node_pt`, `node_eta`, `node_phi` | float | Generator kinematics (MeV). η is NaN for particles along the beam axis. |
 | `node_m` | float | Signed invariant mass of the generator four-momentum (MeV): √(E² − p²), and −√(p² − E²) if E < p. It is not the mass used in the simulation: see below. |
 | `node_isfinal` | int | Generator status code. |
+| `node_is_root` | int | 1 for a root of the graph: a beam (HepMC status 4) or a particle without parents in the generator record. No edge ends at it. Missing in files made before issue #301. |
 | `node_final_state_idx` | int | Row in `particle_*` if the node was passed to Geant4, else -1. |
 | `node_prodx`, `_prody`, `_prodz` | float | Production vertex; NaN if none (incoming beams). |
 | `node_decx`, `_decy`, `_decz` | float | Decay vertex; NaN if none (final-state particles). |
@@ -871,7 +874,7 @@ Mapping of the former photon branches:
     `particle_end_in_tracker` agrees with `Volumes.in_tracker`; nuclear
     subtypes are 121, 131 or 141; incoming Geant4 track IDs are positive and
     a primary's equals its `particle_g4_track_id`; no truth-graph edge ends
-    at a beam (`node_isfinal` 4);
+    at a root: `node_isfinal` 4, no production vertex, or `node_is_root` 1;
     both columns of every edge pair (and `particle_to_node_idx`/`_weight`)
     are present or both absent; `track_{x,y,z}_layer_<i>` exists for every
     calorimeter layer of the tree; `node_idx` is the row number; `cell_layer` is

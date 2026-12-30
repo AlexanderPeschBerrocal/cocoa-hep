@@ -102,7 +102,7 @@ REQUIRED_COLUMNS = {
         "pdgid", "q", "e", "pt", "eta", "phi", "g4_track_id", "truth_node_idx", "track_idx", "end_x", "end_y", "end_z",
         "end_e", "end_in_tracker", "end_material_idx", "end_volume_idx", "end_process_type", "end_process_subtype",
         "x0_tracker", "lambda_tracker", "n_scatters_tracker"),
-    ("node",): ("idx", "pdg_id", "pt", "eta", "phi", "m", "isfinal", "edge_start", "edge_end"),
+    ("node",): ("idx", "pdg_id", "pt", "eta", "phi", "m", "isfinal", "prodx", "edge_start", "edge_end"),
     ("node", "particle"): ("final_state_idx",),
     **{(vtx,): (
         "x", "y", "z", "in_particle_idx", "in_ancestor_idx", "in_g4_track_id", "in_pdgid", "in_x0", "in_lambda",
@@ -1100,10 +1100,18 @@ def run_checks(d: Data) -> Checker:
             c.check(self_edges == 0, f"no truth-graph self-edges ({self_edges})")
         with c.block():
             if valid_index(a["node_edge_end"], length["node"], 0):
-                # Beams (HepMC status 4) are the roots of the graph (#197).
-                into_beam = a["node_isfinal"][a["node_edge_end"]] == 4
-                c.check(not bool(ak.any(into_beam)), "no truth-graph edge ends at a beam (status 4)"
-                        + first_failure(~into_beam))
+                # Beams are the roots of the graph (#197): HepMC status 4 or no parents. A
+                # particle without production vertex has no parents. One with a vertex but
+                # without parents is known only from node_is_root (missing before #301).
+                root = (a["node_isfinal"] == 4) | np.isnan(a["node_prodx"])
+                if "node_is_root" in keys:
+                    flag = a["node_is_root"]
+                    ok = (flag == 1) | ((flag == 0) & ~root)
+                    c.check(bool(ak.all(ok)), "node_is_root is 0 or 1, and 1 for status 4 or no production vertex" + first_failure(ok))
+                    root = root | (flag == 1)
+                into_root = root[a["node_edge_end"]]
+                c.check(not bool(ak.any(into_root)), "no truth-graph edge ends at a beam or another particle without parents"
+                        + first_failure(~into_root))
 
     for vtx, out, legs in (("conv_vtx", "conv_el", True), ("nucl_vtx", "nucl_dau", False)):
         if vtx not in length:

@@ -145,7 +145,7 @@ private:
     std::vector<float> node_phi, node_eta, node_pt, node_m;
     std::vector<float> node_prodx, node_prody, node_prodz;
     std::vector<float> node_decx, node_decy, node_decz;
-    std::vector<int> node_isfinal;
+    std::vector<int> node_isfinal, node_is_root;
     std::vector<int> edge_start, edge_end;
     std::vector<int> final_idx;
     int gen_n_final = 0, gen_n_dropped = 0, gen_n_lost = 0;

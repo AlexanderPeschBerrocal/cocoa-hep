@@ -418,7 +418,13 @@ vertex at a smeared collision point, as Pythia writes them with beam spot, and
 a third time with two status-2 protons entering that beam vertex (generator
 history upstream of the beams). All three must give the same graph (beams as
 roots, 9 nodes, 10 edges, no edge ending at a beam; issue #197), with a node for
-every `particle_*` row and NaN `node_eta` for the beams. A photon without
+every `particle_*` row and NaN `node_eta` for the beams. If a zero-flight photon
+also leads from the status-2 protons around the beams to the collision, the
+protons are two further roots with edges to its three products (issue #301: they
+had none). The same must hold if a selected particle lies between a proton and
+the beams, where ancestry must not be followed through a beam. The validator must reject an edge into a beam of status 4, into one of
+status 2, and into a parentless particle with a production vertex, the last only
+with `node_is_root`. A photon without
 parents must be a node without edges. With `Save_truth_particle_graph` false
 the `node_*` branches must be empty, `particle_truth_node_idx` -1 and the
 `particle_*` rows unchanged.

@@ -127,6 +127,7 @@ void TruthRecordGraph::clear()
 	node_pt.clear();
 	node_m.clear();
 	node_isfinal.clear();
+	node_is_root.clear();
 	node_prodx.clear();
 	node_prody.clear();
 	node_prodz.clear();
@@ -477,6 +478,9 @@ bool TruthRecordGraph::is_parent_of(HepMC::GenParticle *parent, HepMC::GenPartic
 		 child != parent->end_vertex()->particles_end(HepMC::children); ++child)
 	{
 
+		// Beams are roots: ancestry does not continue through one (issue #301).
+		if (is_beam(*child))
+			continue;
 		if (*child == potential_child)
 		{
 			return true;
@@ -543,6 +547,12 @@ void TruthRecordGraph::find_daughters(HepMC::GenParticle *parent, std::vector<He
 			 child = parent->end_vertex()->particles_begin(HepMC::children);
 		 child != parent->end_vertex()->particles_end(HepMC::children); ++child)
 	{
+		// A beam is a root (#197): no edge ends at it, and what follows it is
+		// reached from the beam, not from the history upstream of it. Skipped
+		// here and in is_parent_of(), so that it does not remove a daughter
+		// that is also reached on a path around the beam (issue #301).
+		if (is_beam(*child))
+			continue;
 		std::vector<HepMC::GenParticle *>::iterator it = std::find(interesting_particles.begin(), interesting_particles.end(), *child);
 		if (it != interesting_particles.end())
 		{
@@ -578,9 +588,6 @@ void TruthRecordGraph::fill_truth_graph()
 
 		for (auto d_i : direct_daughters)
 		{
-			// A beam is a root (#197): never the end of an edge.
-			if (is_beam(m_interesting_particles.at(d_i)))
-				continue;
 			edge_start.push_back(part_i);
 			edge_end.push_back(d_i);
 		}
@@ -614,6 +621,7 @@ void TruthRecordGraph::fill_truth_graph()
 		node_pt.push_back(particle->momentum().perp());
 		node_m.push_back(particle->momentum().m());
 		node_isfinal.push_back(particle->status());
+		node_is_root.push_back(is_beam(particle));
 		final_idx.push_back(node_final_state_idx);
 
 		const float missing_position =
@@ -686,6 +694,7 @@ void TruthRecordGraph::set_tree_branches(TTree *outTree)
 	outTree->Branch("node_pt", &node_pt);
 	outTree->Branch("node_m", &node_m);
 	outTree->Branch("node_isfinal", &node_isfinal);
+	outTree->Branch("node_is_root", &node_is_root);
 	outTree->Branch("node_prodx", &node_prodx);
 	outTree->Branch("node_prody", &node_prody);
 	outTree->Branch("node_prodz", &node_prodz);

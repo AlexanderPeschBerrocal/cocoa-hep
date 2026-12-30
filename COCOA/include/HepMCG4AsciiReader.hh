@@ -78,6 +78,12 @@ public:
   
   // methods...
   void Initialize();
+
+  // MD5 of the records of the next n_events events, which it does not consume:
+  // the identity of the run's input for run_key (issue #365). Reads only those
+  // events, not the whole file. Blank lines, listing markers and carriage
+  // returns do not count. Empty if the input cannot be read twice (a pipe).
+  std::string NextEventsMD5(long n_events);
 };
 
 // ====================================================================

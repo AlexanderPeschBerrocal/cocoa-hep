@@ -312,7 +312,7 @@ def check_graph(validate, data, new_failures):
     a = data.a
     config = validate.run_configuration(data.run_info)
     off = dict(config_json=[json.dumps({**config, "Save_truth_particle_graph": False})])
-    gun = dict(macro_applied=["/generator/select particleGun\n/run/beamOn 6\n"])
+    gun = dict(macro_applied=["/generator/select particleGun\n/run/beamOn 6\n"], hepmc_events_md5=[""])
     nested = dict(macro_applied=["/control/execute nested.mac\n/run/beamOn 6\n"])
     nodes = [k for k in a.fields if k.startswith("node_")]
     unlinked = ak.with_field(a, 0 * a["particle_truth_node_idx"] - 1, "particle_truth_node_idx")

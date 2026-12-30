@@ -399,7 +399,8 @@ A file written by COCOA has one entry; a file merged with
 | `macro_applied` | string | Macro commands in the order they were applied, after the command-line overrides: the Pythia seed from `--seed`, the HepMC file from `--input` and the event count from `--nEvents`. Comments (from a word starting with `#`) and blank lines are dropped and words are separated by single blanks, as Geant4's macro reader does (issue #150). Nested macros are expanded: the commands of a `/control/execute` macro appear in its place, the `/control/execute` line itself does not (issue #309). |
 | `output_path` | string | Output ROOT file as given. |
 | `run_seed` | int64 | Random seed. |
-| `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed), `calibration_md5` (since issue #102, so the same job has another key than before) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
+| `run_key` | int64 | Identity of the run's inputs (issue #124): a 63-bit key from the MD5 of the configuration (parsed, without `Output_file_path`), the tracker geometry variation, the MD5 of an imported GDML tracker, the macro commands as applied (`macro_applied`: generator, input file, `first_event`, `beamOn`, the Pythia seed), `hepmc_events_md5` (HepMC input only, since issue #365), `calibration_md5` (since issue #102, so the same job has another key than before) and `run_seed`. A rerun of the same job has the same key, a job that differs in any of these a different one. See [Event keys and merging files](#event-keys-and-merging-files). |
+| `hepmc_events_md5` | string | MD5 of the HepMC events this run reads: their records from the first `E` line to the end of the last event, each line ending in one newline, without blank lines, listing markers (`HepMC::...`) and carriage returns. It covers the events of this job only, not the whole file, so every shard of a file has its own. Empty for other generators and for HepMC input that is not a regular file (a pipe), which gives a warning in the log. Missing in files made before issue #365. |
 | `root_random_seed` | uint32 | Seed of ROOT's `gRandom`, derived from `run_seed` (never 0) with the mapping of `root_random_seed_version`. `gRandom` drives the calorimeter noise, the sampling-fraction decision per step and track smearing and efficiency. Missing in files made before issue #31, where `gRandom` always started from ROOT's default seed (4357), so those quantities were the same random sequence in every job. Since #31 they differ from earlier files of the same `run_seed`. |
 | `root_random_seed_version` | int | 2 since issue #257: run seeds 1 to 2³² − 1 have different ROOT seeds. Other run seeds (0, negative, 2³² and above) share them and give a warning in the log. Files with a `root_random_seed` but without this field have version 1, where two run seeds could give the same ROOT seed and so the same noise (e.g. 12158 and 16372). The mappings are in `include/Root_random_seed.hh` and, for both versions, in `util/validate_output.py`. The noise and smearing of a `run_seed` differ between the versions; to reproduce a version-1 file, use the COCOA commit in its `RunInfo`. |
 | `n_events_requested` | int | `--nevents`; -1 if taken from the macro. (`--nevents 0` is a setup-only run that writes no ROOT file.) |
@@ -466,7 +467,11 @@ one HepMC file run with the same seed (`first_event` 0 and 2, say) both number
 their events from 0. `run_key` differs between them because their
 `macro_applied` differs. Two files with the same `run_key` come from the same
 inputs: reruns of one job, which contain the same events if the COCOA version is
-the same. The key identifies HepMC input files by path, not by content; the calibration
+the same. HepMC input enters with its path as given in the macro and with the
+content of the events the job reads (`hepmc_events_md5`, issue #365), so jobs that
+stage different files under one name have different keys. COCOA reads these events
+once more at the start of the run for this, but not the rest of the file. HepMC
+input from a pipe enters only by path. The calibration
 tables and an imported GDML tracker enter by content. Nested macros
 enter through their commands, which `macro_applied` lists (issue #309).
 
@@ -495,6 +500,15 @@ differences (configuration, calibration tables, COCOA commit) are reported but d
 merge. For each event, `util/validate_output.py` uses the generator, truth
 graph setting and secondary photon conversion threshold of the `RunInfo`
 row identified by its `run_key`.
+
+Jobs with HepMC input have another `run_key` than before issue #365; the keys of
+other jobs did not change. Files from before #365 identify HepMC input by path
+only: two of them with the same `run_key` can hold different events if different
+inputs were staged under one relative name, which their `particle_*` rows or
+generator records show. The merger rejects such files, and it does not mix older
+files with newer ones because their `RunInfo` fields differ. Rerun the jobs to merge
+them; do not edit the keys. `compare_outputs.py` reports `run_key` as a difference
+between files from before and after #365 with HepMC input; add `--ignore run_key`.
 
 ## Configuration keys
 
@@ -891,7 +905,9 @@ Mapping of the former photon branches:
     every `RunInfo` field has a value in every row; `root_random_seed` is the one
     that belongs to `run_seed`, and exists in every file with a `run_key`;
     `calibration_*` all or none (files from before #102), with the MD5 values
-    that belong to the recorded tables;
+    that belong to the recorded tables; `hepmc_events_md5`, if present (files
+    since #365), is 32 hex digits or empty, and empty for generators other than
+    `hepmcAscii`;
     `geometry_fingerprint` always, `geometry_fingerprint_version` and `_v1`
     both or neither (files from before #171), and both if there is a `run_key`;
     the version is 2 and the digests have 32 hex digits in every row; in a file with several `RunInfo` rows (merged), the same three values in

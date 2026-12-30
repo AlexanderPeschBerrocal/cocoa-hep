@@ -241,6 +241,10 @@ long long Run_metadata::RunKey()
     add("geometry_variation_json", config.tracker_variation.json);
     add("tracker_gdml_md5", config.tracker_gdml.md5);
     add("macro_applied", config.macro_applied);
+    // The events read, not only the file name in macro_applied (issue #365).
+    // Left out if there are none, so other jobs keep their keys.
+    if (!config.hepmc_events_md5.empty())
+        add("hepmc_events_md5", config.hepmc_events_md5);
     // Content, not only the path relative to the working directory (issue #102).
     add("calibration_md5", CSVReader::GetInstance().TablesMD5());
     add("run_seed", std::to_string(config.run_seed));
@@ -285,6 +289,7 @@ void Run_metadata::Write(int n_events_processed)
     std::string output_path = config.Output_file_path;
     Long64_t run_seed = config.run_seed;
     Long64_t run_key = config.run_key;
+    std::string hepmc_events_md5 = config.hepmc_events_md5;
     UInt_t root_random_seed = config.root_random_seed;
     int root_random_seed_version = RootRandomSeed::kVersion;
     int n_events_requested = config.n_events_requested;
@@ -436,6 +441,7 @@ void Run_metadata::Write(int n_events_processed)
     run_info.Branch("output_path", &output_path);
     run_info.Branch("run_seed", &run_seed, "run_seed/L");
     run_info.Branch("run_key", &run_key, "run_key/L");
+    run_info.Branch("hepmc_events_md5", &hepmc_events_md5);
     run_info.Branch("root_random_seed", &root_random_seed, "root_random_seed/i");
     run_info.Branch("root_random_seed_version", &root_random_seed_version, "root_random_seed_version/I");
     run_info.Branch("n_events_requested", &n_events_requested, "n_events_requested/I");

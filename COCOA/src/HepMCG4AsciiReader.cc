@@ -33,8 +33,11 @@
 #include "Config_reader_var.hh"
 #include "Path_utils.hh"
 
+#include "TMD5.h"
+
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <locale>
 #include <fstream>
@@ -205,6 +208,50 @@ bool HepMCG4AsciiReader::NextLine(std::string& line)
   ++line_number;
   if (!line.empty() && line.back() == '\r') line.pop_back();
   return true;
+}
+
+//....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
+std::string HepMCG4AsciiReader::NextEventsMD5(long n_events)
+{
+  if (!input) Initialize();
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(filename.c_str(), error) || !input->good())
+    return "";
+  const std::streampos position = input->tellg();
+  const long saved_line_number = line_number;
+  const bool saved_has_lookahead = has_lookahead;
+  if (position == std::streampos(-1)) {
+    input->clear();
+    return "";
+  }
+
+  TMD5 md5;
+  std::string line;
+  // As in ReadEventRecord(), an event ends at the next E record or at a listing
+  // marker. Text after the marker is never read by the job, so it must not count.
+  long events = 0;
+  bool in_event = false;
+  while (NextLine(line)) {
+    if (IsBoundary(line)) {
+      if (events == n_events) break;
+      in_event = false;
+    }
+    if (IsRecord(line, 'E')) {
+      if (++events > n_events) break;
+      in_event = true;
+    }
+    if (!in_event || IsBlank(line)) continue;
+    line += '\n';
+    md5.Update(reinterpret_cast<const UChar_t*>(line.data()), line.size());
+  }
+  md5.Final();
+
+  input->clear();   // the last event ends at the end of the file
+  input->seekg(position);
+  if (!*input) Fail("cannot return to the first event of the run");
+  line_number = saved_line_number;
+  has_lookahead = saved_has_lookahead;   // lookahead itself is unchanged
+  return md5.AsString();
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......

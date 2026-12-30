@@ -301,7 +301,11 @@ must also reject the first `hadd` as its only input and a file with fewer
 `High_Tree` than `Low_Tree` entries, and name a missing geometry-fingerprint
 field, and one that is invalid or differs in the second row of an input
 (issue #295), and files with different `RunInfo` fields or field types (issue #257). Two shards with truth graph recording
-on and off must merge and validate in either order (#331).
+on and off must merge and validate in either order (#331). Two jobs that stage
+different events as `input.hmc` in their own directory must have different
+`run_key` and merge, and a rerun of either must be rejected, also if its file has
+more events, or text after the listing, behind those the job reads. `hepmc_events_md5` must be the MD5 of the
+records read, and empty for a named pipe and a particle gun (issue #365).
 
 The topo-noise suite (about 1 minute) simulates 30 events with four 10 GeV
 photons each. Cells without any deposit in clusters around a shower hold only
@@ -762,7 +766,9 @@ python COCOA/tests/test_hepmc_cli.py COCOA/build/COCOA [output_dir]
 
 This runs a small valid ASCII sample and checks that missing, empty, malformed
 and prematurely exhausted input each make the job exit with status 1 and a
-`COCOA: fatal error:` diagnostic, rather than abort or crash.
+`COCOA: fatal error:` diagnostic, rather than abort or crash. The message for a
+malformed second event must give its line in the file, although the events were
+read once before for `hepmc_events_md5` (issue #365).
 It uses reduced calorimeter segmentation, at most two simultaneous jobs and
 120-second per-job timeouts. Logs and results are retained in the printed
 directory: `output_dir` if given, otherwise a new directory under `$TMPDIR`.

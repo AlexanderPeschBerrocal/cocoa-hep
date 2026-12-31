@@ -124,6 +124,7 @@ const std::vector<std::string> &TrackerGeometryVariation::DetailedComponentNames
         "pixel_services",
         "pixel_flange_services",
         "transition_services",
+        "endcap_disk_services",
         "endcap_services",
     };
     return names;

@@ -41,7 +41,7 @@ the exact geometry of a sample.
 | --- | --- | --- |
 | `B0_nominal.json` | closure | none |
 | `B1_local_excess.json` | local defect | 6 mm Al segment, r = 180–186 mm, \|z\| < 150 mm, φ = 20–50° |
-| `B2_displaced_support.json` | displacement | pixel support tube 15 mm further out in radius |
+| `B2_displaced_support.json` | displacement | pixel support tube 5 mm further out in radius |
 | `B3_complex.json` | complex | support tube sagged 8 mm, thin φ-local Cu excess, cable bundle ×1.5, smooth carbon perturbation at r = 470–473 mm |
 | `B4_uniform_scale.json` | uniform variation | inner-detector material ×1.10 in density, except the beam pipe and the silicon sensors |
 | `example_no_services.json` | example | cooling, electronics, cables and endplates switched off |

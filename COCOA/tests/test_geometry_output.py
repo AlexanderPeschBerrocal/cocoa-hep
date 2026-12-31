@@ -372,7 +372,7 @@ def main():
     for variation in sorted((cocoa / "config/geometry_variations").glob("*.json")):
         variants[variation.stem] = run(variation.stem, variation)
     check_rail_plates(nominal)
-    check_rail_plates(variants["B2_displaced_support"], dr=15.0)
+    check_rail_plates(variants["B2_displaced_support"], dr=5.0)
     check_rail_plates(variants["B3_complex"], dy=-8.0)
     # Same geometry (the fingerprint is compared), different variation label.
     compare(nominal, variants["B0_nominal"],
